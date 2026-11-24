@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import type { GalleryItem } from "@/components/gallery/GalleryView";
 import LibraryView from "@/components/library/LibraryView";
 import type { LibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 
@@ -30,8 +31,15 @@ vi.mock("@/components/documents/DocumentTile", () => ({
   default: () => <div data-testid="document-tile-mock">Document tile</div>,
 }));
 vi.mock("@/components/gallery/GalleryGrid", () => ({
-  default: ({ items }: { items: unknown[] }) => (
-    <div data-testid="gallery-grid-mock">{items.length} images</div>
+  default: ({ items, onOpen }: { items: GalleryItem[]; onOpen: (item: GalleryItem) => void }) => (
+    <div data-testid="gallery-grid-mock">
+      {items.length} images
+      {items.map((item, index) => (
+        <button key={item.id} type="button" onClick={() => onOpen(item)}>
+          Open tile {index + 1}
+        </button>
+      ))}
+    </div>
   ),
 }));
 
@@ -189,6 +197,36 @@ describe("LibraryView", () => {
     await act(async () => { finish?.(withSecondImage("all")); });
     expect(screen.getByTestId("gallery-grid-mock")).toHaveTextContent("1 images");
     expect(loadNextPage.mock.calls[0][2].aborted).toBe(true);
+  });
+
+  it("opens a scoped filmstrip and browses or zooms without closing it", async () => {
+    const images = withSecondImage("images");
+    buildProjection.mockResolvedValueOnce({
+      ...images,
+      filter: "all",
+      resources: [image, { ...image, presentationKey: "uploaded_image:img-2", title: "two.png", srcUrl: "/media/images/two.png" }],
+    });
+    const onImageSelect = vi.fn();
+    render(<LibraryView scope={scope} extColors={extColors} onImageSelect={onImageSelect} />);
+    const firstTile = await screen.findByRole("button", { name: "Open tile 1" });
+    fireEvent.click(firstTile);
+    const dialog = screen.getByRole("dialog", { name: "one.png" });
+    expect(onImageSelect).not.toHaveBeenCalled();
+    const strip = within(dialog).getByRole("group", { name: "Image filmstrip" });
+    expect(within(strip).getByRole("button", { name: /image 1/i })).toHaveAttribute("aria-current", "true");
+
+    fireEvent.wheel(strip, { deltaY: 80 });
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
+    expect(within(dialog).getByTestId("workspace-image-zoom")).toHaveTextContent("125%");
+    fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog", { name: "one.png" })).toBe(dialog);
+    expect(within(dialog).getByTestId("workspace-image-zoom")).toHaveTextContent("100%");
+    fireEvent.click(within(strip).getByRole("button", { name: /image 2/i }));
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("renders the approved four filters as accessible tabs", async () => {

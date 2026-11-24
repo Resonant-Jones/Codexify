@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { SavedWidgetLibrary } from "./SavedWidgets";
 import type { GalleryItem } from "@/components/gallery/GalleryView";
 import GalleryGrid from "@/components/gallery/GalleryGrid";
+import WorkspaceImageViewerModal from "@/features/workspace/components/WorkspaceImageViewerModal";
+import { normalizeMediaUrl } from "@/lib/mediaUrl";
 import DocumentsView from "@/components/documents/DocumentsView";
 import DocumentTile from "@/components/documents/DocumentTile";
 import {
@@ -130,6 +132,11 @@ export default function LibraryView({
     () => ({ filter, scope, auth, refreshVersion }),
     [filter, scope, auth, refreshVersion]
   );
+  const [viewerSelection, setViewerSelection] = useState<{
+    request: typeof request;
+    id: string;
+  } | null>(null);
+  const [viewerZoom, setViewerZoom] = useState(100);
   const [result, setResult] = useState<{
     request: typeof request;
     projection: LibraryResourceProjection;
@@ -264,6 +271,30 @@ export default function LibraryView({
     [resources]
   );
 
+  const selectedId = viewerSelection?.request === request ? viewerSelection.id : null;
+  const viewerIndex = selectedId === null ? -1 : images.findIndex((image) => image.id === selectedId);
+  const viewerOpen = viewerIndex >= 0;
+  const viewerImages = useMemo(() => {
+    if (!viewerOpen) return [];
+    return images.map((image) => ({
+      id: image.id ?? "",
+      src_url: normalizeMediaUrl(image.src),
+      title: image.prompt,
+    }));
+  }, [images, viewerOpen]);
+
+  useEffect(() => {
+    if (viewerIndex >= 0 && viewerIndex >= images.length - 4 && hasMoreImages && !imagePageError) {
+      void loadMoreImages();
+    }
+  }, [hasMoreImages, imagePageError, images.length, loadMoreImages, viewerIndex]);
+
+  const openImage = (item: GalleryItem) => {
+    if (!item.id || !item.src) return;
+    setViewerSelection({ request, id: item.id });
+    setViewerZoom(100);
+  };
+
   const openDocument = (doc: DocumentLike) => {
     requestWorkspaceOpen(
       { doc, source: "documents", targetView: "documents" },
@@ -288,6 +319,12 @@ export default function LibraryView({
     </button>
   );
 
+  const imageCount = images.length > 0 && (
+    <span className="ml-2 text-xs font-normal text-[var(--muted)]" data-testid="library-image-count">
+      {images.length.toLocaleString()} images{hasMoreImages ? " loaded" : ""}
+    </span>
+  );
+
   const renderImageSurface = () => (
     <section
       aria-labelledby="library-images-heading"
@@ -295,18 +332,21 @@ export default function LibraryView({
       className="flex min-h-0 flex-1 flex-col gap-[var(--shell-gap)]"
     >
       <h2 id="library-images-heading" className="text-base font-semibold">
-        Images
+        Images {imageCount}
       </h2>
       {images.length > 0 || hasMoreImages ? (
         <div
           ref={scrollRoot}
+          tabIndex={0}
+          role="region"
+          aria-label="Library image grid"
           className="min-h-0 flex-1 overflow-auto"
           onDrop={uploader.onDrop}
           onDragOver={uploader.onDragOver}
         >
           <GalleryGrid
             items={images}
-            onOpen={(item) => onImageSelect?.(item.prompt)}
+            onOpen={openImage}
             onDelete={() => requestRefresh()}
           />
           {imagePagination}
@@ -341,11 +381,11 @@ export default function LibraryView({
       {(images.length > 0 || hasMoreImages) && (
         <section aria-labelledby="library-all-images-heading">
           <h2 id="library-all-images-heading" className="mb-2 text-base font-semibold">
-            Images
+            Images {imageCount}
           </h2>
           <GalleryGrid
             items={images}
-            onOpen={(item) => onImageSelect?.(item.prompt)}
+            onOpen={openImage}
             onDelete={() => requestRefresh()}
           />
           {imagePagination}
@@ -486,6 +526,30 @@ export default function LibraryView({
           renderAllSurface()
         )}
       </div>
+      {viewerOpen && (
+        <WorkspaceImageViewerModal
+          image={viewerImages[viewerIndex]}
+          zoom={viewerZoom}
+          onZoomChange={setViewerZoom}
+          onClose={() => setViewerSelection(null)}
+          navigation={{
+            images: viewerImages,
+            index: viewerIndex,
+            onSelect: (index) => {
+              const id = viewerImages[index]?.id;
+              if (!id || id === selectedId) return;
+              setViewerSelection({ request, id });
+              setViewerZoom(100);
+            },
+            onLoadMore: hasMoreImages ? () => void loadMoreImages() : undefined,
+            loadingMore,
+            onUseInChat: onImageSelect ? () => {
+              onImageSelect(images[viewerIndex].prompt);
+              setViewerSelection(null);
+            } : undefined,
+          }}
+        />
+      )}
     </section>
   );
 }

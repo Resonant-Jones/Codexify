@@ -614,6 +614,38 @@ function describeError(error: unknown): string {
   return "Unknown source failure";
 }
 
+async function getImagePage(
+  transport: LibraryResourceTransport,
+  params: Record<string, unknown>,
+  signal?: AbortSignal
+) {
+  const config = { params, ...(signal ? { signal } : {}) };
+  try {
+    return await transport.get(IMAGES_PATH, config);
+  } catch (error) {
+    const guard = asRecord(error);
+    const waitMs = guard?.waitMs;
+    if (
+      (guard?.code !== "ERR_BACKEND_OUTAGE_FUSE" && guard?.code !== "ERR_CLIENT_RATE_GUARD") ||
+      typeof waitMs !== "number" || !Number.isFinite(waitMs) || waitMs < 0 || waitMs > 10_000 ||
+      signal?.aborted
+    ) throw error;
+
+    // The client held this request locally. Retry once after its backoff.
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, waitMs + 50);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+    if (signal?.aborted) throw error;
+    return transport.get(IMAGES_PATH, config);
+  }
+}
+
 async function fetchImageSource(
   transport: LibraryResourceTransport,
   scopeQuery: Record<string, unknown>,
@@ -634,10 +666,7 @@ async function fetchImageSource(
   const limit = Number(params.limit ?? 0);
 
   try {
-    const response = await transport.get(IMAGES_PATH, {
-      params,
-      ...(signal ? { signal } : {}),
-    });
+    const response = await getImagePage(transport, params, signal);
     const payload = readListPayload(response?.data, "images");
     if (!payload.ok) {
       return uncertainOutcome(request, [family], limit, payload.reason);

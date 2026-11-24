@@ -570,6 +570,24 @@ describe("image pagination", () => {
     expect(retried.completeness.complete).toBe(true);
   });
 
+  it("continues after the authenticated transport briefly holds a page request", async () => {
+    let firstAttempt = true;
+    const { transport, calls } = createTransport(({ params }) => {
+      if (params?.tag === "generated") return { data: { images: [], count: 0, next_offset: null } };
+      if (!params?.offset) return { data: { images: firstPage, count: 100, next_offset: 100 } };
+      if (firstAttempt) {
+        firstAttempt = false;
+        throw Object.assign(new Error("request held"), { code: "ERR_BACKEND_OUTAGE_FUSE", waitMs: 1 });
+      }
+      return { data: { images: [{ ...UPLOADED_IMAGE, id: "last" }], count: 1, next_offset: null } };
+    });
+    const first = await buildLibraryResourceProjection({ filter: "images", scope: PROJECT_SCOPE, transport });
+    const last = await loadNextLibraryImagePage(first, transport);
+    expect(calls.slice(2).map(({ params }) => params?.offset)).toEqual([100, 100]);
+    expect(last.resources).toHaveLength(101);
+    expect(last.completeness.complete).toBe(true);
+  });
+
   it("recognizes an exactly full final page and rejects a non-advancing offset", async () => {
     const { transport } = createTransport(({ params }) =>
       params?.tag === "generated"
