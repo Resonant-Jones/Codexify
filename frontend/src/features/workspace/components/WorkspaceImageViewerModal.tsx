@@ -191,6 +191,7 @@ type ImageNavigation = {
   onSelect: (index: number) => void;
   onLoadMore?: () => void;
   loadingMore?: boolean;
+  loadError?: boolean;
   onUseInChat?: () => void;
 };
 
@@ -235,7 +236,7 @@ export default function WorkspaceImageViewerModal({
     const next = navigation.index + direction;
     if (next >= 0 && next < navigation.images.length) {
       navigation.onSelect(next);
-    } else if (next === navigation.images.length && !navigation.loadingMore) {
+    } else if (next === navigation.images.length) {
       navigation.onLoadMore?.();
     }
   }, [navigation]);
@@ -324,6 +325,7 @@ export default function WorkspaceImageViewerModal({
   if (!image || !source || typeof document === "undefined") return null;
 
   const name = imageName(image);
+  const atLoadedEnd = navigation?.index === (navigation?.images.length ?? 0) - 1;
   const start = Math.max(0, (activeIndex ?? 0) - FILMSTRIP_RADIUS);
   const thumbnails = navigation?.images.slice(start, navigation.index + FILMSTRIP_RADIUS + 1);
   const viewerColors = navigation ? {
@@ -412,6 +414,11 @@ export default function WorkspaceImageViewerModal({
             )}
           </div>
         </div>
+        {atLoadedEnd && (navigation?.loadingMore || navigation?.loadError) && (
+          <p className="px-3 py-1 text-center text-xs text-white/80" role="status">
+            {navigation.loadingMore ? "Loading more images…" : "Could not load more images. Use Next to retry."}
+          </p>
+        )}
         {navigation && (
           <footer className="flex min-w-0 shrink-0 items-center gap-2 border-t border-white/15 p-2 sm:p-3">
             <button type="button" className={filmstripControl} aria-label="Previous image" disabled={navigation.index === 0} onClick={() => moveImage(-1)}>
@@ -440,7 +447,7 @@ export default function WorkspaceImageViewerModal({
               type="button"
               className={filmstripControl}
               aria-label="Next image"
-              disabled={navigation.index === navigation.images.length - 1 && (!navigation.onLoadMore || navigation.loadingMore)}
+              disabled={atLoadedEnd && !navigation.onLoadMore}
               onClick={() => moveImage(1)}
             >
               <ChevronRight size={18} aria-hidden="true" />

@@ -135,8 +135,8 @@ export default function LibraryView({
   const [viewerSelection, setViewerSelection] = useState<{
     request: typeof request;
     id: string;
+    zoom: number;
   } | null>(null);
-  const [viewerZoom, setViewerZoom] = useState(100);
   const [result, setResult] = useState<{
     request: typeof request;
     projection: LibraryResourceProjection;
@@ -150,7 +150,7 @@ export default function LibraryView({
     request: typeof request;
     controller: AbortController;
     projection: LibraryResourceProjection | null;
-    loadingPage: boolean;
+    pageRequest: Promise<LibraryResourceProjection | null> | null;
   } | null>(null);
   const scrollRoot = React.useRef<HTMLDivElement>(null);
   const loadMoreButton = React.useRef<HTMLButtonElement>(null);
@@ -171,7 +171,7 @@ export default function LibraryView({
   useEffect(() => {
     const controller = new AbortController();
     const active: NonNullable<typeof activeRequest.current> = {
-      request, controller, projection: null, loadingPage: false,
+      request, controller, projection: null, pageRequest: null,
     };
     activeRequest.current = active;
     setResult(null);
@@ -213,30 +213,34 @@ export default function LibraryView({
 
   const loadMoreImages = React.useCallback(async () => {
     const active = activeRequest.current;
-    if (!active || active.request !== request || active.projection !== projection ||
-        !projection || !hasMoreImages || active.loadingPage ||
-        getAuthState() !== request.auth) return;
+    if (!active || active.request !== request || getAuthState() !== request.auth) {
+      return null;
+    }
+    if (active.pageRequest) return active.pageRequest;
+    if (active.projection !== projection) return active.projection;
+    if (!projection || !hasMoreImages) return null;
 
     const { controller } = active;
-    active.loadingPage = true;
     setLoadingMore(true);
     setUnexpectedPageError(false);
-    try {
-      const nextProjection = await loadNextLibraryImagePage(
-        projection, undefined, controller.signal
-      );
-      if (!controller.signal.aborted && getAuthState() === request.auth) {
+
+    // The grid observer, viewer prefetch, and an explicit Next can share a page.
+    active.pageRequest = loadNextLibraryImagePage(projection, undefined, controller.signal)
+      .then((nextProjection) => {
+        if (controller.signal.aborted || getAuthState() !== request.auth) return null;
         active.projection = nextProjection;
         setResult({ request, projection: nextProjection });
-      }
-    } catch {
-      if (!controller.signal.aborted) setUnexpectedPageError(true);
-    } finally {
-      if (activeRequest.current === active) {
-        active.loadingPage = false;
-        setLoadingMore(false);
-      }
-    }
+        return nextProjection;
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setUnexpectedPageError(true);
+        return null;
+      })
+      .finally(() => {
+        active.pageRequest = null;
+        if (activeRequest.current === active) setLoadingMore(false);
+      });
+    return active.pageRequest;
   }, [hasMoreImages, projection, request]);
 
   useEffect(() => {
@@ -289,10 +293,27 @@ export default function LibraryView({
     }
   }, [hasMoreImages, imagePageError, images.length, loadMoreImages, viewerIndex]);
 
-  const openImage = (item: GalleryItem) => {
+  const openImage = React.useCallback((item: GalleryItem) => {
     if (!item.id || !item.src) return;
-    setViewerSelection({ request, id: item.id });
-    setViewerZoom(100);
+    setViewerSelection({ request, id: item.id, zoom: 100 });
+  }, [request]);
+
+  const advanceAfterPage = async () => {
+    const fromId = selectedId;
+    if (fromId === null) return;
+    const nextProjection = await loadMoreImages();
+    if (!nextProjection) return;
+
+    const nextImages = nextProjection.resources.filter((resource) => resource.resourceType === "image");
+    const previousIndex = nextImages.findIndex((resource) => resource.presentationKey === fromId);
+    const nextImage = previousIndex === -1 ? undefined : nextImages[previousIndex + 1];
+    if (nextImage) {
+      setViewerSelection((current) =>
+        current?.request === request && current.id === fromId
+          ? { request, id: nextImage.presentationKey, zoom: 100 }
+          : current
+      );
+    }
   };
 
   const openDocument = (doc: DocumentLike) => {
@@ -347,7 +368,7 @@ export default function LibraryView({
           <GalleryGrid
             items={images}
             onOpen={openImage}
-            onDelete={() => requestRefresh()}
+            onDelete={requestRefresh}
           />
           {imagePagination}
         </div>
@@ -386,7 +407,7 @@ export default function LibraryView({
           <GalleryGrid
             items={images}
             onOpen={openImage}
-            onDelete={() => requestRefresh()}
+            onDelete={requestRefresh}
           />
           {imagePagination}
         </section>
@@ -529,8 +550,12 @@ export default function LibraryView({
       {viewerOpen && (
         <WorkspaceImageViewerModal
           image={viewerImages[viewerIndex]}
-          zoom={viewerZoom}
-          onZoomChange={setViewerZoom}
+          zoom={viewerSelection?.zoom ?? 100}
+          onZoomChange={(zoom) => setViewerSelection((current) =>
+            current?.request === request && current.id === selectedId
+              ? { ...current, zoom }
+              : current
+          )}
           onClose={() => setViewerSelection(null)}
           navigation={{
             images: viewerImages,
@@ -538,11 +563,11 @@ export default function LibraryView({
             onSelect: (index) => {
               const id = viewerImages[index]?.id;
               if (!id || id === selectedId) return;
-              setViewerSelection({ request, id });
-              setViewerZoom(100);
+              setViewerSelection({ request, id, zoom: 100 });
             },
-            onLoadMore: hasMoreImages ? () => void loadMoreImages() : undefined,
+            onLoadMore: hasMoreImages ? () => void advanceAfterPage() : undefined,
             loadingMore,
+            loadError: imagePageError,
             onUseInChat: onImageSelect ? () => {
               onImageSelect(images[viewerIndex].prompt);
               setViewerSelection(null);

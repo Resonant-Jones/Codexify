@@ -229,6 +229,40 @@ describe("LibraryView", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("honors Next at the page boundary while prefetch is still running", async () => {
+    const firstPage = withMoreImages();
+    const secondImage = {
+      ...image,
+      presentationKey: "uploaded_image:img-2",
+      title: "two.png",
+      srcUrl: "/media/images/two.png",
+    };
+    buildProjection.mockResolvedValueOnce(firstPage);
+    let finishPage!: (value: LibraryResourceProjection) => void;
+    loadNextPage.mockImplementationOnce(() => new Promise((resolve) => {
+      finishPage = resolve;
+    }));
+
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open tile 1" }));
+    const dialog = screen.getByRole("dialog", { name: "one.png" });
+    await waitFor(() => expect(loadNextPage).toHaveBeenCalledTimes(1));
+    const next = within(dialog).getByRole("button", { name: "Next image" });
+    expect(next).toBeEnabled();
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(within(dialog).getByText("Loading more images…")).toHaveAttribute("role", "status");
+    expect(loadNextPage).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishPage({
+      ...projection("all"),
+      resources: [...firstPage.resources, secondImage],
+    }));
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+    expect(within(dialog).getByRole("button", { name: /Image 2/ })).toHaveAttribute("aria-current", "true");
+    expect(next).toBeDisabled();
+  });
+
   it("renders the approved four filters as accessible tabs", async () => {
     render(<LibraryView scope={scope} extColors={extColors} />);
     await waitFor(() => expect(screen.getByTestId("library-filter-all")).toHaveAttribute("aria-selected", "true"));
