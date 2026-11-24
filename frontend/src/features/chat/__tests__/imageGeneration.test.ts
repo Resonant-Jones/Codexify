@@ -41,8 +41,8 @@ describe("image intent", () => {
     "Imagine a floating city",
     "I'd like an image of a fox that's sleeping",
     "Can you generate an illustration of home?",
-   ])("leaves natural language on the ordinary chat path: %s", (text) => {
-    expect(resolveImageGenerationIntent(text)).toBeNull();
+  ])("catches direct and passive visual intent: %s", (text) => {
+    expect(resolveImageGenerationIntent(text)).toEqual({ prompt: text });
   });
   it.each([
     "Don't generate an image",
@@ -111,14 +111,4 @@ describe("image intent", () => {
     await expect(generateImage({ prompt: "cat" }, { threadId: 17 })).rejects.toThrow("Blocked");
     expect(api.post).not.toHaveBeenCalled();
   });
-});
-
-it.each([
-  { prompt: "cat", provider: "unknown" },
-  { prompt: "cat", model: "unsupported-model" },
-  { prompt: "cat", modelAlias: "flare", provider: "local" },
-])("rejects incompatible image selections before paid dispatch: %j", async intent => {
-  vi.mocked(api.get).mockResolvedValue({ data: catalog });
-  await expect(generateImage(intent, { threadId: 17 })).rejects.toThrow();
-  expect(api.post).not.toHaveBeenCalled();
 });

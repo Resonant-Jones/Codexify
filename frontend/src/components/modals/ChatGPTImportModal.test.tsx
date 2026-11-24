@@ -21,13 +21,6 @@ vi.mock("@/features/imports/accountImportCoordinator", () => ({
   getAccountImportCoordinatorSnapshot: () => coordinator.snapshot,
   startOpenAIAccountImport: coordinator.start,
   subscribeAccountImportCoordinator: () => () => {},
-  hasArchivedAccountImport: () => false,
-  restoreArchivedAccountImport: vi.fn().mockResolvedValue(false),
-}));
-
-vi.mock(import("@/lib/api"), async (importOriginal) => ({
-  ...await importOriginal(),
-  listOpenAIImportSources: vi.fn().mockResolvedValue([{ id: "saved-pro-id", label: "Pro" }]),
 }));
 
 describe("conversation history modal", () => {
@@ -42,13 +35,11 @@ describe("conversation history modal", () => {
 
     expect(screen.getByRole("heading", { name: "Import Conversation History" })).toBeInTheDocument();
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-    await screen.findByRole("option", { name: "Pro" });
-    await user.selectOptions(screen.getByLabelText("Saved OpenAI import source"), "saved-pro-id");
     await user.upload(input, exportFile);
     await user.click(screen.getByRole("button", { name: "Upload & Migrate" }));
 
     await waitFor(() => expect(coordinator.start).toHaveBeenCalledWith(
-      [{ file: exportFile, relativePath: "conversation.json" }], "openai", "saved-pro-id"
+      [{ file: exportFile, relativePath: "conversation.json" }], "openai"
     ));
   });
 

@@ -1,5 +1,3 @@
-import { resolveSlashCommand } from "@/contracts/slashCommands";
-import type { SlashCommandLibrary } from "@/features/chat/useSlashCommandLibrary";
 import api from "@/lib/api";
 import { toAbsoluteMediaUrl } from "@/hooks/useUploader";
 
@@ -32,7 +30,7 @@ export type GeneratedImage = {
 };
 
 // Inspect only the authored draft, before attachments or document context are added.
-// Only explicit slash commands opt into paid generation. Ordinary prose stays chat.
+// Favor recall, while excluding quoted evidence and explicit negation.
 export function resolveImageGenerationIntent(input: string): ImageGenerationIntent | null {
   const command = input.trim().match(/^\/(sunburst|flare|image|imagine)\b\s*([\s\S]*)$/i);
   if (command) {
@@ -48,21 +46,39 @@ export function resolveImageGenerationIntent(input: string): ImageGenerationInte
       .trim();
     return { ...intent, prompt };
   }
-  return null;
-}
-
-export function requireImageCommandDiscovery(
-  library: SlashCommandLibrary | undefined, intent: ImageGenerationIntent
-): void {
-  const id = intent.modelAlias || "image";
-  const command = library?.status === "ready"
-    ? resolveSlashCommand(library.manifest.commands, `/${id}`) : undefined;
-  if (!command || command.id !== id || !command.effects ||
-      !command.interactionModes.includes("chat_intent") || command.availability === "unavailable") {
-    throw new Error("Image commands are unavailable. Reconnect to Guardian and try again.");
-  }
-  // Unknown discovery availability is not an execution grant. The current image
-  // catalog and server policy still decide provider/model eligibility at send.
+  if (input.trimStart().startsWith("/")) return null;
+  const authored = input
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`]*`/g, "")
+    .replace(/^\s*>.*$/gm, "")
+    .replace(/"[^"\n]*"|“[^”\n]*”/g, "")
+    .replace(/(^|\s)'[^'\n]+'(?=\s|[.,!?]|$)/g, "");
+  const visual =
+    "(?:image|picture|photo|illustration|drawing|painting|artwork|portrait|poster|logo|wallpaper|visual|sketch|render|diagram)";
+  const action =
+    "(?:generat(?:e|ing)|mak(?:e|ing)|creat(?:e|ing)|draw|paint|render|conjur(?:e|ing)|show)";
+  if (
+    new RegExp(
+      `\\b(?:don['’]?t|do not|never|stop|avoid|no need to|without)\\s+(?:\\w+\\s+){0,3}(?:${action}|want|need|like)\\b`,
+      "i"
+    ).test(authored)
+  )
+    return null;
+  const requested =
+    new RegExp(`\\b${action}\\b[^.!?\\n]{0,100}\\b${visual}s?\\b`, "i").test(authored) ||
+    new RegExp(
+      `\\b(?:I['’]?d|I would|I|we|it would be|would be)[^.!?\\n]{0,80}(?:like|love|want|wish|nice|great|cool)[^.!?\\n]{0,80}\\b${visual}s?\\b`,
+      "i"
+    ).test(authored) ||
+    /^(?:please\s+)?(?:draw|paint|sketch|imagine|visualize|conjure)\s+\S/i.test(authored.trim()) ||
+    /\bgenerate me (?:a|an)\s+(?!(?:report|summary|list|essay|poem|story|script|function|test|plan|code|document|email|song|table)\b)\S/i.test(
+      authored
+    );
+  const passiveVisual = new RegExp(
+    `\\bwould (?:look|make)\\b[^.!?\\n]{0,80}\\b${visual}s?\\b`,
+    "i"
+  ).test(authored);
+  return requested || passiveVisual ? { prompt: input.trim() } : null;
 }
 
 export async function loadImageCatalog(): Promise<ImageCatalog> {

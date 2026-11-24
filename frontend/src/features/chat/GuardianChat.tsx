@@ -55,7 +55,7 @@ import api, {
   OptionalSurfaceError,
 } from "@/lib/api";
 import { buildChatCompletionPayload } from "@/lib/chatClient";
-import { generateImage, imageGenerationError, requireImageCommandDiscovery, resolveImageGenerationIntent } from "@/features/chat/imageGeneration";
+import { generateImage, imageGenerationError, resolveImageGenerationIntent } from "@/features/chat/imageGeneration";
 import { isRagTraceUIEnabled } from "@/lib/devFlags";
 import { cn } from "@/lib/utils";
 import { useLiveEvents, type LiveEvent } from "@/hooks/useLiveEvents";
@@ -126,7 +126,6 @@ import {
 import { applyAgentRunEvent } from "@/features/chat/hooks/useAgentRuns";
 import { useCodingLoopRuns } from "@/features/chat/codingLoop/CodingLoop";
 import { SUPPORTED_PROFILE_ROUTE_LABELS } from "@/contracts/supportedProfileRoutes";
-import { useSlashCommandLibrary } from "@/features/chat/useSlashCommandLibrary";
 import {
   markRuntimeRouteUnavailableIfNotFound,
   useRuntimeRouteCapability,
@@ -176,7 +175,6 @@ const TURN_LOCK_TOAST =
 const LLM_HEALTH_POLL_MS = 5000;
 const NEW_THREAD_TITLE = "New Thread";
 const DEFAULT_SOURCE_MODE = "project";
-const UNSET_PREFERRED_NAME_VALUES = new Set(["guest", "unknown", "user", "you"]);
 const PERSONALIZED_LANDING_GREETINGS: ReadonlyArray<(name: string) => string> = [
   (name) => `Welcome back, ${name}.`,
   (name) => `Good to see you, ${name}.`,
@@ -193,9 +191,6 @@ function randomLandingGreetingIndex(): number {
 function normalizePreferredName(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   if (!trimmed) {
-    return null;
-  }
-  if (UNSET_PREFERRED_NAME_VALUES.has(trimmed.toLowerCase())) {
     return null;
   }
   return trimmed;
@@ -1042,7 +1037,6 @@ export function GuardianChat({
 }) {
   const auth = useAuthState();
   const authCanSend = auth.ready && auth.status === "authenticated";
-  const slashCommandLibrary = useSlashCommandLibrary(auth, runtimeHealth?.backendReachable);
   const [landingGreetingIndex, setLandingGreetingIndex] = useState(
     randomLandingGreetingIndex
   );
@@ -3775,7 +3769,6 @@ export function GuardianChat({
       return;
     }
     if (imageIntent) {
-      requireImageCommandDiscovery(slashCommandLibrary, imageIntent);
       if (!imageIntent.prompt.trim()) throw new Error("Describe the image you want to generate.");
       let imageThreadId = targetThreadId;
       let imageSaved = false;
@@ -4776,7 +4769,6 @@ export function GuardianChat({
                 threadId={effectiveThreadId ?? undefined}
               />
               <Composer
-                slashCommandLibrary={slashCommandLibrary}
                 presentationMode={
                   isLandingPresentation ? "landing" : "conversation"
                 }
