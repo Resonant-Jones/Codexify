@@ -161,6 +161,36 @@ describe("LibraryView", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("retries a failed initial load in the selected filter without showing a false empty state", async () => {
+    const failed = projection("images");
+    let finish: (result: LibraryResourceProjection) => void = () => {};
+    buildProjection.mockResolvedValueOnce(projection("all"));
+    buildProjection.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    await screen.findByRole("button", { name: "Open tile 1" });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Images" }));
+    expect(screen.getByRole("tab", { name: "Images" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Loading Library…")).toBeInTheDocument();
+    expect(screen.queryByText(/No images yet/)).toBeNull();
+
+    await act(async () => finish({
+      ...failed,
+      resources: [],
+      completeness: {
+        ...failed.completeness,
+        complete: false,
+        detail: "uploaded_image: request timed out",
+        incompleteSources: ["uploaded_image"],
+        failedSources: ["uploaded_image"],
+      },
+    }));
+    expect(screen.queryByText(/No images yet/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading Library" }));
+    expect(await screen.findByRole("button", { name: "Open tile 1" })).toBeInTheDocument();
+    expect(buildProjection).toHaveBeenLastCalledWith(expect.objectContaining({ filter: "images", scope }));
+  });
+
   it.each(["all", "images"] as const)("appends images in %s as the next-page control enters view", async (filter) => {
     let enterViewport: IntersectionObserverCallback | undefined;
     const observe = vi.fn();
@@ -174,7 +204,7 @@ describe("LibraryView", () => {
     if (filter === "images") fireEvent.click(screen.getByRole("tab", { name: "Images" }));
     const button = await screen.findByRole("button", { name: "Load more images" });
     expect(screen.queryByTestId("library-incomplete")).toBeNull();
-    expect(observe).toHaveBeenCalledWith(button);
+    await waitFor(() => expect(observe).toHaveBeenCalledWith(button));
     const entries = [{ isIntersecting: true }] as IntersectionObserverEntry[];
     act(() => {
       enterViewport?.(entries, {} as IntersectionObserver);

@@ -104,6 +104,7 @@ export function MediaTile({
       src={renderableSrc.src}
       alt={alt ?? ""}
       loading="lazy"
+      decoding={fillCell ? "async" : undefined}
       onError={() => setHasLoadError(true)}
     />
   ) : (

@@ -737,13 +737,14 @@ async function fetchImageSource(
 
 async function fetchDocumentSource(
   transport: LibraryResourceTransport,
-  scopeQuery: Record<string, unknown>
+  scopeQuery: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<SourceFetch> {
   const params: Record<string, unknown> = { ...scopeQuery };
   const limit = Number(params.limit ?? 0);
 
   try {
-    const response = await transport.get(DOCUMENT_ARTIFACTS_PATH, { params });
+    const response = await transport.get(DOCUMENT_ARTIFACTS_PATH, signal ? { params, signal } : { params });
     const payload = readListPayload(response?.data, "documents");
     if (!payload.ok) {
       return uncertainOutcome("document_artifact", DOCUMENT_FAMILIES, limit, payload.reason);
@@ -911,7 +912,7 @@ export async function buildLibraryResourceProjection(
       fetchImageSource(transport, scopeQuery, source.tag, undefined, options.signal)
     ),
     ...(planned.has("document_artifact")
-      ? [fetchDocumentSource(transport, scopeQuery)]
+      ? [fetchDocumentSource(transport, scopeQuery, options.signal)]
       : []),
   ]);
 

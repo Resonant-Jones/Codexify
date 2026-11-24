@@ -210,6 +210,9 @@ export default function LibraryView({
   const imagePageError = unexpectedPageError || projection?.sources.some(
     (source) => source.nextOffset !== undefined && source.status === "failed"
   );
+  const canRetryInitialLoad = !loading && (
+    loadError || (projection?.completeness.failedSources.length && !imagePageError)
+  );
 
   const loadMoreImages = React.useCallback(async () => {
     const active = activeRequest.current;
@@ -372,7 +375,7 @@ export default function LibraryView({
           />
           {imagePagination}
         </div>
-      ) : (
+      ) : projection?.completeness.complete && (
         <div
           className="flex min-h-[12rem] flex-1 items-center justify-center text-sm"
           style={{ color: "var(--muted)" }}
@@ -445,7 +448,7 @@ export default function LibraryView({
           </div>
         </section>
       )}
-      {images.length === 0 && !hasMoreImages && documents.length === 0 && (
+      {projection?.completeness.complete && images.length === 0 && documents.length === 0 && (
         <div
           className="flex min-h-[12rem] items-center justify-center text-sm"
           style={{ color: "var(--muted)" }}
@@ -521,6 +524,15 @@ export default function LibraryView({
         </div>
       )}
       {projection && <ProjectionStatus projection={projection} />}
+      {canRetryInitialLoad ? (
+        <button
+          type="button"
+          className="self-start rounded-full border border-[var(--panel-border)] px-4 py-2 text-sm"
+          onClick={requestRefresh}
+        >
+          Retry loading Library
+        </button>
+      ) : null}
 
       <div
         id="library-filter-panel"

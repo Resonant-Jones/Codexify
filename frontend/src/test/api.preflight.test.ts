@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { InternalAxiosRequestConfig } from "axios";
 
-import {
+import api, {
   preflightBackendAvailability,
   shouldClassifyBackendOutageExemptionForTests,
 } from "@/lib/api";
@@ -27,6 +28,40 @@ describe("backend availability preflight", () => {
 });
 
 describe("backend outage fuse classification", () => {
+  it.each([
+    ["/health/chat", "ECONNABORTED"],
+    ["/api/health/llm", "ETIMEDOUT"],
+  ])("allows a Library read immediately after %s times out", async (url, code) => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw Object.assign(new Error("timeout"), { code, config });
+    });
+    await expect(api.get(url, { adapter })).rejects.toMatchObject({ code });
+
+    const list = vi.fn(async (config: InternalAxiosRequestConfig) => ({ data: { images: [] }, config }));
+    await expect(api.get("/api/media/images", { adapter: list })).resolves.toMatchObject({
+      data: { images: [] },
+    });
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("continues to throttle Library reads after a real transport failure", async () => {
+    const offline = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK", config });
+    });
+    const read = vi.fn(async (config: InternalAxiosRequestConfig) => ({ data: {}, config }));
+    try {
+      await expect(api.get("/health/chat", { adapter: offline })).rejects.toMatchObject({
+        code: "ERR_NETWORK",
+      });
+      await expect(api.get("/api/media/images", { adapter: read })).rejects.toMatchObject({
+        code: "ERR_BACKEND_OUTAGE_FUSE",
+      });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      await api.get("/health", { adapter: read });
+    }
+  });
+
   it("exempts canonical health and catalog probes from the backend outage fuse", () => {
     const exempt = [
       "/health",
