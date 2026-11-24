@@ -25,7 +25,9 @@ from guardian.core.egress import EgressDeniedError, assert_egress_allowed
 from guardian.core.event_contracts import _coerce_text
 from guardian.core.media_signing import verify_media_signature
 from guardian.core.provider_registry import (
+    configured_openai_gpt6_models,
     default_model_for_provider,
+    is_openai_gpt6_model,
     normalize_model_id,
 )
 from guardian.core.provider_registry import (
@@ -3929,13 +3931,15 @@ def _call_openai_compatible_chat(
         "Authorization": f"Bearer {clean_api_key}",
         "Content-Type": "application/json",
     }
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.7 if temperature is None else float(temperature),
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = int(max_tokens)
+    payload: Dict[str, Any] = {"model": model, "messages": messages}
+    if provider_name == "openai" and is_openai_gpt6_model(model):
+        # These models require the upstream sampling default.
+        if max_tokens is not None:
+            payload["max_completion_tokens"] = int(max_tokens)
+    else:
+        payload["temperature"] = 0.7 if temperature is None else float(temperature)
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
     url = f"{resolved_base}{base_path}"
 
     try:
@@ -4040,6 +4044,13 @@ def call_openai(
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
 ):
     settings = _resolve_settings(settings)
+    if is_openai_gpt6_model(model):
+        model = normalize_model_id(model).lower()
+        if model not in configured_openai_gpt6_models(settings):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Requested model '{model}' is not available for provider 'openai'",
+            )
     return _call_openai_compatible_chat(
         provider_name="openai",
         provider_display_name="OpenAI",
