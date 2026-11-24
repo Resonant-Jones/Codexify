@@ -7,7 +7,7 @@ import type { Thread } from "@/types/ui";
 import type { ConversationOriginSystem } from "@/contracts/conversationOrigin";
 import ThreadList from "./ThreadList";
 import ProjectList from "./ProjectList";
-import CreateProjectModal from "./CreateProjectModal";
+import ProjectFormModal from "./ProjectFormModal";
 import useSidebarThreads, { type SidebarPersistenceConfig } from "./useSidebarThreads";
 import useProjectsCache, {
   type UseProjectsCacheResult,
@@ -176,6 +176,7 @@ export default function SidebarRoot({
   const { enabled: legacyEnabled, open: openLegacy } = useLegacyThreads();
   const [toast, setToast] = React.useState<ActiveToast | null>(null);
   const [showProjectModal, setShowProjectModal] = React.useState(false);
+  const [projectToRename, setProjectToRename] = React.useState<Project | null>(null);
   const [savingProject, setSavingProject] = React.useState(false);
   const [projectModalError, setProjectModalError] = React.useState<string | null>(null);
   const [showProjectKnowledgeBaseNotice, setShowProjectKnowledgeBaseNotice] = React.useState(() => {
@@ -471,22 +472,28 @@ export default function SidebarRoot({
 
   const handleRenameProject = React.useCallback(
     async (projectId: string, name: string) => {
+      setSavingProject(true);
+      setProjectModalError(null);
       try {
-        await patchProjectApi(projectId, { name });
+        const response = await patchProjectApi(projectId, { name });
+        if (response.data?.ok !== true) {
+          throw new Error("Guardian did not confirm the project rename.");
+        }
         setProjectList((previous) =>
           previous.map((project) =>
             String(project.id) === projectId ? { ...project, name } : project
           )
         );
         await refreshProjectsFromServer();
+        setProjectToRename(null);
       } catch (err: any) {
         const message = err?.response?.data?.message
           || err?.response?.data?.detail
           || err?.message
           || "Project rename failed. Please try again.";
-        window.dispatchEvent(new CustomEvent("cfy:toast", {
-          detail: { kind: "error", message },
-        }));
+        setProjectModalError(message);
+      } finally {
+        setSavingProject(false);
       }
     },
     [refreshProjectsFromServer, setProjectList]
@@ -619,10 +626,10 @@ export default function SidebarRoot({
         </div>
 
         {tab === "projects" ? (
-          <div className="space-y-3">
+          <div className="flex min-h-0 flex-1 flex-col gap-3">
             {showProjectKnowledgeBaseNotice ? (
               <div
-                className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius)] border border-[var(--panel-border)] bg-[var(--chip-bg)] p-[var(--card-pad)]"
+                className="shrink-0 space-y-[var(--radius-micro)] rounded-[var(--tile-radius)] border border-[var(--panel-border)] bg-[var(--chip-bg)] p-[var(--card-pad)]"
                 data-testid="project-knowledge-base-entry"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -666,7 +673,10 @@ export default function SidebarRoot({
               search={q}
               currentId={currentProjectId}
               onPick={(id) => { setScope(id); setTab("threads"); }}
-              onRenameProject={handleRenameProject}
+              onRequestRename={(project) => {
+                setProjectModalError(null);
+                setProjectToRename(project);
+              }}
               onArchiveProject={(id) => setProjectArchived(id, true)}
               onRestoreProject={(id) => setProjectArchived(id, false)}
               onDeleteProject={handleDeleteProject}
@@ -700,14 +710,20 @@ export default function SidebarRoot({
         )}
       </div>
 
-      <CreateProjectModal
-        open={showProjectModal}
+      <ProjectFormModal
+        open={showProjectModal || projectToRename !== null}
+        initialName={projectToRename?.name}
         onClose={() => {
           if (savingProject) return;
           setShowProjectModal(false);
+          setProjectToRename(null);
           setProjectModalError(null);
         }}
-        onCreateProject={handleCreateProject}
+        onSubmit={
+          projectToRename
+            ? ({ name }) => handleRenameProject(String(projectToRename.id), name)
+            : handleCreateProject
+        }
         isSaving={savingProject}
         error={projectModalError}
       />

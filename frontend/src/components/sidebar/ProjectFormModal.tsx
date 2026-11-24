@@ -5,7 +5,8 @@ import { Input } from "@/components/ui/input";
 type Props = {
   open: boolean;
   onClose: () => void;
-  onCreateProject: (data: { name: string; icon?: string; color?: string }) => Promise<void> | void;
+  onSubmit: (data: { name: string; icon?: string; color?: string }) => Promise<void> | void;
+  initialName?: string;
   isSaving?: boolean;
   defaultIcon?: string;
   error?: string | null;
@@ -22,30 +23,34 @@ function getPortalTarget(): HTMLElement | null {
   );
 }
 
-export default function CreateProjectModal({
+export default function ProjectFormModal({
   open,
   onClose,
-  onCreateProject,
+  onSubmit,
+  initialName,
   isSaving = false,
   defaultIcon = "📁",
   error = null,
 }: Props) {
-  const [name, setName] = React.useState("");
+  const titleId = React.useId();
+  const renaming = initialName !== undefined;
+  const [name, setName] = React.useState(initialName ?? "");
   const [icon, setIcon] = React.useState(defaultIcon);
 
   React.useEffect(() => {
-    if (!open) {
-      setName("");
-      setIcon(defaultIcon);
-    }
-  }, [open, defaultIcon]);
+    setName(open ? initialName ?? "" : "");
+    setIcon(defaultIcon);
+  }, [open, initialName, defaultIcon]);
 
   if (!open) return null;
 
+  const trimmedName = name.trim();
+  const canSubmit = !isSaving && trimmedName !== "" && trimmedName !== initialName?.trim();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = name.trim();
-    await onCreateProject({ name: trimmed, icon: icon || defaultIcon });
+    if (!canSubmit) return;
+    await onSubmit(renaming ? { name: trimmedName } : { name: trimmedName, icon: icon || defaultIcon });
   };
 
   // Render to a top-level portal so the modal escapes any ancestor that
@@ -56,7 +61,18 @@ export default function CreateProjectModal({
   if (!portalTarget) return null;
 
   return createPortal(
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[999] flex items-center justify-center">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-[999] flex items-center justify-center"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        event.preventDefault();
+        if (!isSaving) onClose();
+      }}
+    >
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
         onClick={onClose}
@@ -70,8 +86,8 @@ export default function CreateProjectModal({
         }}
       >
         <div className="mb-4">
-          <h3 className="text-lg font-semibold" style={{ color: "var(--text)" }}>
-            Create Project
+          <h3 id={titleId} className="text-lg font-semibold" style={{ color: "var(--text)" }}>
+            {renaming ? "Rename Project" : "Create Project"}
           </h3>
         </div>
         {error && (
@@ -91,6 +107,8 @@ export default function CreateProjectModal({
             <Input
               id="projName"
               value={name}
+              maxLength={255}
+              disabled={isSaving}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Research, Life Admin…"
               className="rounded-xl"
@@ -98,26 +116,28 @@ export default function CreateProjectModal({
               autoFocus
             />
           </div>
-          <div>
-            <label className="block text-sm mb-1 opacity-80" htmlFor="projIcon">
-              Icon (emoji or short label)
-            </label>
-            <Input
-              id="projIcon"
-              value={icon}
-              onChange={(e) => setIcon(e.target.value)}
-              placeholder={defaultIcon}
-              className="rounded-xl"
-              style={{ background: "transparent", borderColor: "var(--panel-border)", color: "var(--text)" }}
-            />
-          </div>
+          {!renaming && (
+            <div>
+              <label className="block text-sm mb-1 opacity-80" htmlFor="projIcon">
+                Icon (emoji or short label)
+              </label>
+              <Input
+                id="projIcon"
+                value={icon}
+                onChange={(e) => setIcon(e.target.value)}
+                placeholder={defaultIcon}
+                className="rounded-xl"
+                style={{ background: "transparent", borderColor: "var(--panel-border)", color: "var(--text)" }}
+              />
+            </div>
+          )}
         </div>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="embedded-btn" onClick={onClose} disabled={isSaving}>
             Cancel
           </button>
-          <button type="submit" className="embedded-btn" disabled={isSaving || !name.trim()}>
-            {isSaving ? "Creating…" : "Create Project"}
+          <button type="submit" className="embedded-btn" disabled={!canSubmit}>
+            {renaming ? (isSaving ? "Saving…" : "Save") : (isSaving ? "Creating…" : "Create Project")}
           </button>
         </div>
       </form>
