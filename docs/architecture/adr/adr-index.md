@@ -138,6 +138,8 @@ Use this note as the local map for all ADRs.
 
 112. [[112-trusted-worker-account-bound-dispatch|ADR-112 Trusted Worker Account-Bound Dispatch]] — Accepted 2026-11-13 by Resonant Jones. Selects Guardian-verified in-process Command Bus dispatch only for the trusted Private Preview GitHub/Notion read-only pilot. Requires canonical accepted-work ownership, live attempt/account/connection authorization, unchanged policy/idempotency/audit and cross-account isolation; queue IDs and operator keys are not account authority. Accepted-chat binding is PARTIAL, legacy sync binding is GAP. Does not implement dispatch, select worker bearer transport, authorize imported-history exposure or widen release support; HOLD unchanged.
 
+114. [[114-project-memory-ceiling-and-dispatch-policy|ADR-114 Project Memory Ceiling and Dispatch Policy]] — Proposed. Defines Global and Project-only memory ceilings on the canonical account-owned Project, preserves independent source and recall authority, and requires revision-bound revalidation for every provider dispatch. Architecture proposal pending human acceptance.
+
 ---
 
 ## ADR Graph
