@@ -1,15 +1,20 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import LibraryView from "@/components/library/LibraryView";
 import type { LibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 
 const buildProjection = vi.fn();
+const loadNextPage = vi.fn();
 vi.mock("@/components/library/SavedWidgets", () => ({ SavedWidgetLibrary: () => <div data-testid="saved-widget-library">Saved widgets</div> }));
 vi.mock("@/components/library/libraryResourceProjection", async () => {
   const actual = await vi.importActual<typeof import("@/components/library/libraryResourceProjection")>(
     "@/components/library/libraryResourceProjection"
   );
-  return { ...actual, buildLibraryResourceProjection: (...args: unknown[]) => buildProjection(...args) };
+  return {
+    ...actual,
+    buildLibraryResourceProjection: (...args: unknown[]) => buildProjection(...args),
+    loadNextLibraryImagePage: (...args: unknown[]) => loadNextPage(...args),
+  };
 });
 vi.mock("@/hooks/useUploader", () => ({
   default: () => ({
@@ -106,12 +111,84 @@ function projection(filter: LibraryResourceProjection["filter"]): LibraryResourc
   };
 }
 
+function withMoreImages(filter: "all" | "images" = "all"): LibraryResourceProjection {
+  return {
+    ...projection(filter),
+    sources: [{
+      source: "uploaded_image",
+      families: ["uploaded_image"],
+      status: "more",
+      nextOffset: 100,
+      limit: 100,
+      returnedCount: 1,
+      reportedCount: 1,
+      rejectedCount: 0,
+      detail: null,
+      error: null,
+    }],
+    completeness: {
+      ...projection(filter).completeness,
+      complete: false,
+      incompleteSources: ["uploaded_image"],
+    },
+  };
+}
+
+function withSecondImage(filter: "all" | "images"): LibraryResourceProjection {
+  const last = projection(filter);
+  return {
+    ...last,
+    resources: [...last.resources, { ...image, presentationKey: "uploaded_image:img-2" }],
+  };
+}
+
 describe("LibraryView", () => {
   beforeEach(() => {
     buildProjection.mockReset();
+    loadNextPage.mockReset();
     buildProjection.mockImplementation(({ filter }: { filter: LibraryResourceProjection["filter"] }) =>
       Promise.resolve(projection(filter))
     );
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["all", "images"] as const)("appends images in %s as the next-page control enters view", async (filter) => {
+    let enterViewport: IntersectionObserverCallback | undefined;
+    const observe = vi.fn();
+    vi.stubGlobal("IntersectionObserver", vi.fn(function (callback: IntersectionObserverCallback) {
+      enterViewport = callback;
+      return { observe, disconnect: vi.fn() };
+    }));
+    buildProjection.mockImplementation(({ filter: active }) => Promise.resolve(withMoreImages(active)));
+    loadNextPage.mockResolvedValue(withSecondImage(filter));
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    if (filter === "images") fireEvent.click(screen.getByRole("tab", { name: "Images" }));
+    const button = await screen.findByRole("button", { name: "Load more images" });
+    expect(screen.queryByTestId("library-incomplete")).toBeNull();
+    expect(observe).toHaveBeenCalledWith(button);
+    const entries = [{ isIntersecting: true }] as IntersectionObserverEntry[];
+    act(() => {
+      enterViewport?.(entries, {} as IntersectionObserver);
+      enterViewport?.(entries, {} as IntersectionObserver);
+    });
+    await waitFor(() => expect(screen.getByTestId("gallery-grid-mock")).toHaveTextContent("2 images"));
+    expect(loadNextPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Load more images" })).toBeNull();
+  });
+
+  it("ignores an old page after the selected Project changes", async () => {
+    let finish: ((result: LibraryResourceProjection) => void) | undefined;
+    buildProjection.mockResolvedValueOnce(withMoreImages());
+    loadNextPage.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { rerender } = render(<LibraryView scope={scope} extColors={extColors} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more images" }));
+    const nextScope = { ...scope, projectId: 9 };
+    rerender(<LibraryView scope={nextScope} extColors={extColors} />);
+    await waitFor(() => expect(buildProjection).toHaveBeenLastCalledWith(expect.objectContaining({ scope: nextScope })));
+    await act(async () => { finish?.(withSecondImage("all")); });
+    expect(screen.getByTestId("gallery-grid-mock")).toHaveTextContent("1 images");
+    expect(loadNextPage.mock.calls[0][2].aborted).toBe(true);
   });
 
   it("renders the approved four filters as accessible tabs", async () => {

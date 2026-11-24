@@ -7,6 +7,7 @@ import DocumentTile from "@/components/documents/DocumentTile";
 import {
   buildLibraryResourceProjection,
   LIBRARY_FILTERS,
+  loadNextLibraryImagePage,
   type LibraryFilter,
   type LibraryResource,
   type LibraryResourceProjection,
@@ -15,6 +16,7 @@ import {
   requestWorkspaceOpen,
 } from "@/features/workspace/state/useWorkspaceState";
 import useUploader from "@/hooks/useUploader";
+import { getAuthState, useAuthState } from "@/lib/authState";
 import type { DocumentLike } from "@/types/documents";
 import type { ExtColors } from "@/types/ui";
 import type { DocumentsScope } from "@/components/documents/documentScopeProjection";
@@ -93,7 +95,10 @@ function ProjectionStatus({
     );
   }
 
-  if (projection.completeness.complete) return null;
+  const { boundedSources, failedSources, uncertainSources } = projection.completeness;
+  if (!boundedSources.length && !failedSources.length && !uncertainSources.length) {
+    return null;
+  }
 
   return (
     <div
@@ -119,12 +124,29 @@ export default function LibraryView({
   onImageSelect,
 }: LibraryViewProps) {
   const [filter, setFilter] = useState<LibraryFilter>("all");
-  const [projection, setProjection] = useState<LibraryResourceProjection | null>(
-    null
+  const auth = useAuthState();
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const request = useMemo(
+    () => ({ filter, scope, auth, refreshVersion }),
+    [filter, scope, auth, refreshVersion]
   );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    projection: LibraryResourceProjection;
+  } | null>(null);
+  const projection = result?.request === request ? result.projection : null;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [unexpectedPageError, setUnexpectedPageError] = useState(false);
+  const activeRequest = React.useRef<{
+    request: typeof request;
+    controller: AbortController;
+    projection: LibraryResourceProjection | null;
+    loadingPage: boolean;
+  } | null>(null);
+  const scrollRoot = React.useRef<HTMLDivElement>(null);
+  const loadMoreButton = React.useRef<HTMLButtonElement>(null);
 
   const requestRefresh = React.useCallback(() => {
     setRefreshVersion((value) => value + 1);
@@ -140,30 +162,91 @@ export default function LibraryView({
   });
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
+    const controller = new AbortController();
+    const active: NonNullable<typeof activeRequest.current> = {
+      request, controller, projection: null, loadingPage: false,
+    };
+    activeRequest.current = active;
+    setResult(null);
+    setLoading(request.filter !== "widgets");
     setLoadError(null);
-    if (filter === "widgets") { setProjection(null); setLoading(false); return; }
-    void buildLibraryResourceProjection({
-      filter,
-      scope,
-    })
-      .then((nextProjection) => {
-        if (!cancelled) setProjection(nextProjection);
+    setLoadingMore(false);
+    setUnexpectedPageError(false);
+    if (request.filter !== "widgets") {
+      void buildLibraryResourceProjection({
+        filter: request.filter,
+        scope: request.scope,
+        signal: controller.signal,
       })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setProjection(null);
-        setLoadError(error instanceof Error ? error.message : "Failed to load Library.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+        .then((nextProjection) => {
+          if (!controller.signal.aborted && getAuthState() === request.auth) {
+            active.projection = nextProjection;
+            setResult({ request, projection: nextProjection });
+          }
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setLoadError(error instanceof Error ? error.message : "Failed to load Library.");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      activeRequest.current = null;
     };
-  }, [filter, refreshVersion, scope.kind, scope.projectId, scope.threadId]);
+  }, [request]);
+
+  const hasMoreImages = projection?.sources.some((source) => source.nextOffset !== undefined);
+  const imagePageError = unexpectedPageError || projection?.sources.some(
+    (source) => source.nextOffset !== undefined && source.status === "failed"
+  );
+
+  const loadMoreImages = React.useCallback(async () => {
+    const active = activeRequest.current;
+    if (!active || active.request !== request || active.projection !== projection ||
+        !projection || !hasMoreImages || active.loadingPage ||
+        getAuthState() !== request.auth) return;
+
+    const { controller } = active;
+    active.loadingPage = true;
+    setLoadingMore(true);
+    setUnexpectedPageError(false);
+    try {
+      const nextProjection = await loadNextLibraryImagePage(
+        projection, undefined, controller.signal
+      );
+      if (!controller.signal.aborted && getAuthState() === request.auth) {
+        active.projection = nextProjection;
+        setResult({ request, projection: nextProjection });
+      }
+    } catch {
+      if (!controller.signal.aborted) setUnexpectedPageError(true);
+    } finally {
+      if (activeRequest.current === active) {
+        active.loadingPage = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [hasMoreImages, projection, request]);
+
+  useEffect(() => {
+    const target = loadMoreButton.current;
+    const root = scrollRoot.current;
+    if (!target || !root || loadingMore || imagePageError ||
+        typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMoreImages();
+      },
+      { root, rootMargin: "0px 0px 320px" }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [imagePageError, loadMoreImages, loadingMore]);
 
   const resources = projection?.resources ?? [];
   const images = useMemo(
@@ -193,6 +276,18 @@ export default function LibraryView({
     requestRefresh();
   };
 
+  const imagePagination = hasMoreImages && (
+    <button
+      ref={loadMoreButton}
+      type="button"
+      className="mx-auto my-3 block rounded-full border border-[var(--panel-border)] px-4 py-2 text-sm disabled:opacity-60"
+      disabled={loadingMore}
+      onClick={() => void loadMoreImages()}
+    >
+      {loadingMore ? "Loading more images…" : imagePageError ? "Retry loading images" : "Load more images"}
+    </button>
+  );
+
   const renderImageSurface = () => (
     <section
       aria-labelledby="library-images-heading"
@@ -202,8 +297,9 @@ export default function LibraryView({
       <h2 id="library-images-heading" className="text-base font-semibold">
         Images
       </h2>
-      {images.length > 0 ? (
+      {images.length > 0 || hasMoreImages ? (
         <div
+          ref={scrollRoot}
           className="min-h-0 flex-1 overflow-auto"
           onDrop={uploader.onDrop}
           onDragOver={uploader.onDragOver}
@@ -213,6 +309,7 @@ export default function LibraryView({
             onOpen={(item) => onImageSelect?.(item.prompt)}
             onDelete={() => requestRefresh()}
           />
+          {imagePagination}
         </div>
       ) : (
         <div
@@ -236,11 +333,12 @@ export default function LibraryView({
 
   const renderAllSurface = () => (
     <div
+      ref={scrollRoot}
       className="flex min-h-0 flex-1 flex-col gap-[var(--shell-gap)] overflow-auto"
       data-testid="library-all-surface"
     >
       <SavedWidgetLibrary />
-      {images.length > 0 && (
+      {(images.length > 0 || hasMoreImages) && (
         <section aria-labelledby="library-all-images-heading">
           <h2 id="library-all-images-heading" className="mb-2 text-base font-semibold">
             Images
@@ -250,6 +348,7 @@ export default function LibraryView({
             onOpen={(item) => onImageSelect?.(item.prompt)}
             onDelete={() => requestRefresh()}
           />
+          {imagePagination}
         </section>
       )}
       {documents.length > 0 && (
@@ -285,7 +384,7 @@ export default function LibraryView({
           </div>
         </section>
       )}
-      {images.length === 0 && documents.length === 0 && (
+      {images.length === 0 && !hasMoreImages && documents.length === 0 && (
         <div
           className="flex min-h-[12rem] items-center justify-center text-sm"
           style={{ color: "var(--muted)" }}
@@ -366,7 +465,7 @@ export default function LibraryView({
         id="library-filter-panel"
         role="tabpanel"
         aria-label={LIBRARY_FILTER_LABELS[filter]}
-        className="min-h-0 flex-1 overflow-hidden"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {filter === "widgets" ? (
           <SavedWidgetLibrary />
