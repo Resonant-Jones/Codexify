@@ -1,13 +1,13 @@
-type SpotifyLink = {
+export type ImportedSpotifyLink = {
   kind: "spotify-link";
   resource: "playlist" | "track";
-  href: string;
+  id: string;
   label: string;
 };
 
 export type ImportedSpotifyWidget =
-  | SpotifyLink
-  | { kind: "spotify-playlist"; title: string; details: string[]; link: SpotifyLink }
+  | ImportedSpotifyLink
+  | { kind: "spotify-playlist"; title: string; details: string[]; link: ImportedSpotifyLink }
   | { kind: "spotify-badges"; labels: string[] }
   | { kind: "spotify-emphasis"; text: string };
 
@@ -23,7 +23,7 @@ function literalText(value: string, limit = 240): string {
   return value.replace(/&(?:amp|quot|apos|#39|lt|gt);/gu, (entity) => entities[entity]).trim().slice(0, limit);
 }
 
-function readSpotifyLink(attributes: string): SpotifyLink | undefined {
+function readSpotifyLink(attributes: string): ImportedSpotifyLink | undefined {
   const fields = new Map<string, string>();
   for (const [, name, double, single] of attributes.matchAll(/(?:^|\s)([a-zA-Z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
     fields.set(name, double ?? single);
@@ -35,7 +35,7 @@ function readSpotifyLink(attributes: string): SpotifyLink | undefined {
   return {
     kind: "spotify-link",
     resource,
-    href: `https://open.spotify.com/${resource}/${match[2]}`,
+    id: match[2],
     label: literalText(fields.get("title") ?? "") || `Open ${resource} in Spotify`,
   };
 }

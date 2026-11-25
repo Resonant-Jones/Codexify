@@ -2,6 +2,7 @@ import { useId, useState, type CSSProperties } from "react";
 import { ChartNoAxesCombined, Music2, Sigma } from "lucide-react";
 import type { ImportedChart, ImportedWidget } from "./importedIntelligentUi";
 import type { ImportedSpotifyWidget } from "./importedSpotifyMarkup";
+import { ImportedSpotifyPlayer } from "./ImportedSpotifyPlayer";
 
 const panelStyle: CSSProperties = {
   background: "var(--panel-sheet, var(--panel-bg))",
@@ -140,10 +141,6 @@ function ImportedChartCard({ chart }: { chart: ImportedChart }) {
   );
 }
 
-function SpotifyLink({ link, className }: { link: Extract<ImportedSpotifyWidget, { kind: "spotify-link" }>; className: string }) {
-  return <a href={link.href} target="_blank" rel="noopener noreferrer" className={className}>{link.label}</a>;
-}
-
 function SpotifyPlaylist({ playlist }: { playlist: Extract<ImportedSpotifyWidget, { kind: "spotify-playlist" }> }) {
   const titleId = useId();
   return (
@@ -156,7 +153,7 @@ function SpotifyPlaylist({ playlist }: { playlist: Extract<ImportedSpotifyWidget
         {playlist.details.map((detail, index) => (
           <span key={index} className="mt-1 block break-words text-xs leading-relaxed text-[var(--muted)]">{detail}</span>
         ))}
-        <SpotifyLink link={playlist.link} className="mt-2 inline-block rounded-md border border-[var(--panel-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--panel-bg)]" />
+        <ImportedSpotifyPlayer link={playlist.link} title={playlist.title} />
       </span>
     </span>
   );
@@ -165,7 +162,7 @@ function SpotifyPlaylist({ playlist }: { playlist: Extract<ImportedSpotifyWidget
 export function ImportedIntelligentWidget({ widget }: { widget: ImportedWidget }) {
   if (widget.kind === "chart") return <ImportedChartCard chart={widget} />;
   if (widget.kind === "spotify-playlist") return <SpotifyPlaylist playlist={widget} />;
-  if (widget.kind === "spotify-link") return <SpotifyLink link={widget} className="break-words text-blue-500 hover:underline" />;
+  if (widget.kind === "spotify-link") return <ImportedSpotifyPlayer link={widget} />;
   if (widget.kind === "spotify-emphasis") return <strong>{widget.text}</strong>;
   if (widget.kind === "spotify-badges") {
     return (

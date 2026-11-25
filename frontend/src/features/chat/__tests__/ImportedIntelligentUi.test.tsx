@@ -177,4 +177,22 @@ it("renders saved Spotify cards, badges, and track links in imported prose", asy
   expect(screen.queryByRole("link", { name: "Lookalike link" })).toBeNull();
   expect(screen.getByText(track, { selector: "code" })).toBeInTheDocument();
   expect(container.querySelector("iframe,img")).toBeNull();
+
+  const showPlaylist = within(playlist).getByRole("button", { name: "Show Spotify player for Night drive" });
+  expect(showPlaylist).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(showPlaylist);
+  const playlistPlayer = within(playlist).getByTitle("Spotify player for Night drive");
+  expect(showPlaylist).toHaveAttribute("aria-expanded", "true");
+  expect(playlistPlayer).toHaveAttribute("src", "https://open.spotify.com/embed/playlist/aaaaaaaaaaaaaaaaaaaaaa");
+  expect(playlistPlayer).toHaveAttribute("sandbox", "allow-scripts allow-same-origin");
+  expect(playlistPlayer).toHaveAttribute("referrerpolicy", "no-referrer");
+  expect(playlistPlayer.getAttribute("allow")).toContain("encrypted-media");
+  fireEvent.click(within(playlist).getByRole("button", { name: "Hide Spotify player for Night drive" }));
+  expect(playlistPlayer).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Show Spotify player for Late Night & Rain" }));
+  const trackPlayer = screen.getByTitle("Spotify player for Late Night & Rain");
+  expect(trackPlayer).toHaveAttribute("src", "https://open.spotify.com/embed/track/bbbbbbbbbbbbbbbbbbbbbb");
+  fireEvent.click(screen.getByRole("button", { name: "Hide Spotify player for Late Night & Rain" }));
+  expect(container.querySelector("iframe")).toBeNull();
 });
