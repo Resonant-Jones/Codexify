@@ -27,6 +27,7 @@ import {
 type ProjectAction = "rename" | "archive" | "restore" | "delete";
 
 type Props = {
+  scrollRef?: React.Ref<HTMLDivElement>;
   projects: Project[];
   search: string;
   currentId: string | null;
@@ -40,6 +41,7 @@ type Props = {
 };
 
 export default function ProjectList({
+  scrollRef,
   projects,
   search,
   currentId,
@@ -103,6 +105,7 @@ export default function ProjectList({
 
   return (
     <div
+      ref={scrollRef}
       role="region"
       aria-label="Project list"
       tabIndex={0}

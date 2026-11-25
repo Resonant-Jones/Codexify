@@ -21,6 +21,7 @@ import api from "@/lib/api";
 
 type ToastMessage = { kind: "success" | "error"; message: string };
 type ActiveToast = ToastMessage & { id: number };
+type SidebarTab = "threads" | "projects";
 type ProjectCreatePayload = {
   name: string;
   icon: string;
@@ -169,9 +170,12 @@ export default function SidebarRoot({
   persistence,
 }: Props) {
   const tabStorageKey = persistence?.tabStorageKey ?? LEGACY_TAB_STORAGE_KEY;
-  const [tab, setTab] = React.useState<"threads" | "projects">(() =>
+  const [tab, setTab] = React.useState<SidebarTab>(() =>
     (typeof window === "undefined" ? "threads" : ((localStorage.getItem(tabStorageKey) as any) || "threads"))
   );
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const mountedScrollKey = React.useRef<string | null>(null);
+  const scrollPositions = React.useRef(new Map<string, number>());
   const [q, setQ] = React.useState("");
   const { enabled: legacyEnabled, open: openLegacy } = useLegacyThreads();
   const [toast, setToast] = React.useState<ActiveToast | null>(null);
@@ -218,6 +222,25 @@ export default function SidebarRoot({
     projects: projectList,
     persistence,
   });
+
+  const scrollKey = tab === "projects"
+    ? "projects"
+    : JSON.stringify([currentProjectId, selectedOriginSystem]);
+
+  const selectTab = React.useCallback((nextTab: SidebarTab) => {
+    const list = scrollRef.current;
+    const key = mountedScrollKey.current;
+    if (list && key !== null) {
+      scrollPositions.current.set(key, list.scrollTop);
+    }
+    setTab(nextTab);
+  }, []);
+
+  React.useLayoutEffect(() => {
+    mountedScrollKey.current = scrollKey;
+    const list = scrollRef.current;
+    if (list) list.scrollTop = scrollPositions.current.get(scrollKey) ?? 0;
+  }, [scrollKey]);
 
   const scopeLabel = React.useMemo(() => {
     if (selectedOriginSystem) return hookScopeLabel;
@@ -390,7 +413,7 @@ export default function SidebarRoot({
           return exists ? prev : [newProj, ...prev];
         });
 
-        setTab("projects");
+        selectTab("projects");
         setQ("");
         setScope(String(newProj.id));
         setShowProjectModal(false);
@@ -407,7 +430,7 @@ export default function SidebarRoot({
         setSavingProject(false);
       }
     },
-    [onCreateProject, refreshProjectsFromServer, setScope, setProjectList]
+    [onCreateProject, refreshProjectsFromServer, selectTab, setScope, setProjectList]
   );
 
   const handleDeleteProject = React.useCallback(
@@ -569,9 +592,9 @@ export default function SidebarRoot({
                 className="pill-tab text-xs"
                 data-testid="sidebar-threads-tab"
                 data-state={tab === "threads" ? "active" : undefined}
-                onClick={() => setTab("threads")}
+                onClick={() => selectTab("threads")}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowRight" || e.key === "ArrowDown") setTab("projects");
+                  if (e.key === "ArrowRight" || e.key === "ArrowDown") selectTab("projects");
                 }}
               >
                 Threads
@@ -581,9 +604,9 @@ export default function SidebarRoot({
                 className="pill-tab text-xs"
                 data-testid="sidebar-projects-tab"
                 data-state={tab === "projects" ? "active" : undefined}
-                onClick={() => setTab("projects")}
+                onClick={() => selectTab("projects")}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft" || e.key === "ArrowUp") setTab("threads");
+                  if (e.key === "ArrowLeft" || e.key === "ArrowUp") selectTab("threads");
                 }}
               >
                 Projects
@@ -669,10 +692,11 @@ export default function SidebarRoot({
               </div>
             ) : null}
             <ProjectList
+              scrollRef={scrollRef}
               projects={projectList}
               search={q}
               currentId={currentProjectId}
-              onPick={(id) => { setScope(id); setTab("threads"); }}
+              onPick={(id) => { selectTab("threads"); setScope(id); }}
               onRequestRename={(project) => {
                 setProjectModalError(null);
                 setProjectToRename(project);
@@ -689,6 +713,7 @@ export default function SidebarRoot({
           </div>
         ) : (
           <ThreadList
+            scrollRef={scrollRef}
             threads={filteredThreads}
             activeId={activeId}
             scopeLabel={scopeLabel}

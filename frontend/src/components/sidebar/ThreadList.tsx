@@ -17,6 +17,7 @@ import ProjectSwitcher, { type ProjectScope } from "./ProjectSwitcher";
 import type { SidebarOriginOption } from "./sidebarPresentation";
 
 type ThreadListProps = {
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
   threads: Thread[];
   activeId: string | null;
   scopeLabel: string;
@@ -73,6 +74,7 @@ function colorStringToRgba(input: string, alpha: number, fallback: string): stri
 }
 
 export default function ThreadList({
+  scrollRef,
   threads,
   activeId,
   scopeLabel,
@@ -94,6 +96,7 @@ export default function ThreadList({
   void creatingThread;
   return (
     <ThreadPreviewList
+      scrollRef={scrollRef}
       threads={threads}
       activeId={activeId}
       onSelect={onSelect}
@@ -117,6 +120,7 @@ export default function ThreadList({
 }
 
 function ThreadPreviewList({
+  scrollRef: providedScrollRef,
   threads,
   activeId,
   onSelect,
@@ -136,6 +140,7 @@ function ThreadPreviewList({
   isLoadingMore = false,
   onLoadMore,
 }: {
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
   threads: Thread[];
   activeId: string | null;
   onSelect: (id: string) => void;
@@ -155,7 +160,8 @@ function ThreadPreviewList({
   isLoadingMore?: boolean;
   onLoadMore?: () => void | Promise<void>;
 }) {
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const localScrollRef = React.useRef<HTMLDivElement>(null);
+  const scrollRef = providedScrollRef ?? localScrollRef;
   const isDarkMode =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("dark");
@@ -168,7 +174,7 @@ function ThreadPreviewList({
     if (remaining <= 160) {
       void onLoadMore();
     }
-  }, [hasMore, isLoadingMore, onLoadMore]);
+  }, [hasMore, isLoadingMore, onLoadMore, scrollRef]);
 
   React.useEffect(() => {
     maybeLoadMore();

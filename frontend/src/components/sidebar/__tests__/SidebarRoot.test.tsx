@@ -75,9 +75,10 @@ vi.mock("../useProjectsCache", () => ({
 
 vi.mock("../ProjectList", () => ({
   default: (props: any) => (
-    <div data-testid="project-list">
+    <div ref={props.scrollRef} data-testid="project-list">
       {props.projects.map((project: any) => (
         <div key={project.id}>
+          <button onClick={() => props.onPick(project.id)}>pick-{project.id}</button>
           <button onClick={() => props.onRequestRename(project)}>rename-{project.id}</button>
           <button onClick={() => props.onArchiveProject(project.id)}>archive-{project.id}</button>
           <button onClick={() => props.onRestoreProject(project.id)}>restore-{project.id}</button>
@@ -99,6 +100,41 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     apiSpies.delete.mockResolvedValue({ data: { ok: true } });
     apiSpies.post.mockResolvedValue({ data: { ok: true } });
     sidebarSpies.refreshProjectsFromServer.mockResolvedValue(undefined);
+  });
+
+  it("restores each sidebar list on tab return and starts a new Project's Threads at the top", () => {
+    mockSidebarState.currentProjectId = "one";
+    mockSidebarState.projectList = [
+      { id: "one", name: "First Project" },
+      { id: "two", name: "Second Project" },
+    ];
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
+    const projectTab = screen.getByRole("tab", { name: "Projects" });
+    const threadsTab = screen.getByRole("tab", { name: "Threads" });
+    const threadRail = () => screen.getByTestId("thread-rail-guide").parentElement!;
+    const projectRail = () => screen.getByTestId("project-list");
+    threadRail().scrollTop = 280;
+
+    fireEvent.click(projectTab);
+    expect(projectRail().scrollTop).toBe(0);
+    projectRail().scrollTop = 950;
+
+    fireEvent.click(screen.getByRole("button", { name: "pick-one" }));
+    expect(sidebarSpies.setScope).toHaveBeenLastCalledWith("one");
+    expect(threadRail().scrollTop).toBe(280);
+
+    fireEvent.keyDown(threadsTab, { key: "ArrowRight" });
+    expect(projectRail().scrollTop).toBe(950);
+
+    mockSidebarState.currentProjectId = "two";
+    fireEvent.click(screen.getByRole("button", { name: "pick-two" }));
+    rerender(<SidebarRoot {...props} />);
+    expect(sidebarSpies.setScope).toHaveBeenLastCalledWith("two");
+    expect(threadRail().scrollTop).toBe(0);
+
+    fireEvent.click(projectTab);
+    expect(projectRail().scrollTop).toBe(950);
   });
 
   it("forwards the controlled canonical origin between the toolbar and parent loader seam", () => {
