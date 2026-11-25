@@ -1,3 +1,5 @@
+import { replaceImportedSpotifyMarkup, type ImportedSpotifyWidget } from "./importedSpotifyMarkup";
+
 type ImportedChartCell = { value: number | null; display: string };
 
 export type ImportedChart = {
@@ -12,6 +14,7 @@ export type ImportedChart = {
 
 export type ImportedWidget =
   | ImportedChart
+  | ImportedSpotifyWidget
   | { kind: "equation"; formula: string }
   | { kind: "unavailable"; description: string };
 
@@ -131,7 +134,7 @@ export function readImportedIntelligentUi(
   const hasFallback = typeof fallback === "string" && Boolean(fallback.trim());
   const markdown = hasFallback ? fallback : content;
   const marker = /\uE200genui\uE202([^\uE200\uE201]*)\uE201|〖genui\|([^〖〗]*)〗/gu;
-  if (!dil && !marker.test(markdown)) return undefined;
+  if (!dil && !marker.test(markdown) && !markdown.includes("<Link")) return undefined;
   marker.lastIndex = 0;
 
   const references = new Map<string, Record<string, unknown>>();
@@ -149,15 +152,17 @@ export function readImportedIntelligentUi(
   while (prefixes.has(`\uE210${nonce}:`)) nonce += 1;
   const tokenPrefix = `\uE210${nonce}:`;
   const anchors: ImportedAnchor[] = [];
-  return {
-    tokenPrefix,
-    anchors,
-    markdown: markdown.replace(marker, (original: string, privatePayload?: string, bracketedPayload?: string) => {
-      const index = anchors.length;
-      anchors.push({ original, widget: readWidget(privatePayload ?? bracketedPayload ?? "", references.get(original)) });
-      return `${tokenPrefix}${index}\uE211`;
-    }),
+  const replace = (original: string, widget: ImportedWidget) => {
+    const index = anchors.length;
+    anchors.push({ original, widget });
+    return `${tokenPrefix}${index}\uE211`;
   };
+  const projected = replaceImportedSpotifyMarkup(markdown, replace).replace(
+    marker,
+    (source: string, privatePayload?: string, bracketedPayload?: string) =>
+      replace(source, readWidget(privatePayload ?? bracketedPayload ?? "", references.get(source))),
+  );
+  return dil || anchors.length ? { tokenPrefix, anchors, markdown: projected } : undefined;
 }
 
 type MarkdownNode = {

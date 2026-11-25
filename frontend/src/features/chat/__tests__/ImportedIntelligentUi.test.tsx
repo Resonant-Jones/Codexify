@@ -131,3 +131,50 @@ it("renders chart and v4 equation data carried directly by an anchor", async () 
   expect(await screen.findByRole("img", { name: "Weekly tickets, bar chart" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "Imported equation" })).toHaveTextContent("y=2x");
 });
+
+it("renders saved Spotify cards, badges, and track links in imported prose", async () => {
+  const playlistUrl = "https://open.spotify.com/playlist/aaaaaaaaaaaaaaaaaaaaaa";
+  const trackUrl = "https://open.spotify.com/track/bbbbbbbbbbbbbbbbbbbbbb";
+  const track = `<Link url="${trackUrl}?utm_source=openai&amp;request_id=exported" title="Late Night &amp; Rain"/>`;
+  const content = [
+    '<row align="center" gap={3}>',
+    '  <box width="medium"><AsyncImage query="abstract record sleeve" aspectRatio="1:1"/></box>',
+    '  <box flex={1}>',
+    '    <text color="secondary"><icon name="music"/> Spotify playlist</text>',
+    '    <title size="lg">Night drive</title>',
+    '    <text>Quiet tracks for a late drive</text>',
+    `    <text><Link url="${playlistUrl}?utm_source=openai" title="Open in Spotify"/></text>`,
+    '  </box>',
+    '</row>',
+    '',
+    '<row gap={2} wrap="wrap">',
+    '  <badge color="secondary">12 tracks</badge>',
+    '  <badge color="secondary">Atmospheric</badge>',
+    '</row>',
+    '',
+    `- ${track} by Example Artist.`,
+    '- <Link url="https://open.spotify.com.example/track/bbbbbbbbbbbbbbbbbbbbbb" title="Lookalike link"/>',
+    '',
+    '<text weight="semibold">Saved recommendations</text>',
+    '',
+    `\`${track}\``,
+  ].join("\n");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content,
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+
+  const { container } = render(<Transcript />);
+  const playlist = await screen.findByRole("group", { name: "Night drive" });
+  expect(within(playlist).getByText("Quiet tracks for a late drive")).toBeInTheDocument();
+  expect(within(playlist).getByRole("link", { name: "Open in Spotify" })).toHaveAttribute("href", playlistUrl);
+  expect(screen.getByText("12 tracks")).toBeInTheDocument();
+  expect(screen.getByText("Atmospheric")).toBeInTheDocument();
+  const trackLink = screen.getByRole("link", { name: "Late Night & Rain" });
+  expect(trackLink).toHaveAttribute("href", trackUrl);
+  expect(trackLink.closest("li")).toHaveTextContent("by Example Artist");
+  expect(screen.getByText("Saved recommendations", { selector: "strong" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Lookalike link" })).toBeNull();
+  expect(screen.getByText(track, { selector: "code" })).toBeInTheDocument();
+  expect(container.querySelector("iframe,img")).toBeNull();
+});
