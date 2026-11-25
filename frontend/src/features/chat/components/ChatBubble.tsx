@@ -28,6 +28,7 @@ import { requestComposerPrefill } from "@/features/chat/components/generativeUi/
 import { ImportedIntelligentWidget, ImportedLayoutIcon } from "./generativeUi/ImportedIntelligentWidget";
 import { SpotifyTrackList, SpotifyTrackRow } from "./generativeUi/ImportedSpotifyCards";
 import { remarkImportedIntelligentUi } from "./generativeUi/importedIntelligentUi";
+import "./generativeUi/importedLayoutCard.css";
 import { GeneratedChatImage } from "@/features/chat/components/GeneratedChatImage";
 
 type Attachment = {

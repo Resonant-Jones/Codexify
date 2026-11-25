@@ -136,7 +136,7 @@ export function projectImportedLayout(
     return {
       type: "importedLayoutBlock",
       data: { hName: "div", hProperties: { "data-imported-layout": node.tag } },
-      children: [element("div", "not-prose my-3 grid min-w-0 gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--panel-sheet,var(--panel-bg))] p-3 sm:p-4", [
+      children: [element("div", "imported-layout-card not-prose my-3 grid min-w-0 gap-3 rounded-2xl p-3 sm:p-4", [
         layoutElement(node, children),
       ])],
     };
@@ -163,7 +163,7 @@ function layoutElement(node: ImportedLayoutNode, children: ImportedMarkdownNode[
     case "box": {
       const panel = /(?:^|\s)background="surface-secondary"/u.test(node.attributes);
       const flex = /(?:^|\s)flex=(?:"1"|\{1\})/u.test(node.attributes);
-      if (panel) return element("div", "grid h-full min-w-0 gap-1.5 rounded-xl bg-[var(--panel-bg)] p-2.5", children);
+      if (panel) return element("div", "imported-layout-card__inset grid h-full min-w-0 gap-1.5 rounded-xl p-2.5", children);
       return element("div", flex ? "grid min-w-0 flex-1 gap-2" : "grid min-w-0 gap-2.5", children);
     }
     default:
