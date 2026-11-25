@@ -1,4 +1,11 @@
 import { replaceImportedSpotifyMarkup, type ImportedSpotifyWidget } from "./importedSpotifyMarkup";
+import {
+  hasImportedLayoutMarkup,
+  projectImportedLayout,
+  replaceImportedLayoutMarkup,
+  type ImportedLayoutNode,
+  type ImportedMarkdownNode as MarkdownNode,
+} from "./importedLayoutMarkup";
 
 type ImportedChartCell = { value: number | null; display: string };
 
@@ -15,10 +22,14 @@ export type ImportedChart = {
 export type ImportedWidget =
   | ImportedChart
   | ImportedSpotifyWidget
+  | ImportedCitation
+  | { kind: "layout"; root: ImportedLayoutNode }
   | { kind: "equation"; formula: string }
   | { kind: "unavailable"; description: string };
 
 type ImportedAnchor = { original: string; widget: ImportedWidget };
+type ArchivedSource = { label: string; href: string };
+type ImportedCitation = { kind: "citation"; sources: ArchivedSource[] };
 
 export type ImportedIntelligentUi = {
   markdown: string;
@@ -119,6 +130,29 @@ function readWidget(payload: string, reference?: Record<string, unknown>): Impor
   };
 }
 
+function readArchivedCitations(dil?: Record<string, unknown>): Map<string, ArchivedSource> {
+  const result = new Map<string, ArchivedSource>();
+  const results = record(record(record(dil?.appData)?.opGenui)?.componentResults);
+  for (const value of Object.values(results ?? {})) {
+    const component = record(value);
+    const sources = record(component?.state)?.items;
+    if (component?.componentName !== "Cite" || component.status !== "resolved" || !Array.isArray(sources)) continue;
+    for (const entry of sources) {
+      const source = record(entry);
+      const id = string(source?.ref_id);
+      const href = string(source?.url, 3000);
+      if (!id || !/^https?:\/\//u.test(href)) continue;
+      try {
+        const url = new URL(href);
+        if (!url.username && !url.password) {
+          result.set(id, { href: url.href, label: string(source?.title) || url.hostname });
+        }
+      } catch { /* A malformed address has no actionable citation. */ }
+    }
+  }
+  return result;
+}
+
 /** Read the archived source as data. DIL programs and widget actions are never projected. */
 export function readImportedIntelligentUi(
   content: string,
@@ -134,8 +168,11 @@ export function readImportedIntelligentUi(
   const hasFallback = typeof fallback === "string" && Boolean(fallback.trim());
   const markdown = hasFallback ? fallback : content;
   const marker = /\uE200genui\uE202([^\uE200\uE201]*)\uE201|〖genui\|([^〖〗]*)〗/gu;
-  if (!dil && !marker.test(markdown) && !markdown.includes("<Link")) return undefined;
+  const citations = /<Cite\s+ref=(["'])(turn\d+[a-z]+\d+)\1\s*\/>|\uE200cite\uE202([^\uE200\uE201]*)\uE201/gu;
+  if (!dil && !marker.test(markdown) && !citations.test(markdown) &&
+    !markdown.includes("<Link") && !hasImportedLayoutMarkup(markdown)) return undefined;
   marker.lastIndex = 0;
+  citations.lastIndex = 0;
 
   const references = new Map<string, Record<string, unknown>>();
   if (Array.isArray(original?.content_references)) {
@@ -151,31 +188,28 @@ export function readImportedIntelligentUi(
   let nonce = 0;
   while (prefixes.has(`\uE210${nonce}:`)) nonce += 1;
   const tokenPrefix = `\uE210${nonce}:`;
+  const tokens = new RegExp(`${tokenPrefix}(\\d+)\uE211`, "gu");
   const anchors: ImportedAnchor[] = [];
   const replace = (original: string, widget: ImportedWidget) => {
     const index = anchors.length;
-    anchors.push({ original, widget });
+    const restored = original.replace(tokens, (token, id) => anchors[Number(id)]?.original ?? token);
+    anchors.push({ original: restored, widget });
     return `${tokenPrefix}${index}\uE211`;
   };
-  const projected = replaceImportedSpotifyMarkup(markdown, replace).replace(
+  const withWidgets = replaceImportedSpotifyMarkup(markdown, replace).replace(
     marker,
     (source: string, privatePayload?: string, bracketedPayload?: string) =>
       replace(source, readWidget(privatePayload ?? bracketedPayload ?? "", references.get(source))),
   );
+  const citationSources = readArchivedCitations(dil);
+  const withCitations = withWidgets.replace(citations, (source: string, _quote?: string, inlineId?: string, fallbackIds?: string) => {
+    const ids = inlineId ? [inlineId] : (fallbackIds ?? "").split("\uE202");
+    const matched = ids.map((id) => citationSources.get(id)).filter((item) => item !== undefined);
+    return replace(source, { kind: "citation", sources: matched });
+  });
+  const projected = replaceImportedLayoutMarkup(withCitations, (source, root) => replace(source, { kind: "layout", root }));
   return dil || anchors.length ? { tokenPrefix, anchors, markdown: projected } : undefined;
 }
-
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  url?: string;
-  alt?: string;
-  title?: string | null;
-  ordered?: boolean;
-  checked?: boolean | null;
-  children?: MarkdownNode[];
-  data?: { hName?: string; hProperties?: Record<string, number> };
-};
 
 function projectSpotifyTrackList(node: MarkdownNode, anchors: ImportedAnchor[]) {
   if (node.type !== "list" || node.ordered || !node.children?.length) return;
@@ -202,7 +236,7 @@ function projectSpotifyTrackList(node: MarkdownNode, anchors: ImportedAnchor[]) 
 }
 
 /** Replace placeholders in Markdown prose while keeping code and links literal. */
-export function remarkImportedIntelligentUi(view?: ImportedIntelligentUi) {
+export function remarkImportedIntelligentUi(this: { parse: (source: string) => unknown }, view?: ImportedIntelligentUi) {
   return (tree: MarkdownNode) => {
     if (!view?.anchors.length) return;
     const tokens = new RegExp(`${view.tokenPrefix}(\\d+)\uE211`, "gu");
@@ -214,6 +248,32 @@ export function remarkImportedIntelligentUi(view?: ImportedIntelligentUi) {
       if (node.alt) node.alt = restore(node.alt);
       if (node.title) node.title = restore(node.title);
       if (node.children) node.children = node.children.flatMap((child) => visit(child, protectedNode));
+      if (node.type === "paragraph" && !protectedNode) {
+        const blocks: MarkdownNode[] = [];
+        let prose: MarkdownNode[] = [];
+        const flushProse = () => {
+          if (prose.some((child) => child.type !== "text" || child.value?.trim())) {
+            blocks.push({ ...node, children: prose });
+          }
+          prose = [];
+        };
+        for (const child of node.children ?? []) {
+          const index = child.data?.hProperties?.["data-imported-widget"];
+          const widget = typeof index === "number" ? view.anchors[index]?.widget : undefined;
+          if (widget?.kind === "layout") {
+            flushProse();
+            blocks.push(projectImportedLayout(widget.root, (source) =>
+              source ? visit(this.parse(source) as MarkdownNode)[0]?.children ?? [] : [],
+            ));
+          } else {
+            prose.push(child);
+          }
+        }
+        if (blocks.length) {
+          flushProse();
+          return blocks;
+        }
+      }
       if (!protectedNode) projectSpotifyTrackList(node, view.anchors);
       if (!node.value) return [node];
       if (node.type !== "text" || protectedNode) {

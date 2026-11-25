@@ -243,3 +243,66 @@ it("shows Spotify track artwork beside the original Markdown before opening a pl
   fireEvent.click(within(firstRow).getByRole("button", { name: "Show Spotify player for Night Drive" }));
   expect(within(firstRow).getByTitle("Spotify player for Night Drive")).toBeInTheDocument();
 });
+
+it("renders archived rows, statistics and citations while preserving genuine code examples", async () => {
+  const source = '<Cite ref="turn4search0"/>';
+  const example = `<box>\n  ${source}\n</box>`;
+  const content = [
+    `An introduction. ${source}`,
+    "",
+    "<box gap={3}>",
+    '  <row align="start" gap={3}>',
+    '    <box background="surface-secondary"><icon name="sun"/></box>',
+    '    <box flex="1" gap={1}>',
+    "      **Morning routine**",
+    "",
+    "      The description has *emphasis* and [a link](https://example.com/guide).",
+    "    </box>",
+    "  </row>",
+    '  <divider color="subtle"/>',
+    '  <row><box flex="1">A second row.</box></row>',
+    "</box>",
+    "<box>",
+    "  <grid columns={2}>",
+    '    <grid-item><box background="surface-secondary"><title size="2xl">51%</title><text>First value</text></box></grid-item>',
+    '    <grid-item><box background="surface-secondary"><title size="2xl">43%</title><text>Second value</text></box></grid-item>',
+    "  </grid>",
+    '  <caption>Source: Example Survey. <Cite ref="turn5view0"/></caption>',
+    "</box>",
+    "",
+    '<box><AsyncImage ref="turn9image0"/><caption>Image caption</caption></box>',
+    "",
+    "```text",
+    example,
+    "```",
+    "",
+    `Inline markup example: \`${source}\``,
+  ].join("\n");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content,
+    metadata: { origin: "chatgpt_import", raw_message: { metadata: {
+      search_result_groups: [{ domain: "example.com", entries: [{ title: "Unmatched result", url: "https://example.com/unmatched" }] }],
+      model_dil_v2: { appData: { opGenui: { componentResults: {
+        citation: { componentName: "Cite", status: "resolved", state: { items: [
+          { ref_id: "turn4search0", title: "Exact source", url: "https://example.com/citation" },
+          { ref_id: "turn5view0", title: "Unsafe source", url: "javascript:alert(1)" },
+        ] } },
+      } } } },
+    } } },
+  }] } });
+
+  const { container } = render(<Transcript />);
+  const firstRow = await screen.findByText("Morning routine", { selector: "strong" });
+  expect(firstRow.closest("[data-imported-layout]")).toContainElement(screen.getByText("A second row."));
+  expect(screen.getByText("emphasis", { selector: "em" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "a link" })).toHaveAttribute("href", "https://example.com/guide");
+  expect(screen.getByText("51%").closest("[data-imported-layout]")).toContainElement(screen.getByText("43%"));
+  expect(screen.getByRole("link", { name: "Exact source" })).toHaveAttribute("href", "https://example.com/citation");
+  expect(screen.getByText("Source link unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Archived image unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Image caption")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /unsafe|unmatched/i })).toBeNull();
+  expect(container.querySelectorAll("pre code")).toHaveLength(1);
+  expect(container.querySelector("pre code")?.textContent?.trim()).toBe(example);
+  expect(screen.getByText(source, { selector: "code:not(pre code)" })).toBeInTheDocument();
+});

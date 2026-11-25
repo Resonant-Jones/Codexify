@@ -25,7 +25,7 @@ import DocumentContextTileView from "@/features/chat/components/DocumentContextT
 import GenerativeUIRenderer, { isGenerativeUiEnabled } from "@/features/chat/components/generativeUi/GenerativeUIRenderer";
 import { parseUiArtifacts } from "@/features/chat/components/generativeUi/artifactCodec";
 import { requestComposerPrefill } from "@/features/chat/components/generativeUi/hostActions";
-import { ImportedIntelligentWidget } from "./generativeUi/ImportedIntelligentWidget";
+import { ImportedIntelligentWidget, ImportedLayoutIcon } from "./generativeUi/ImportedIntelligentWidget";
 import { SpotifyTrackList, SpotifyTrackRow } from "./generativeUi/ImportedSpotifyCards";
 import { remarkImportedIntelligentUi } from "./generativeUi/importedIntelligentUi";
 import { GeneratedChatImage } from "@/features/chat/components/GeneratedChatImage";
@@ -469,6 +469,8 @@ export function ChatBubble({
     if (!importedUi?.anchors.length) return {};
     return {
       span: ({ node, children }) => {
+        const icon = node?.properties["data-imported-layout-icon"];
+        if (typeof icon === "string") return <ImportedLayoutIcon name={icon} />;
         const index = node?.properties["data-imported-widget"];
         const anchor = typeof index === "number" ? importedUi.anchors[index] : undefined;
         return anchor ? <ImportedIntelligentWidget widget={anchor.widget} /> : <span>{children}</span>;
