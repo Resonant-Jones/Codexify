@@ -36,6 +36,20 @@ describe("Composer draft sync", () => {
     expect(screen.queryByRole("combobox", { name: "Thinking effort" })).toBeNull();
   });
 
+  it("offers the native OpenAI levels supplied by the catalog", () => {
+    const onChange = vi.fn();
+    render(<Composer onSend={vi.fn()} draftScopeKey="openai" activeInferenceMode="think"
+      modelOptions={[{ value: "gpt-6-sol", label: "GPT-6 Sol" }]}
+      thinkingEffortLevels={["low", "medium", "high", "xhigh", "max"]}
+      onThinkingEffortChange={onChange} />);
+    const select = screen.getByRole("combobox", { name: "Thinking effort" }) as HTMLSelectElement;
+    expect(Array.from(select.options, option => option.text)).toEqual([
+      "Provider default", "Low", "Medium", "High", "Extra high", "Max",
+    ]);
+    fireEvent.change(select, { target: { value: "xhigh" } });
+    expect(onChange).toHaveBeenCalledWith("xhigh");
+  });
+
   it("renders without crashing when no project context is provided", () => {
     expect(() =>
       render(<Composer onSend={vi.fn()} draftScopeKey="tab-1" draftValue="" />)

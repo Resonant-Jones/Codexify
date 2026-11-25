@@ -1262,7 +1262,7 @@ export function Composer({
         disabled={draftControlsDisabled} onChange={(event) => onThinkingEffortChange?.(event.target.value)}>
         <option value="default">Provider default</option>
         {thinkingEffortLevels.map((level) => (
-          <option key={level} value={level}>{level.charAt(0).toUpperCase() + level.slice(1)}</option>
+          <option key={level} value={level}>{level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1)}</option>
         ))}
       </select>
     </label>

@@ -474,3 +474,73 @@ async def test_queued_effort_requires_saved_mode_and_bound_turn(
         )
     assert "prompt_bundle" not in context
     assert seen == []
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-6-luna", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"]
+)
+def test_provisioned_openai_catalog_and_transport(monkeypatch, model):
+    from guardian.tests.core.test_ai_router import _fake_settings, _FakeResponse
+
+    settings = _fake_settings("openai")
+    settings.OPENAI_GPT6_MODELS = model
+    captured = []
+
+    def post(url, json, **kwargs):
+        assert url == "https://api.openai.com/v1/chat/completions"
+        captured.append(json)
+        return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(ai_router.requests, "post", post)
+    rows = {row["id"]: row for row in _cloud_models("openai", settings)}
+    levels = rows[model]["thinking_effort"]["levels"]
+    assert levels == ["low", "medium", "high", "xhigh", "max"]
+    assert "thinking_effort" not in rows["gpt-4o"]
+    for value in [None, "default", *levels]:
+        ai_router.chat_with_ai(
+            MESSAGES,
+            provider="openai",
+            model=model,
+            settings=settings,
+            reasoning_mode="think",
+            thinking_effort=value,
+        )
+        expected = {"model": model, "messages": MESSAGES}
+        if value not in (None, "default"):
+            expected["reasoning_effort"] = value
+        assert captured.pop() == expected
+    settings.OPENAI_BASE_URL = "https://proxy.invalid"
+    with pytest.raises(HTTPException, match="Thinking effort"):
+        ai_router.chat_with_ai(
+            MESSAGES,
+            provider="openai",
+            model=model,
+            settings=settings,
+            reasoning_mode="think",
+            thinking_effort="high",
+        )
+    assert captured == []
+
+
+def test_worker_denies_switch_between_two_eligible_openai_models(monkeypatch):
+    from guardian.core import chat_completion_service as service
+    from guardian.tests.core.test_ai_router import _fake_settings
+    from tests.core.test_chat_completion_service_tool_loop import _build_task
+
+    settings = _fake_settings("openai")
+    settings.OPENAI_GPT6_MODELS = "gpt-6-sol,gpt-6-luna"
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
+    task = _build_task()
+    task.requested_provider = task.provider = "openai"
+    task.requested_model = "gpt-6-sol"
+    task.model = "gpt-6-luna"
+    task.reasoning_mode = "think"
+    task.thinking_effort = "low"
+    with pytest.raises(HTTPException, match="Thinking effort route changed"):
+        service._dispatch_completion_attempt(
+            task=task,
+            provider="openai",
+            model=task.model,
+            messages_for_llm=MESSAGES,
+            bundle=None,
+        )

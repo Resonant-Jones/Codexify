@@ -697,3 +697,10 @@ Provider default omits the native `reasoning_effort` field. Earlier clients
 that omit the completion option retain their existing serializer behavior.
 The setting is scoped to a turn and grants no egress, model, tool, or budget
 authority. [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+The Air preview also advertises positive native effort levels for authorized,
+provisioned OpenAI GPT-6 Luna, GPT-6.1 Terra, and GPT-6, 6.1 and 6.2 Sol
+on the direct Chat Completions endpoint. In Think mode these routes accept
+low, medium, high, xhigh, and max. Provider default omits the override.
+The admitted model and provider remain bound across retries and fallbacks.
+[OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)

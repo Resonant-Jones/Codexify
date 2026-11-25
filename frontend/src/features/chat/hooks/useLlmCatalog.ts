@@ -166,7 +166,7 @@ function readThinkingEffortLevels(value: unknown): string[] | undefined {
   if (!value || typeof value !== "object" || !("requires_mode" in value) ||
       value.requires_mode !== "think" || !("levels" in value) || !Array.isArray(value.levels)) return;
   const levels = value.levels;
-  if (levels.length && levels.every((level) => ["low", "high", "max"].includes(level))) {
+  if (levels.length && levels.every((level) => ["low", "medium", "high", "xhigh", "max"].includes(level))) {
     return [...new Set<string>(levels)];
   }
 }

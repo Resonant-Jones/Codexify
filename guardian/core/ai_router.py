@@ -2133,6 +2133,11 @@ def chat_with_ai(
                 if strict_provider_model
                 else _normalize_openai_model(target_model, settings)
             ),
+            **(
+                {"thinking_effort": thinking_effort, "reasoning_mode": reasoning_mode}
+                if thinking_effort is not None
+                else {}
+            ),
             **_filter_callable_kwargs(
                 call_openai,
                 {
@@ -3902,6 +3907,7 @@ def _call_openai_compatible_chat(
     max_tokens: Optional[int],
     timeout: float,
     settings: Settings,
+    thinking_effort: str | None = None,
     typed_failure_kinds: bool = False,
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
 ):
@@ -3932,6 +3938,8 @@ def _call_openai_compatible_chat(
         "Content-Type": "application/json",
     }
     payload: Dict[str, Any] = {"model": model, "messages": messages}
+    if thinking_effort is not None and thinking_effort != "default":
+        payload["reasoning_effort"] = thinking_effort
     if provider_name == "openai" and is_openai_gpt6_model(model):
         # These models require the upstream sampling default.
         if max_tokens is not None:
@@ -4038,6 +4046,8 @@ def call_openai(
     messages,
     model: str,
     *,
+    thinking_effort: str | None = None,
+    reasoning_mode: str | None = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     settings: Optional[Settings] = None,
@@ -4051,8 +4061,10 @@ def call_openai(
                 status_code=400,
                 detail=f"Requested model '{model}' is not available for provider 'openai'",
             )
+    validate_effort(thinking_effort, "openai", model, reasoning_mode, settings)
     return _call_openai_compatible_chat(
         provider_name="openai",
+        thinking_effort=thinking_effort,
         provider_display_name="OpenAI",
         egress_target="openai",
         api_key=settings.OPENAI_API_KEY,
