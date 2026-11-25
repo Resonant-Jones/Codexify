@@ -1,8 +1,8 @@
 import { useId, useState, type CSSProperties } from "react";
-import { ChartNoAxesCombined, Music2, Sigma } from "lucide-react";
+import { ChartNoAxesCombined, Sigma } from "lucide-react";
 import type { ImportedChart, ImportedWidget } from "./importedIntelligentUi";
-import type { ImportedSpotifyWidget } from "./importedSpotifyMarkup";
 import { ImportedSpotifyPlayer } from "./ImportedSpotifyPlayer";
+import { SpotifyPlaylist } from "./ImportedSpotifyCards";
 
 const panelStyle: CSSProperties = {
   background: "var(--panel-sheet, var(--panel-bg))",
@@ -137,24 +137,6 @@ function ImportedChartCard({ chart }: { chart: ImportedChart }) {
           </span>
         </>
       )}
-    </span>
-  );
-}
-
-function SpotifyPlaylist({ playlist }: { playlist: Extract<ImportedSpotifyWidget, { kind: "spotify-playlist" }> }) {
-  const titleId = useId();
-  return (
-    <span role="group" aria-labelledby={titleId} className="not-prose my-2 inline-grid w-full max-w-[34rem] min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3 align-top" style={panelStyle}>
-      <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-[var(--panel-bg)] text-[var(--accent)]" aria-hidden="true">
-        <Music2 className="size-5" />
-      </span>
-      <span className="min-w-0">
-        <strong id={titleId} className="block break-words text-sm font-semibold">{playlist.title}</strong>
-        {playlist.details.map((detail, index) => (
-          <span key={index} className="mt-1 block break-words text-xs leading-relaxed text-[var(--muted)]">{detail}</span>
-        ))}
-        <ImportedSpotifyPlayer link={playlist.link} title={playlist.title} />
-      </span>
     </span>
   );
 }

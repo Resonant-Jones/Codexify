@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import ChatView from "../ChatView";
@@ -18,7 +18,10 @@ vi.mock("../hooks/useChatAutoScroll", () => ({
 }));
 
 const anchor = (payload: string) => `\uE200genui\uE202${payload}\uE201`;
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 function Transcript() {
   const chat = useChat();
@@ -195,4 +198,48 @@ it("renders saved Spotify cards, badges, and track links in imported prose", asy
   expect(trackPlayer).toHaveAttribute("src", "https://open.spotify.com/embed/track/bbbbbbbbbbbbbbbbbbbbbb");
   fireEvent.click(screen.getByRole("button", { name: "Hide Spotify player for Late Night & Rain" }));
   expect(container.querySelector("iframe")).toBeNull();
+});
+
+it("shows Spotify track artwork beside the original Markdown before opening a player", async () => {
+  const first = "https://open.spotify.com/track/aaaaaaaaaaaaaaaaaaaaaa";
+  const second = "https://open.spotify.com/track/bbbbbbbbbbbbbbbbbbbbbb";
+  const cover = "https://image-cdn-fa.spotifycdn.com/image/album-cover";
+  const fetchArtwork = vi.fn((request: string) => Promise.resolve({
+    ok: true,
+    json: () => Promise.resolve({ thumbnail_url: request.includes(encodeURIComponent(first)) ? cover : "https://example.com/untrusted.png" }),
+  }));
+  vi.stubGlobal("fetch", fetchArtwork);
+  const observers: Array<() => void> = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      observers.push(() => callback([{ isIntersecting: true }]));
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const content = [
+    `- <Link url="${first}?utm_source=openai" title="Night Drive"/> by **Example Artist**.`,
+    `- <Link url="${second}" title="Morning Light"/> by Another Artist.`,
+  ].join("\n");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content,
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+
+  render(<Transcript />);
+  const panel = await screen.findByRole("region", { name: "Spotify tracks" });
+  const [firstRow, secondRow] = within(panel).getAllByRole("listitem");
+  expect(within(firstRow).getByRole("link", { name: "Night Drive" })).toHaveAttribute("href", first);
+  expect(within(firstRow).getByText("Example Artist", { selector: "strong" })).toBeInTheDocument();
+  expect(fetchArtwork).not.toHaveBeenCalled();
+  observers.forEach((enter) => enter());
+  await waitFor(() => expect(firstRow.querySelector("img")).toHaveAttribute("src", cover));
+  expect(secondRow.querySelector("img")).toBeNull();
+  expect(panel.querySelector("iframe")).toBeNull();
+  expect(fetchArtwork).toHaveBeenCalledWith(
+    `https://open.spotify.com/oembed?url=${encodeURIComponent(first)}`,
+    expect.objectContaining({ credentials: "omit", referrerPolicy: "no-referrer", redirect: "error" }),
+  );
+  fireEvent.click(within(firstRow).getByRole("button", { name: "Show Spotify player for Night Drive" }));
+  expect(within(firstRow).getByTitle("Spotify player for Night Drive")).toBeInTheDocument();
 });

@@ -171,9 +171,35 @@ type MarkdownNode = {
   url?: string;
   alt?: string;
   title?: string | null;
+  ordered?: boolean;
+  checked?: boolean | null;
   children?: MarkdownNode[];
-  data?: { hName: string; hProperties: Record<string, number> };
+  data?: { hName?: string; hProperties?: Record<string, number> };
 };
+
+function projectSpotifyTrackList(node: MarkdownNode, anchors: ImportedAnchor[]) {
+  if (node.type !== "list" || node.ordered || !node.children?.length) return;
+
+  const rows = node.children.flatMap((item) => {
+    const [paragraph] = item.children ?? [];
+    const first = paragraph?.children?.[0];
+    const index = first?.data?.hProperties?.["data-imported-widget"];
+    const widget = typeof index === "number" ? anchors[index]?.widget : undefined;
+    return item.type === "listItem" && typeof item.checked !== "boolean" && paragraph?.type === "paragraph" &&
+      typeof index === "number" && widget?.kind === "spotify-link" && widget.resource === "track"
+      ? [{ item, paragraph, index }]
+      : [];
+  });
+  if (rows.length !== node.children.length) return;
+
+  // The row renders its track title itself. Keep the remaining Markdown in the
+  // original item so commentary and formatted text still belong to that track.
+  node.data = { ...node.data, hProperties: { ...node.data?.hProperties, "data-imported-spotify-list": 1 } };
+  for (const { item, paragraph, index } of rows) {
+    item.data = { ...item.data, hProperties: { ...item.data?.hProperties, "data-imported-spotify-track": index } };
+    paragraph.children = paragraph.children?.slice(1);
+  }
+}
 
 /** Replace placeholders in Markdown prose while keeping code and links literal. */
 export function remarkImportedIntelligentUi(view?: ImportedIntelligentUi) {
@@ -188,6 +214,7 @@ export function remarkImportedIntelligentUi(view?: ImportedIntelligentUi) {
       if (node.alt) node.alt = restore(node.alt);
       if (node.title) node.title = restore(node.title);
       if (node.children) node.children = node.children.flatMap((child) => visit(child, protectedNode));
+      if (!protectedNode) projectSpotifyTrackList(node, view.anchors);
       if (!node.value) return [node];
       if (node.type !== "text" || protectedNode) {
         node.value = restore(node.value);

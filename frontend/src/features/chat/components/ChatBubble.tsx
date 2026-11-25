@@ -26,6 +26,7 @@ import GenerativeUIRenderer, { isGenerativeUiEnabled } from "@/features/chat/com
 import { parseUiArtifacts } from "@/features/chat/components/generativeUi/artifactCodec";
 import { requestComposerPrefill } from "@/features/chat/components/generativeUi/hostActions";
 import { ImportedIntelligentWidget } from "./generativeUi/ImportedIntelligentWidget";
+import { SpotifyTrackList, SpotifyTrackRow } from "./generativeUi/ImportedSpotifyCards";
 import { remarkImportedIntelligentUi } from "./generativeUi/importedIntelligentUi";
 import { GeneratedChatImage } from "@/features/chat/components/GeneratedChatImage";
 
@@ -273,7 +274,9 @@ const remarkNormalizeAssistantProse = () => (tree: MarkdownNode) => {
 
 const markdownProseComponents: Components = {
   p: ({ children }) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
-  ul: ({ children }) => <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
+  ul: ({ children, node }) => node?.properties["data-imported-spotify-list"] === 1
+    ? <SpotifyTrackList>{children}</SpotifyTrackList>
+    : <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
   ol: ({ children }) => <ol className="mb-2 list-decimal pl-4 break-words">{children}</ol>,
   li: ({ children }) => <li className="break-words">{children}</li>,
 };
@@ -462,12 +465,21 @@ export function ChatBubble({
   };
 
   const importedUi = isGuardian ? message.importedIntelligentUi : undefined;
-  const renderImportedWidget = React.useMemo<Components["span"]>(() => {
-    if (!importedUi?.anchors.length) return undefined;
-    return ({ node, children }) => {
-      const index = node?.properties["data-imported-widget"];
-      const anchor = typeof index === "number" ? importedUi.anchors[index] : undefined;
-      return anchor ? <ImportedIntelligentWidget widget={anchor.widget} /> : <span>{children}</span>;
+  const importedMarkdownComponents = React.useMemo<Components>(() => {
+    if (!importedUi?.anchors.length) return {};
+    return {
+      span: ({ node, children }) => {
+        const index = node?.properties["data-imported-widget"];
+        const anchor = typeof index === "number" ? importedUi.anchors[index] : undefined;
+        return anchor ? <ImportedIntelligentWidget widget={anchor.widget} /> : <span>{children}</span>;
+      },
+      li: ({ node, children }) => {
+        const index = node?.properties["data-imported-spotify-track"];
+        const widget = typeof index === "number" ? importedUi.anchors[index]?.widget : undefined;
+        return widget?.kind === "spotify-link"
+          ? <SpotifyTrackRow link={widget}>{children}</SpotifyTrackRow>
+          : <li className="break-words">{children}</li>;
+      },
     };
   }, [importedUi]);
   const { tiles: documentTiles, text: documentCleanText } = parseDocumentContextContent(
@@ -581,7 +593,7 @@ export function ChatBubble({
 
   const markdownComponents: Components = {
     ...markdownProseComponents,
-    span: renderImportedWidget,
+    ...importedMarkdownComponents,
     code({ node, inline, className, children, ...props }: any) {
       if (inline) {
         return (
