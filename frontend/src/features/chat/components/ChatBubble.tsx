@@ -18,13 +18,15 @@ import {
   parseDocumentContextContent,
   type DocumentContextTile,
 } from "@/lib/documentContext";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 import DocumentContextTileView from "@/features/chat/components/DocumentContextTile";
 import GenerativeUIRenderer, { isGenerativeUiEnabled } from "@/features/chat/components/generativeUi/GenerativeUIRenderer";
 import { parseUiArtifacts } from "@/features/chat/components/generativeUi/artifactCodec";
 import { requestComposerPrefill } from "@/features/chat/components/generativeUi/hostActions";
+import { ImportedIntelligentWidget } from "./generativeUi/ImportedIntelligentWidget";
+import { remarkImportedIntelligentUi } from "./generativeUi/importedIntelligentUi";
 import { GeneratedChatImage } from "@/features/chat/components/GeneratedChatImage";
 
 type Attachment = {
@@ -269,6 +271,13 @@ const remarkNormalizeAssistantProse = () => (tree: MarkdownNode) => {
   walk(tree);
 };
 
+const markdownProseComponents: Components = {
+  p: ({ children }) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
+  ul: ({ children }) => <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
+  ol: ({ children }) => <ol className="mb-2 list-decimal pl-4 break-words">{children}</ol>,
+  li: ({ children }) => <li className="break-words">{children}</li>,
+};
+
 const OVERSIZED_USER_MESSAGE_CHAR_LIMIT = 1200;
 const OVERSIZED_USER_MESSAGE_LINE_LIMIT = 18;
 const COLLAPSED_USER_MESSAGE_MAX_HEIGHT = 224;
@@ -452,12 +461,23 @@ export function ChatBubble({
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
+  const importedUi = isGuardian ? message.importedIntelligentUi : undefined;
+  const renderImportedWidget = React.useMemo<Components["span"]>(() => {
+    if (!importedUi?.anchors.length) return undefined;
+    return ({ node, children }) => {
+      const index = node?.properties["data-imported-widget"];
+      const anchor = typeof index === "number" ? importedUi.anchors[index] : undefined;
+      return anchor ? <ImportedIntelligentWidget widget={anchor.widget} /> : <span>{children}</span>;
+    };
+  }, [importedUi]);
   const { tiles: documentTiles, text: documentCleanText } = parseDocumentContextContent(
     message.content || ""
   );
+  // An archived widget is transcript data, including when its source happens
+  // to contain a marker that would mount a native chat artifact.
   const { artifacts: uiArtifacts, text: uiCleanText } = React.useMemo(
-    () => parseUiArtifacts(documentCleanText),
-    [documentCleanText]
+    () => importedUi ? { artifacts: [], text: documentCleanText } : parseUiArtifacts(documentCleanText),
+    [documentCleanText, importedUi]
   );
   const { attachments: contentAttachments, text } = React.useMemo(
     () => parseAttachments(uiCleanText),
@@ -501,7 +521,7 @@ export function ChatBubble({
     for (const tile of Object.values(resolvedDocuments)) unique.set(documentIdentityKey(tile), tile);
     return [...unique.values()];
   }, [documentTiles, resolvedDocuments]);
-  const assistantContent = cleanedContent.trim();
+  const assistantContent = (importedUi?.markdown ?? cleanedContent).trim();
   const hasDocumentTiles = visibleDocumentTiles.length > 0;
   const hasAttachments = attachments.length > 0;
   const hasText = Boolean(assistantContent);
@@ -559,7 +579,9 @@ export function ChatBubble({
     userMessageLooksLikeCode ? "font-mono text-[13px] leading-5" : null
   );
 
-  const markdownComponents = {
+  const markdownComponents: Components = {
+    ...markdownProseComponents,
+    span: renderImportedWidget,
     code({ node, inline, className, children, ...props }: any) {
       if (inline) {
         return (
@@ -599,10 +621,6 @@ export function ChatBubble({
       const label = normalizeLanguageLabel(extracted.className);
       return <CodeBlock code={extracted.code} label={label} />;
     },
-    p: ({ children }: any) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
-    ul: ({ children }: any) => <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
-    ol: ({ children }: any) => <ol className="mb-2 list-decimal pl-4 break-words">{children}</ol>,
-    li: ({ children }: any) => <li className="break-words">{children}</li>,
     a: ({ href, children }: any) => {
       const ref = parseCanonicalDocumentHref(String(href ?? ""));
       if (ref && Object.values(resolvedDocuments).some((tile) => tile.id === ref.id &&
@@ -639,7 +657,8 @@ export function ChatBubble({
         }}
       >
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkNormalizeAssistantProse]}
+          remarkPlugins={[remarkGfm, remarkNormalizeAssistantProse, [remarkImportedIntelligentUi, importedUi]]}
+          skipHtml={Boolean(importedUi)}
           components={markdownComponents}
         >
           {assistantContent}

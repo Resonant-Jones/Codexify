@@ -1,0 +1,133 @@
+import { useEffect, useRef } from "react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+
+import ChatView from "../ChatView";
+import { serializeUiArtifact } from "../components/generativeUi/artifactCodec";
+import { useChat } from "../useChat";
+import api from "@/lib/api";
+
+vi.mock("@/lib/api", () => ({ default: { get: vi.fn() } }));
+vi.mock("../hooks/useTaskEvents", () => ({ useTaskEvents: vi.fn() }));
+vi.mock("@/components/ui/ContextMenu", () => ({ default: () => null }));
+vi.mock("../hooks/useChatAutoScroll", () => ({
+  useChatAutoScroll: () => ({
+    containerRef: useRef<HTMLDivElement>(null),
+    endRef: useRef<HTMLDivElement>(null),
+  }),
+}));
+
+const anchor = (payload: string) => `\uE200genui\uE202${payload}\uE201`;
+afterEach(() => vi.unstubAllEnvs());
+
+function Transcript() {
+  const chat = useChat();
+  const { activateThread } = chat;
+  useEffect(() => { void activateThread(7); }, [activateThread]);
+  return <ChatView threadId={7} {...chat} />;
+}
+
+it("renders a chart in place from an imported API message and exposes its saved values", async () => {
+  vi.stubEnv("VITE_GENERATIVE_UI", "true");
+  const marker = anchor('{"charts_widget_v2":{"id":"trend"}}');
+  const rawArtifact = serializeUiArtifact({
+    version: 1,
+    kind: "native",
+    component: "chart.bar",
+    props: { title: "Archived Codexify artifact", series: [{ label: "Q1", value: 2 }] },
+  });
+  const raw = `<box>Widget source</box>\n\n${rawArtifact}`;
+  const markdown = `## Quarterly results\n\n${marker}\n\n*End of report*`;
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1,
+    thread_id: 7,
+    role: "assistant",
+    content: raw,
+    metadata: {
+      origin: "chatgpt_import",
+      raw_message: { metadata: {
+        model_dil_v2: { fallbackMarkdown: markdown, code: "throw new Error('imported code')" },
+        content_references: [{
+          matched_text: marker,
+          type: "client_defined_widget",
+          data: {
+            widget_type: "charts_widget_v2",
+            language: "recharts-json",
+            content: {
+              chartType: "line",
+              meta: { title: "Capacity", description: "Utilization by quarter" },
+              xKey: "quarter",
+              series: [{ dataKey: "ratio", label: "Utilization", valueSuffix: "%" }],
+              data: [{ quarter: "Q1", ratio: 0 }, { quarter: "Q2", ratio: -2 }],
+              formattedData: [{ ratio: "0%" }, { ratio: "−2%" }],
+            },
+          },
+        }],
+      } },
+    },
+  }] } });
+
+  render(<Transcript />);
+  const card = await screen.findByRole("group", { name: "Capacity" });
+  const heading = screen.getByRole("heading", { name: "Quarterly results" });
+  const finalText = screen.getByText("End of report");
+  expect(heading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card.compareDocumentPosition(finalText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText(/Widget source|charts_widget_v2/)).toBeNull();
+  expect(screen.queryByText("Archived Codexify artifact")).toBeNull();
+  expect(within(card).getByRole("img", { name: "Capacity, line chart" })).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Show data" }));
+  const table = within(card).getByRole("table", { name: "Capacity" });
+  expect(within(table).getByRole("cell", { name: "0%" })).toBeInTheDocument();
+  expect(within(table).getByRole("cell", { name: "−2%" })).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Show chart" }));
+  expect(within(card).queryByRole("table")).toBeNull();
+});
+
+it("shows direct equations and a fallback, and preserves literal markers in code or other providers", async () => {
+  const formula = String.raw`\frac{1}{x}`;
+  const math = anchor(JSON.stringify({ math_block_widget_always_prefetch_v2: { content: formula } }));
+  const unknown = anchor("unresolved");
+  const described = anchor("archived");
+  const sample = ["**Before**", math, unknown, described, `\` ${math} \``, "```text", math, "```", "After"].join("\n\n");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [
+    {
+      id: 1, thread_id: 7, role: "assistant", content: sample,
+      extra_meta: {
+        origin: "chatgpt_import",
+        raw_message: { metadata: { content_references: [{ matched_text: described, alt: "Historical comparison" }] } },
+      },
+    },
+    {
+      id: 2, thread_id: 7, role: "assistant", content: unknown,
+      metadata: { origin: "claude_import" },
+    },
+  ] } });
+
+  const { container } = render(<Transcript />);
+  const equation = await screen.findByRole("group", { name: "Imported equation" });
+  expect(equation).toHaveTextContent(formula);
+  expect(screen.getByText("Imported widget unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Historical comparison")).toBeInTheDocument();
+  expect([...container.querySelectorAll("code")].filter((code) => code.textContent?.trim() === math)).toHaveLength(2);
+  expect(screen.getByText(unknown, { selector: "p" })).toBeInTheDocument();
+});
+
+it("renders chart and v4 equation data carried directly by an anchor", async () => {
+  const chart = anchor(JSON.stringify({ chart: {
+    chartType: "bar",
+    meta: { title: "Weekly tickets" },
+    xKey: "week",
+    series: [{ dataKey: "count", label: "Tickets" }],
+    data: [{ week: "Week 1", count: 4 }, { week: "Week 2", count: 8 }],
+  } }));
+  const equation = anchor(JSON.stringify({ math_block_widget_always_prefetch_v4: { content: "y=2x" } }));
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content: `${chart}\n\n${equation}`,
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+
+  render(<Transcript />);
+  expect(await screen.findByRole("img", { name: "Weekly tickets, bar chart" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Imported equation" })).toHaveTextContent("y=2x");
+});
