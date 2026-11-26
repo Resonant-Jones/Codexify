@@ -32,6 +32,16 @@ describe("ChatBubble", () => {
     vi.restoreAllMocks();
   });
 
+  it("renders a Markdown comparison as a table with separate headers and cells", () => {
+    render(<ChatBubble isGuardian message={{
+      id: "comparison", authorId: "bot", authorName: "Guardian", createdAt: Date.now(),
+      content: "| Stage | What to log |\n| --- | --- |\n| Routing | Resolved route |",
+    }} />);
+    expect(screen.getByRole("table")).toHaveClass("guardian-markdown-table");
+    expect(screen.getByRole("columnheader", { name: "What to log" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Resolved route" })).toBeInTheDocument();
+  });
+
   it("uses the desktop media fetch contract for backend-owned attachment images in Tauri", async () => {
     runtimeState.tauriRuntime = true;
     runtimeState.invokeTauriCommandMock.mockResolvedValue({

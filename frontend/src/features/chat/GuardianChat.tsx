@@ -304,14 +304,29 @@ function RuntimeStatusStrip({
     return null;
   }
 
-  const toneColor =
-    canonical === PROVIDER_RUNTIME_STATES.ERROR || canonical === PROVIDER_RUNTIME_STATES.OFFLINE
-      ? "var(--danger-text)"
-      : canonical === PROVIDER_RUNTIME_STATES.DEGRADED || canonical === PROVIDER_RUNTIME_STATES.MODEL_WARMING
-        ? "rgb(245 158 11)"
-        : canonical === PROVIDER_RUNTIME_STATES.GENERATING || canonical === PROVIDER_RUNTIME_STATES.CONNECTING
-          ? "var(--info-text)"
-          : "var(--muted)";
+  const requestFailed = inferenceState.phase === "failed";
+  const providerNeedsAttention =
+    canonical === PROVIDER_RUNTIME_STATES.ERROR ||
+    canonical === PROVIDER_RUNTIME_STATES.OFFLINE ||
+    canonical === PROVIDER_RUNTIME_STATES.DEGRADED;
+  if (!providerNeedsAttention && !requestFailed) {
+    const label = stripShowsActiveRequestState
+      ? inferenceState.statusText || providerDesc.title
+      : inferenceState.phase === "cancelled" ? "Cancelled" : providerDesc.title;
+    return (
+      <div data-testid="chat-runtime-status" data-provider-state={canonical}
+        data-request-phase={inferenceState.phase} aria-live="polite"
+        className="mx-auto w-full px-[var(--card-pad)] text-[11px] leading-4 text-[var(--muted)]"
+        style={{ maxWidth: CHAT_LANE_MAX_WIDTH }}>
+        <span title={providerDesc.detail}>{label}</span>
+        {canonical === PROVIDER_RUNTIME_STATES.MODEL_WARMING && <span className="sr-only">. {providerDesc.detail}</span>}
+      </div>
+    );
+  }
+
+  const toneColor = requestFailed || canonical !== PROVIDER_RUNTIME_STATES.DEGRADED
+    ? "var(--danger-text)"
+    : "rgb(245 158 11)";
 
   return (
     <div
@@ -325,7 +340,7 @@ function RuntimeStatusStrip({
       <div
         className="rounded-[var(--tile-radius)] border px-3 py-2 text-xs"
         style={{
-          borderColor: "var(--panel-border)",
+          borderColor: toneColor,
           background: "var(--surface-soft)",
         }}
       >
@@ -335,14 +350,14 @@ function RuntimeStatusStrip({
             style={{ background: toneColor }}
           />
           <span className="font-medium truncate" style={{ color: "var(--text)" }}>
-            {providerDesc.title}
+            {requestFailed && !providerNeedsAttention ? "Request failed" : providerDesc.title}
           </span>
           {stripShowsActiveRequestState && (
             <span className="truncate" style={{ color: "var(--muted)" }}>
               {inferenceState.statusText ?? "Working…"}
             </span>
           )}
-          {stripShowsTerminalRequestState && (
+          {stripShowsTerminalRequestState && (!requestFailed || providerNeedsAttention) && (
             <span className="truncate" style={{ color: "var(--muted)" }}>
               {inferenceState.phase === "completed"
                 ? "Completed"
@@ -352,9 +367,9 @@ function RuntimeStatusStrip({
             </span>
           )}
         </div>
-        <div className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
+        {providerNeedsAttention && <div className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
           {providerDesc.detail}
-        </div>
+        </div>}
       </div>
     </div>
   );

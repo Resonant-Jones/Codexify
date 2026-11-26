@@ -20,6 +20,7 @@ import {
 } from "@/lib/documentContext";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import "./chatMarkdownTable.css";
 import { cn } from "@/lib/utils";
 import DocumentContextTileView from "@/features/chat/components/DocumentContextTile";
 import GenerativeUIRenderer, { isGenerativeUiEnabled } from "@/features/chat/components/generativeUi/GenerativeUIRenderer";
@@ -274,6 +275,13 @@ const remarkNormalizeAssistantProse = () => (tree: MarkdownNode) => {
 };
 
 const markdownProseComponents: Components = {
+  table: ({ children }) => (
+    <div className="my-3 max-w-full overflow-x-auto rounded-lg border border-[var(--panel-border)]">
+      <table className="guardian-markdown-table">
+        {children}
+      </table>
+    </div>
+  ),
   p: ({ children }) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
   ul: ({ children, node }) => node?.properties["data-imported-spotify-list"] === 1
     ? <SpotifyTrackList>{children}</SpotifyTrackList>

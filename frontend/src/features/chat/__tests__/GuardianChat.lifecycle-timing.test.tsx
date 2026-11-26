@@ -363,6 +363,7 @@ function renderChat(
       onNewChat={vi.fn()}
       sessionTabs={buildSessionTabs(threadId)}
       activeSessionTabId={"tab-1" as any}
+      providerRuntimeState="ready"
       activeProviderId="local"
       activeModelId="local-model"
       assistantMessageRefresh={assistantMessageRefresh}
@@ -602,6 +603,7 @@ describe("GuardianChat lifecycle timing", () => {
     await waitFor(() => {
       expect(screen.queryByText("Generating…")).not.toBeInTheDocument();
     });
+    expect(screen.getByTestId("chat-runtime-status")).toHaveTextContent(/^Ready$/);
     expect(screen.getByText("Existing assistant reply")).toBeInTheDocument();
   });
 
