@@ -23,17 +23,20 @@ describe("Composer draft sync", () => {
     window.localStorage.clear();
   });
 
-  it.each([true, false])("renders one labelled native effort selector, compact=%s", (compactMobile) => {
+  it.each([true, false])("renders one labelled Solar effort control, compact=%s", (compactMobile) => {
     const onChange = vi.fn();
     const props = { onSend: vi.fn(), draftScopeKey: "tab", modelOptions: [{ value: "fixture", label: "Fixture" }],
       thinkingEffortLevels: ["low", "high", "max"], compactMobile, onThinkingEffortChange: onChange };
     const view = render(<Composer {...props} activeInferenceMode="think" />);
-    const control = screen.getByRole("combobox", { name: "Thinking effort" }) as HTMLSelectElement;
-    expect(Array.from(control.options, option => option.text)).toEqual(["Provider default", "Low", "High", "Max"]);
-    fireEvent.change(control, { target: { value: "low" } });
+    fireEvent.click(screen.getByRole("button", { name: "Thinking effort: Provider default" }));
+    const control = screen.getByRole("slider", { name: "Thinking effort" });
+    expect(control).toHaveAttribute("aria-valuetext", "Provider default");
+    expect(control).toHaveAttribute("max", "2");
+    fireEvent.keyDown(control, { key: "Home" });
     expect(onChange).toHaveBeenCalledWith("low");
     view.rerender(<Composer {...props} activeInferenceMode="no_think" />);
-    expect(screen.queryByRole("combobox", { name: "Thinking effort" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Thinking effort" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Thinking effort:/ })).toBeNull();
   });
 
   it("offers the native OpenAI levels supplied by the catalog", () => {
@@ -42,11 +45,13 @@ describe("Composer draft sync", () => {
       modelOptions={[{ value: "gpt-6-sol", label: "GPT-6 Sol" }]}
       thinkingEffortLevels={["low", "medium", "high", "xhigh", "max"]}
       onThinkingEffortChange={onChange} />);
-    const select = screen.getByRole("combobox", { name: "Thinking effort" }) as HTMLSelectElement;
-    expect(Array.from(select.options, option => option.text)).toEqual([
-      "Provider default", "Low", "Medium", "High", "Extra high", "Max",
-    ]);
-    fireEvent.change(select, { target: { value: "xhigh" } });
+    fireEvent.click(screen.getByRole("button", { name: "Thinking effort: Provider default" }));
+    const slider = screen.getByRole("slider", { name: "Thinking effort" });
+    const panel = screen.getByRole("dialog", { name: "Thinking effort" });
+    expect(slider).toHaveAttribute("min", "0");
+    expect(slider).toHaveAttribute("max", "4");
+    expect(panel.textContent).toContain("Extra high");
+    fireEvent.change(slider, { target: { value: "3" } });
     expect(onChange).toHaveBeenCalledWith("xhigh");
   });
 
