@@ -24,6 +24,15 @@ declare namespace chrome {
       }): Promise<void>
     }
 
+    type StorageChangeListener = (
+      changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+      areaName: string,
+    ) => void
+
+    const onChanged: {
+      addListener(listener: StorageChangeListener): void
+      removeListener(listener: StorageChangeListener): void
+    }
     const local: StorageArea
     const session: StorageArea
   }

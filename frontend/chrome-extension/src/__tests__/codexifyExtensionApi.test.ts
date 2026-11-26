@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { createServer } from "node:http"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   createConnectionProfile,
   createRemoteConnectionProfile,
@@ -16,10 +17,15 @@ const fixedTimestamp = "2026-07-21T12:00:00.000Z"
 const localCredential = (): string => ["unit", "local", "credential"].join("-")
 const remotePassword = (): string => ["unit", "remote", "password"].join("-")
 const remoteSession: RemoteSessionCredential = {
+  backendBaseUrl: "https://codexify.test",
   token: ["unit", "remote", "session"].join("-"),
   userId: "remote-user",
   expiresAt: 1_900_000_000,
 }
+
+beforeEach(() => {
+  vi.stubGlobal("chrome", { permissions: { contains: vi.fn(async () => true) } })
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -31,6 +37,8 @@ describe("Codexify extension auth transport", () => {
       const headers = new Headers(init?.headers)
       expect(headers.get("X-API-Key")).toBe(localCredential())
       expect(headers.get("Authorization")).toBeNull()
+      expect(init?.redirect).toBe("error")
+      expect(init?.credentials).toBe("omit")
       return new Response(JSON.stringify({ threads: [] }), { status: 200 })
     })
     vi.stubGlobal("fetch", fetchMock)
@@ -257,6 +265,199 @@ describe("Codexify extension auth transport", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+
+  it("accepts presentation preferences only for the bound account when the response identifies its owner", async () => {
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: remoteSession.backendBaseUrl,
+      sessionUserId: remoteSession.userId,
+      sessionExpiresAt: remoteSession.expiresAt,
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        profile: { user_id: remoteSession.userId, display_name: "Fixture account", accent_color: "violet" },
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        profile: { user_id: "other-account", display_name: "Prior account", accent_color: "blue" },
+      })))
+    vi.stubGlobal("fetch", fetchMock)
+    const api = createCodexifyExtensionApi(profile, remoteSession)
+
+    await expect(api.getUserProfile()).resolves.toEqual({ displayName: "Fixture account", accentToken: "violet" })
+    await expect(api.getUserProfile()).rejects.toMatchObject({ kind: "invalid_response" })
+  })
+
+  it("refuses another endpoint even when account identity and expiry match", () => {
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: "https://codexify.test:9443",
+      sessionUserId: remoteSession.userId,
+      sessionExpiresAt: remoteSession.expiresAt,
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    expect(() => createCodexifyExtensionApi(profile, remoteSession)).toThrow(/session is missing/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("prevents expired remote credentials and cleartext login from dispatching", async () => {
+    const expired = { ...remoteSession, expiresAt: 1 }
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: expired.backendBaseUrl,
+      sessionUserId: expired.userId,
+      sessionExpiresAt: expired.expiresAt,
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    expect(() => createCodexifyExtensionApi(profile, expired)).toThrow(/no longer matches/)
+    await expect(loginRemoteSession("http://localhost:8888", {
+      username: "fixture", password: remotePassword(),
+    })).rejects.toThrow(/Use HTTPS/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    "//other.test/api/chat/7/messages",
+    "https://codexify.test:9443/api/chat/7/messages",
+    "https://codexify.test/api/chat/7/messages",
+    "https://fixture@codexify.test/private/api/chat/7/messages",
+    "/../api/chat/7/messages",
+  ])("refuses discovery outside the configured destination (%s)", async (discoveryUrl) => {
+    const profile = createConnectionProfile({
+      backendBaseUrl: "https://codexify.test/private",
+      apiKey: localCredential(),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(createCodexifyExtensionApi(profile).listMessages(7, discoveryUrl))
+      .rejects.toMatchObject({ kind: "invalid_response" })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("blocks dispatch after permission withdrawal or while an earlier permission check is pending", async () => {
+    const profile = createConnectionProfile({
+      backendBaseUrl: "https://codexify.test",
+      apiKey: localCredential(),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    vi.stubGlobal("chrome", { permissions: { contains: vi.fn(async () => false) } })
+    await expect(createCodexifyExtensionApi(profile).listThreads())
+      .rejects.toMatchObject({ kind: "permission_missing" })
+
+    let allow!: (value: boolean) => void
+    vi.stubGlobal("chrome", { permissions: {
+      contains: vi.fn(() => new Promise<boolean>((resolve) => { allow = resolve })),
+    } })
+    const api = createCodexifyExtensionApi(profile)
+    const request = api.listThreads()
+    api.close?.()
+    allow(true)
+    await expect(request).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("uses the same exact fetch policy for task events and reports only correlated terminal evidence", async () => {
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: remoteSession.backendBaseUrl,
+      sessionUserId: remoteSession.userId,
+      sessionExpiresAt: remoteSession.expiresAt,
+    })
+    const receipt: CompletionReceipt = {
+      taskId: "task-1", requestId: "request-1", turnId: "turn-1",
+      threadId: 7, acceptanceStatus: "accepted", acceptanceWarnings: [],
+      messagesUrl: null, traceUrl: null,
+    }
+    const fetchMock = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder()
+        for (const chunk of [
+          'id: 1\r\nevent: task.completed\r\ndata: {"task_id":"other"}\r',
+          '\n\r\nid: 2\r\nevent: task.completed\r\ndata: {"task_id":"task-1"}\r\n\r\n',
+        ]) controller.enqueue(encoder.encode(chunk))
+        controller.close()
+      },
+    })))
+    vi.stubGlobal("fetch", fetchMock)
+    const onTerminal = vi.fn()
+    const stop = createCodexifyExtensionApi(profile, remoteSession).subscribeToTask(receipt, { onTerminal })
+    try {
+      await vi.waitFor(() => expect(onTerminal).toHaveBeenCalledTimes(1))
+      expect(onTerminal).toHaveBeenCalledWith("completed", expect.objectContaining({
+        data: { task_id: receipt.taskId },
+      }))
+      expect(fetchMock).toHaveBeenCalledWith("https://codexify.test/api/tasks/task-1/events",
+        expect.objectContaining({ redirect: "error", credentials: "omit" }))
+    } finally {
+      stop()
+    }
+  })
+
+  it("reconnects task observation with the last event ID and stops after detachment", async () => {
+    const profile = createConnectionProfile({
+      backendBaseUrl: "http://127.0.0.1:8888",
+      apiKey: localCredential(),
+    })
+    const receipt: CompletionReceipt = {
+      taskId: "task-1", requestId: "request-1", turnId: "turn-1",
+      threadId: 7, acceptanceStatus: "accepted", acceptanceWarnings: [],
+      messagesUrl: null, traceUrl: null,
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("id: 14\nretry: 250\nevent: task.running\ndata: {}\n\n"))
+      .mockResolvedValueOnce(new Response(new ReadableStream()))
+    vi.stubGlobal("fetch", fetchMock)
+    const api = createCodexifyExtensionApi(profile)
+    const onConnectionLost = vi.fn()
+    const onEvent = vi.fn()
+    const stop = api.subscribeToTask(receipt, { onEvent, onConnectionLost })
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      expect(onConnectionLost).toHaveBeenCalledOnce()
+      expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "task.running" }))
+      const request = fetchMock.mock.calls[1][1] as RequestInit
+      expect(new Headers(request.headers).get("Last-Event-ID")).toBe("14")
+      expect(new Headers(request.headers).get("X-API-Key")).toBe(localCredential())
+      api.close?.()
+      expect(request.signal?.aborted).toBe(true)
+    } finally {
+      stop()
+    }
+  })
+
+  it("never reaches the redirect target on a second loopback port", async () => {
+    const target = vi.fn()
+    const targetServer = createServer((_request, response) => {
+      target()
+      response.end('{"threads":[]}')
+    })
+    const source = vi.fn()
+    const sourceServer = createServer((request, response) => {
+      source(request.headers["x-api-key"])
+      response.writeHead(307, { Location: `${address(targetServer)}/api/chat/threads` }).end()
+    })
+    const address = (server: ReturnType<typeof createServer>): string => {
+      const bound = server.address()
+      if (!bound || typeof bound === "string") throw new Error("Fixture did not bind a port")
+      return `http://127.0.0.1:${bound.port}`
+    }
+    try {
+      await Promise.all([sourceServer, targetServer].map((server) =>
+        new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+      ))
+      const profile = createConnectionProfile({
+        backendBaseUrl: address(sourceServer),
+        apiKey: localCredential(),
+      })
+      const api = createCodexifyExtensionApi(profile)
+      await expect(api.listThreads()).rejects.toMatchObject({ kind: "unreachable" })
+      expect(source).toHaveBeenCalledExactlyOnceWith(localCredential())
+      expect(target).not.toHaveBeenCalled()
+    } finally {
+      await Promise.all([sourceServer, targetServer].map((server) =>
+        new Promise<void>((resolve) => server.close(() => resolve())),
+      ))
+    }
+  })
+
   it("uses only X-API-Key for local approval reads and an exact approval decision", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers)
@@ -331,6 +532,7 @@ describe("Codexify extension auth transport", () => {
     const turnId = "turn-extension-test"
     vi.stubGlobal("crypto", {
       randomUUID: vi.fn()
+        .mockReturnValueOnce("connection-test")
         .mockReturnValueOnce(requestId)
         .mockReturnValueOnce(turnId),
     })
@@ -372,6 +574,7 @@ describe("Codexify extension auth transport", () => {
     const turnId = "turn-extension-browser"
     vi.stubGlobal("crypto", {
       randomUUID: vi.fn()
+        .mockReturnValueOnce("connection-test")
         .mockReturnValueOnce(requestId)
         .mockReturnValueOnce(turnId),
     })

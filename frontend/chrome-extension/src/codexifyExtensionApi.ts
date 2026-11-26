@@ -1,10 +1,13 @@
-import { GuardianEventSource } from "../../src/lib/guardianEventSource"
 import {
   parseConversationOriginSystem,
   type ConversationOriginSystem,
 } from "../../src/contracts/conversationOrigin"
 import {
+  buildOriginPermissionPattern,
+  chromeOriginPermissionClient,
   createRemoteSessionCredential,
+  isRemoteSessionUsable,
+  validateAuthenticatedBackendUrl,
   type ConnectionProfile,
   type RemoteSessionCredential,
 } from "./connectionProfile"
@@ -15,6 +18,7 @@ export type CodexifyApiErrorKind =
   | "authentication_rejected"
   | "request_failed"
   | "invalid_response"
+  | "permission_missing"
 
 export class CodexifyApiError extends Error {
   readonly kind: CodexifyApiErrorKind
@@ -146,10 +150,16 @@ export interface TaskLifecycleCallbacks {
   onUnauthorized?(): void
 }
 
+export interface CodexifyProfilePresentation {
+  accentToken: UserAccentToken
+  displayName: string | null
+}
+
 export interface CodexifyExtensionApi {
+  close?(): void
   verifyConnection(): Promise<void>
   logout(): Promise<void>
-  getUserProfile(): Promise<UserAccentToken>
+  getUserProfile(): Promise<CodexifyProfilePresentation>
   updateAccentColor(token: UserAccentToken): Promise<void>
   listProjects(): Promise<CodexifyProject[]>
   listThreads(query?: CodexifyThreadQuery): Promise<CodexifyThreadPage>
@@ -186,7 +196,9 @@ const TASK_EVENT_TYPES = [
   "task.failed",
   "task.cancelled",
   "completion.error",
-] as const
+]
+
+const SSE_FRAME_SEPARATOR = /(?:\r\n|\r(?=[^\n])|\n)(?:\r\n|\r(?=[^\n])|\n)/u
 
 function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" ? (value as JsonRecord) : {}
@@ -386,20 +398,43 @@ export function isTaskLifecycleEventCorrelated(
   )
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 15_000)
-  try {
-    return await fetch(url, { ...init, signal: controller.signal })
-  } finally {
-    window.clearTimeout(timeout)
+async function fetchAtEndpoint(
+  endpoint: string,
+  url: string,
+  init: RequestInit,
+  checkSession?: () => void,
+): Promise<Response> {
+  init.signal?.throwIfAborted()
+  if (!(await chromeOriginPermissionClient.contains(buildOriginPermissionPattern(endpoint)))) {
+    throw new CodexifyApiError("permission_missing", "Chrome host access is required for this server.")
   }
+  init.signal?.throwIfAborted()
+  checkSession?.()
+  return fetch(url, {
+    ...init,
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+  })
+}
+
+async function fetchWithTimeout(
+  endpoint: string,
+  url: string,
+  init: RequestInit,
+  checkSession?: () => void,
+): Promise<Response> {
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  return fetchAtEndpoint(endpoint, url, { ...init, signal }, checkSession)
 }
 
 export async function loginRemoteSession(
   backendBaseUrl: string,
   credentials: RemoteLoginCredentials,
+  signal?: AbortSignal,
 ): Promise<RemoteSessionCredential> {
+  const endpoint = validateAuthenticatedBackendUrl(backendBaseUrl, "remote")
   const username = credentials.username.trim()
   if (!username || !credentials.password) {
     throw new CodexifyApiError(
@@ -410,17 +445,17 @@ export async function loginRemoteSession(
 
   let response: Response
   try {
-    response = await fetchWithTimeout(`${backendBaseUrl}/api/auth/login`, {
+    response = await fetchWithTimeout(endpoint, `${endpoint}/api/auth/login`, {
       method: "POST",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ username, password: credentials.password }),
-      cache: "no-store",
-      credentials: "omit",
+      signal,
     })
-  } catch {
+  } catch (error) {
+    if (error instanceof CodexifyApiError) throw error
     throw new CodexifyApiError(
       "unreachable",
       "The Codexify runtime could not be reached at this address.",
@@ -448,6 +483,7 @@ export async function loginRemoteSession(
   const expiresAt = Number(body.expires_at ?? body.expiresAt)
   try {
     return createRemoteSessionCredential({
+      backendBaseUrl: endpoint,
       token: token ?? "",
       userId: userId ?? "",
       expiresAt,
@@ -463,27 +499,32 @@ export async function loginRemoteSession(
 export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
   private readonly backendBaseUrl: string
   private readonly authHeaders: Record<string, string>
+  private readonly sessionExpiresAt: number | null
+  private readonly sessionUserId: string | null
+  private readonly connection = new AbortController()
 
   constructor(
     profile: ConnectionProfile,
     remoteSession: RemoteSessionCredential | null = null,
   ) {
-    this.backendBaseUrl = profile.backendBaseUrl
+    this.backendBaseUrl = validateAuthenticatedBackendUrl(profile.backendBaseUrl, profile.authMode)
+    this.sessionExpiresAt = profile.sessionExpiresAt
+    this.sessionUserId = profile.sessionUserId
     if (profile.authMode === "local") {
       this.authHeaders = { "X-API-Key": profile.apiKey }
       return
     }
-    if (
-      !remoteSession ||
-      remoteSession.userId !== profile.sessionUserId ||
-      remoteSession.expiresAt !== profile.sessionExpiresAt
-    ) {
+    if (!isRemoteSessionUsable(remoteSession, profile)) {
       throw new CodexifyApiError(
         "authentication_rejected",
         "The remote session is missing or no longer matches this connection.",
       )
     }
     this.authHeaders = { Authorization: `Bearer ${remoteSession.token}` }
+  }
+
+  close(): void {
+    this.connection.abort()
   }
 
   async verifyConnection(): Promise<void> {
@@ -493,7 +534,7 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
 
   async logout(): Promise<void> {
     if (!("Authorization" in this.authHeaders)) return
-    await this.requestJson("/api/auth/logout", { method: "POST" })
+    await this.requestJson("/api/auth/logout", { method: "POST" }, null)
   }
 
   async listProjects(): Promise<CodexifyProject[]> {
@@ -669,10 +710,19 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     })
   }
 
-  async getUserProfile(): Promise<UserAccentToken> {
+  async getUserProfile(): Promise<CodexifyProfilePresentation> {
     const body = asRecord(await this.requestJson("/api/user/profile"))
     const profile = asRecord(body.profile ?? body)
-    return normalizeUserAccentToken(profile.accent_color ?? profile.accentColor)
+    const userId = firstString(profile, "user_id", "userId")
+    if (this.sessionUserId && userId && userId !== this.sessionUserId) {
+      throw new CodexifyApiError("invalid_response", "The account profile does not match the active session.")
+    }
+    return {
+      accentToken: normalizeUserAccentToken(profile.accent_color ?? profile.accentColor),
+      displayName: this.sessionUserId !== null && this.sessionUserId === userId
+        ? firstString(profile, "display_name", "displayName")
+        : null,
+    }
   }
 
   async updateAccentColor(token: UserAccentToken): Promise<void> {
@@ -683,53 +733,118 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
   }
 
   subscribeToTask(receipt: CompletionReceipt, callbacks: TaskLifecycleCallbacks): () => void {
-    const source = new GuardianEventSource(
-      this.resolveUrl(`/api/tasks/${encodeURIComponent(receipt.taskId)}/events`),
-      {
-        headers: { ...this.authHeaders },
-        withCredentials: false,
-        heartbeatTimeout: 45_000,
-        retryInterval: 500,
-        autoReconnect: true,
-        onUnauthorized: () => callbacks.onUnauthorized?.(),
-      },
-    )
-    let terminal = false
+    const url = this.resolveUrl(`/api/tasks/${encodeURIComponent(receipt.taskId)}/events`)
+    const observation = new AbortController()
+    const signal = AbortSignal.any([observation.signal, this.connection.signal])
+    let lastEventId = ""
+    let retryInterval = 500
+    let retryAttempt = 0
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 
-    source.onopen = () => callbacks.onOpen?.()
-    source.onerror = () => {
-      if (!terminal) callbacks.onConnectionLost?.()
+    const stop = (): void => {
+      observation.abort()
+      clearTimeout(reconnectTimer)
+      signal.removeEventListener("abort", stop)
     }
+    signal.addEventListener("abort", stop, { once: true })
 
-    const receive = (event: Event): void => {
-      if (terminal) return
-      const messageEvent = event as MessageEvent<string>
-      const data = asRecord(safeJson(messageEvent.data ?? ""))
-      const embeddedType = firstString(data, "event_type", "type")
-      const type = event.type === "message" && embeddedType ? embeddedType : event.type
-      const lifecycleEvent: TaskLifecycleEvent = {
-        type,
-        state: taskState(data),
-        data,
+    const receive = (frame: string): void => {
+      let eventType = "message"
+      const dataLines: string[] = []
+      for (const line of frame.split(/\r\n|\r|\n/u)) {
+        const match = /^(event|data|id|retry): ?(.*)$/u.exec(line)
+        if (!match) continue
+        const [, field, value] = match
+        if (field === "event") eventType = value || "message"
+        if (field === "data") dataLines.push(value)
+        if (field === "id" && !value.includes("\0")) lastEventId = value
+        if (field === "retry" && /^\d+$/u.test(value)) {
+          retryInterval = Math.min(5000, Math.max(250, Number(value)))
+        }
       }
-      if (!isTaskLifecycleEventCorrelated(lifecycleEvent, receipt)) return
-      callbacks.onEvent?.(lifecycleEvent)
-      const outcome = terminalOutcome(type, lifecycleEvent.state)
-      if (!outcome) return
-
-      terminal = true
-      source.close()
-      callbacks.onTerminal?.(outcome, lifecycleEvent)
+      if (signal.aborted || dataLines.length === 0) return
+      const data = asRecord(safeJson(dataLines.join("\n")))
+      const type = eventType === "message" ? firstString(data, "event_type", "type") ?? eventType : eventType
+      if (type !== "message" && !TASK_EVENT_TYPES.includes(type)) return
+      const event = { type, state: taskState(data), data }
+      if (!isTaskLifecycleEventCorrelated(event, receipt)) return
+      callbacks.onEvent?.(event)
+      const outcome = terminalOutcome(type, event.state)
+      if (outcome && !signal.aborted) {
+        stop()
+        callbacks.onTerminal?.(outcome, event)
+      }
     }
 
-    for (const eventType of [...TASK_EVENT_TYPES, "message"]) {
-      source.addEventListener(eventType, receive)
+    // This extension owns the fetch so it can enforce its permission, origin
+    // and redirect policy again on each observation reconnect.
+    const observe = async (): Promise<void> => {
+      if (signal.aborted) return
+      const heartbeat = new AbortController()
+      let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+      const resetHeartbeat = (): void => {
+        clearTimeout(heartbeatTimer)
+        heartbeatTimer = setTimeout(() => heartbeat.abort(), 45_000)
+      }
+      try {
+        this.requireCurrentSession()
+        resetHeartbeat()
+        const headers = new Headers({ ...this.authHeaders, Accept: "text/event-stream" })
+        if (lastEventId) headers.set("Last-Event-ID", lastEventId)
+        const response = await fetchAtEndpoint(this.backendBaseUrl, url, {
+          headers,
+          signal: AbortSignal.any([signal, heartbeat.signal]),
+        }, () => this.requireCurrentSession())
+        if (signal.aborted) return
+        if (response.status === 401) {
+          throw new CodexifyApiError("authentication_rejected", "Task observation requires sign-in.", 401)
+        }
+        if (!response.ok || !response.body) throw new Error("Task event stream unavailable.")
+
+        retryAttempt = 0
+        callbacks.onOpen?.()
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
+        while (!signal.aborted) {
+          const { done, value } = await reader.read()
+          if (signal.aborted) break
+          if (done) {
+            buffer += decoder.decode()
+            if (buffer.endsWith("\r")) buffer += "\n"
+          } else {
+            resetHeartbeat()
+            buffer += decoder.decode(value, { stream: true })
+          }
+          // Recognize CRLF as one line ending, including across chunk boundaries.
+          let boundary = SSE_FRAME_SEPARATOR.exec(buffer)
+          while (boundary && !signal.aborted) {
+            receive(buffer.slice(0, boundary.index))
+            buffer = buffer.slice(boundary.index + boundary[0].length)
+            boundary = SSE_FRAME_SEPARATOR.exec(buffer)
+          }
+          if (buffer.length > 1024 * 1024) throw new Error("Task event frame exceeded its limit.")
+          if (done) break
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        if (error instanceof CodexifyApiError && error.kind === "authentication_rejected") {
+          stop()
+          callbacks.onUnauthorized?.()
+          return
+        }
+      } finally {
+        clearTimeout(heartbeatTimer)
+        heartbeat.abort()
+      }
+      if (signal.aborted) return
+      callbacks.onConnectionLost?.()
+      const delay = Math.max(retryInterval, Math.min(5000, 250 * 2 ** retryAttempt++))
+      reconnectTimer = setTimeout(() => void observe(), delay * (0.8 + Math.random() * 0.4))
     }
 
-    return () => {
-      terminal = true
-      source.close()
-    }
+    void observe()
+    return stop
   }
 
   private async decideBrowserApproval(
@@ -755,14 +870,20 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     }
   }
 
+  private requireCurrentSession(): void {
+    if (this.sessionExpiresAt !== null && this.sessionExpiresAt <= Date.now() / 1000) {
+      throw new CodexifyApiError("authentication_rejected", "The remote session expired.")
+    }
+  }
+
   private async fetchReachabilityProbe(): Promise<void> {
     try {
-      await this.fetchWithTimeout(this.resolveUrl("/ping"), {
-        method: "GET",
+      await fetchWithTimeout(this.backendBaseUrl, this.resolveUrl("/ping"), {
         headers: { Accept: "application/json" },
-        cache: "no-store",
-      })
-    } catch {
+        signal: this.connection.signal,
+      }, () => this.requireCurrentSession())
+    } catch (error) {
+      if (error instanceof CodexifyApiError) throw error
       throw new CodexifyApiError(
         "unreachable",
         "The Codexify runtime could not be reached at this address.",
@@ -770,7 +891,13 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     }
   }
 
-  private async requestJson(pathOrUrl: string, init: RequestInit = {}): Promise<unknown> {
+  private async requestJson(
+    pathOrUrl: string,
+    init: RequestInit = {},
+    signal: AbortSignal | null = this.connection.signal,
+  ): Promise<unknown> {
+    this.requireCurrentSession()
+    const url = this.resolveUrl(pathOrUrl)
     const headers = new Headers(init.headers)
     headers.set("Accept", "application/json")
     for (const [name, value] of Object.entries(this.authHeaders)) {
@@ -780,12 +907,11 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
 
     let response: Response
     try {
-      response = await this.fetchWithTimeout(this.resolveUrl(pathOrUrl), {
-        ...init,
-        headers,
-        cache: "no-store",
-      })
-    } catch {
+      response = await fetchWithTimeout(
+        this.backendBaseUrl, url, { ...init, headers, signal }, () => this.requireCurrentSession(),
+      )
+    } catch (error) {
+      if (error instanceof CodexifyApiError) throw error
       throw new CodexifyApiError(
         "unreachable",
         "The Codexify runtime connection was lost.",
@@ -807,27 +933,34 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
       )
     }
 
-    return safeJson(await response.text())
+    const body = await response.text()
+    signal?.throwIfAborted()
+    return safeJson(body)
   }
 
   private resolveUrl(pathOrUrl: string): string {
-    if (/^https?:\/\//iu.test(pathOrUrl)) {
-      const candidate = new URL(pathOrUrl)
-      if (candidate.origin !== new URL(this.backendBaseUrl).origin) {
-        throw new CodexifyApiError(
-          "invalid_response",
-          "The backend returned a discovery URL for an unconfigured origin.",
-        )
-      }
-      return candidate.toString()
+    const base = new URL(this.backendBaseUrl)
+    const path = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`
+    const prefix = base.pathname === "/" ? "" : base.pathname
+    const candidate = new URL(
+      /^[a-z][a-z\d+.-]*:/iu.test(pathOrUrl) || pathOrUrl.startsWith("//")
+        ? pathOrUrl
+        : `${prefix}${path}`,
+      base.origin,
+    )
+    if (
+      candidate.protocol !== base.protocol || candidate.origin !== base.origin ||
+      candidate.username || candidate.password || candidate.hash ||
+      (prefix && candidate.pathname !== prefix && !candidate.pathname.startsWith(`${prefix}/`))
+    ) {
+      throw new CodexifyApiError(
+        "invalid_response",
+        "The backend returned a discovery URL outside the configured server.",
+      )
     }
-    const suffix = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`
-    return `${this.backendBaseUrl}${suffix}`
+    return candidate.toString()
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-    return fetchWithTimeout(url, init)
-  }
 }
 
 export function createCodexifyExtensionApi(

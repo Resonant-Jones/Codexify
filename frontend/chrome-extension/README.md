@@ -1,4 +1,4 @@
-# Codexify Side Panel
+# Codexify Browser Companion for Chrome
 
 Private, unpacked Manifest V3 client for a deliberately narrow Codexify chat experience in Chrome's native side panel.
 
@@ -39,14 +39,19 @@ The first launch should show the connection form, not the chat shell.
    - **Local API key** for a same-device/local-auth runtime, then enter that runtime's Guardian API key.
    - **Remote session** for a Tailscale/private-LAN runtime configured with remote auth, then enter a provisioned Codexify username and password.
 3. Select **Save and connect** or **Sign in and connect**.
-4. Review Chrome's host-access prompt. It must name only the configured backend origin.
+4. Review Chrome's prompt for the configured backend host. The request includes the scheme and port, and the client restricts every request to the configured server.
 5. Grant access. Remote mode exchanges the username/password through the existing `/api/auth/login` route, and the client then verifies authenticated thread access.
 
 Local API keys are stored in this extension's `chrome.storage.local`, never `chrome.storage.sync`, and are not rendered back into the UI after connection. Remote passwords are never stored. Remote session tokens are stored in `chrome.storage.session`, which clears on browser restart and when the extension is disabled, reloaded, or updated. Extension storage is not application-level encrypted; anyone with control of the Chrome profile or host machine should be treated as able to inspect an active credential.
 
 The two modes are mutually exclusive. Local mode sends only `X-API-Key`; remote mode sends only `Authorization: Bearer <session>`. Tailscale provides private transport but does not replace Codexify login.
 
-Use loopback HTTP only for same-device local operation. Prefer private HTTPS for remote or overlay-network access.
+Use valid HTTPS for LAN, Tailscale, and all remote sessions. The same-device
+API-key path permits HTTP on `localhost`, `127.0.0.1`, and `[::1]`. The server
+address, network transport, and authentication method are independent. A
+self-hosted instance uses its own authentication and requires no hosted Codexify
+account or subscription. A failed connection stays on the chosen server until
+you retry or change it.
 
 ## Rebuild and reload
 
@@ -61,14 +66,43 @@ Reloading an unpacked extension clears `chrome.storage.session`, so a remote con
 
 The build removes stale files from `frontend/dist/chrome-extension` before emitting the new artifacts.
 
-## Disconnect and clear credentials
+## Change server, change account, or disconnect
 
-1. Open the thread switcher.
-2. Select **Disconnect**.
+The panel shows the active server address, connection status, authentication
+method, and remote account after verification. It shows the account display name
+when Guardian returns one for the bound session and the account ID otherwise. **Change server** ends the
+active connection and opens the connection form. Enter credentials for the
+destination. **Change account** opens remote sign-in at the current server.
+**Sign in again** appears when the saved remote authorization is rejected or
+expires. **Disconnect** is in the thread switcher.
 
-Disconnect best-effort revokes a remote session, removes the persistent profile/local key and session-scoped token, clears side-panel chat state, and asks Chrome to remove the origin permission granted for that backend. Local clearing still completes if the remote runtime is unavailable.
+These actions detach task observation and clear the displayed directory,
+transcript, draft, intervention state, and accent preference. Any completion
+Guardian already accepted continues on the original instance. Signing back in
+to the same server and account can restore its saved thread selection. A
+different account or server loads its own directory and transcript.
 
-Removing the extension also clears its local and session-scoped storage data.
+Disconnect and server change clear the saved profile and host grant. Account
+change clears the old session. Remote sign-out attempts backend revocation
+and clears the client credential even if revocation fails. Removing the
+extension clears its local and session storage.
+
+Older API-key configurations retain their saved endpoint and selected thread.
+Older remote configurations retain the endpoint and account metadata and ask
+for sign-in. Legacy remote tokens and thread selections lack the binding
+required by the new schema. Old cleartext network URLs remain editable and
+require HTTPS before the panel sends credentials.
+
+## Hosted access
+
+The hosted Preview uses Cloudflare Access for admission and Guardian for the
+account session. ADR-051 covers this unpacked private client. The approved
+hosted native handoff belongs to Scout. Browser Companion hosted access needs
+its own accepted admission and account-session handoff, with an
+extension-specific registration and callback if OAuth is chosen, independent
+session revocation, an approved route inventory, and public-ingress proof.
+See the architecture document for the source evidence and approval boundary.
+[Chrome side-panel architecture](../../docs/architecture/chrome-side-panel-client.md)
 
 ## User accent colour
 
@@ -142,9 +176,21 @@ User-authored messages remain literal and are not reinterpreted as Markdown.
 - Backend availability, exposure, TLS, authentication, provider readiness, queue health, and worker execution remain operator responsibilities.
 - The private Tailscale/session mode does not establish public remote-access, cloud-provider, or release-support claims.
 
-## Manual smoke proof
+## Validation and manual smoke proof
 
-For a live proof, use an already-healthy backend and verify in order:
+Run `pnpm test:chrome-extension` and `pnpm build:chrome-extension` from
+`frontend/`. The tests exercise the private connection modes, storage migration,
+server and account changes, late results, task observation, and permission and
+expiry failures. A loopback HTTP fixture verifies that the redirect target on
+another port receives zero requests.
+
+The connection-foundation build was rejected at unpacked installation by the
+managed workspace Chromium policy. Live private endpoints, authenticated
+accounts, and the native toolbar workflow still require an authorized browser
+run. Use isolated fixtures for negative checks and avoid recording credential
+values or browsing context.
+
+For live proof, use an already healthy backend and verify in order.
 
 1. The toolbar action opens the side panel.
 2. The host prompt is limited to the configured origin.
@@ -158,7 +204,9 @@ For a live proof, use an already-healthy backend and verify in order:
 10. A thread with a correlated pending Guardian approval shows the decision card; **Approve** or **Deny** submits exactly that displayed approval ID and refreshes the card.
 11. Switching to a thread without an intervention removes the prior thread's card, while **Tell Guardian what to do instead** prefills the ordinary composer without submitting.
 12. Closing and reopening the side panel restores the connection and selected thread within the same Chrome session.
-13. Disconnect returns to the connection form and clears the credential.
+13. With disposable accounts on the same server, change accounts and verify the old transcript, draft, project selection, and accent are cleared. Check that an earlier completion produces no update in the new account.
+14. Switch servers and confirm the new server needs its own credential. Then verify expired credentials, denied host access, and an unreachable private endpoint. Confirm no requests reach an unauthorized destination and no hosted fallback occurs.
+15. Disconnect returns to the connection form and clears the credential.
 
 When a completion is pending, **Cancel** calls the existing task-cancellation
 route for that accepted task. The panel remains observation-bound until a

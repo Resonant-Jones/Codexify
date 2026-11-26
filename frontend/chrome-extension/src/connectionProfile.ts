@@ -1,12 +1,12 @@
 /// <reference path="./chrome.d.ts" />
 
-export const CONNECTION_PROFILE_VERSION = 2 as const
-export const LEGACY_CONNECTION_PROFILE_VERSION = 1 as const
+export const CONNECTION_PROFILE_VERSION = 3 as const
 
 export type ConnectionAuthMode = "local" | "remote"
 
 interface ConnectionProfileBase {
   version: typeof CONNECTION_PROFILE_VERSION
+  connectionId: string
   backendBaseUrl: string
   selectedThreadId: number | null
   connectedAt: string
@@ -30,6 +30,7 @@ export interface RemoteConnectionProfile extends ConnectionProfileBase {
 export type ConnectionProfile = LocalConnectionProfile | RemoteConnectionProfile
 
 interface ConnectionProfileInputBase {
+  connectionId?: string
   backendBaseUrl: string
   selectedThreadId?: number | null
   connectedAt?: string
@@ -46,6 +47,7 @@ export interface RemoteConnectionProfileInput extends ConnectionProfileInputBase
 }
 
 export interface RemoteSessionCredential {
+  backendBaseUrl: string
   token: string
   userId: string
   expiresAt: number
@@ -120,6 +122,7 @@ function connectionProfileBase(
 ): ConnectionProfileBase {
   return {
     version: CONNECTION_PROFILE_VERSION,
+    connectionId: input.connectionId ?? crypto.randomUUID(),
     backendBaseUrl: normalizeBackendBaseUrl(input.backendBaseUrl),
     selectedThreadId: input.selectedThreadId ?? null,
     connectedAt: input.connectedAt ?? now,
@@ -133,12 +136,40 @@ export function normalizeBackendBaseUrl(rawValue: string): string {
   return `${url.origin}${normalizedPath && normalizedPath !== "/" ? normalizedPath : ""}`
 }
 
+export function validateAuthenticatedBackendUrl(
+  rawValue: string,
+  authMode: ConnectionAuthMode,
+): string {
+  const endpoint = normalizeBackendBaseUrl(rawValue)
+  const url = new URL(endpoint)
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+  if (url.protocol !== "https:" && !(authMode === "local" && loopback)) {
+    throw new ConnectionProfileError(
+      "Use HTTPS for this server. HTTP is available only for same-device API-key access.",
+    )
+  }
+  return endpoint
+}
+
+export function sameConnectionPrincipal(
+  previous: ConnectionProfile | null,
+  next: ConnectionProfile,
+): boolean {
+  if (!previous || previous.backendBaseUrl !== next.backendBaseUrl) return false
+  return next.authMode === "local"
+    ? previous.authMode === "local" && previous.apiKey === next.apiKey
+    : previous.authMode === "remote" && previous.sessionUserId === next.sessionUserId
+}
+
 export function getBackendOrigin(rawValue: string): string {
   return new URL(normalizeBackendBaseUrl(rawValue)).origin
 }
 
 export function buildOriginPermissionPattern(rawValue: string): string {
-  return `${getBackendOrigin(rawValue)}/*`
+  const url = new URL(getBackendOrigin(rawValue))
+  // Chrome match patterns treat an omitted port as a wildcard.
+  const port = url.port || (url.protocol === "https:" ? "443" : "80")
+  return `${url.protocol}//${url.hostname}:${port}/*`
 }
 
 export function createConnectionProfile(
@@ -150,8 +181,9 @@ export function createConnectionProfile(
     throw new ConnectionProfileError("Enter the authentication API key.")
   }
 
+  const backendBaseUrl = validateAuthenticatedBackendUrl(input.backendBaseUrl, "local")
   return {
-    ...connectionProfileBase(input, now),
+    ...connectionProfileBase({ ...input, backendBaseUrl }, now),
     authMode: "local",
     apiKey,
     sessionUserId: null,
@@ -163,8 +195,9 @@ export function createRemoteConnectionProfile(
   input: RemoteConnectionProfileInput,
   now = new Date().toISOString(),
 ): RemoteConnectionProfile {
+  const backendBaseUrl = validateAuthenticatedBackendUrl(input.backendBaseUrl, "remote")
   return {
-    ...connectionProfileBase(input, now),
+    ...connectionProfileBase({ ...input, backendBaseUrl }, now),
     authMode: "remote",
     apiKey: null,
     sessionUserId: normalizeSessionUserId(input.sessionUserId),
@@ -180,6 +213,7 @@ export function createRemoteSessionCredential(
     throw new ConnectionProfileError("The remote login did not return a session token.")
   }
   return {
+    backendBaseUrl: validateAuthenticatedBackendUrl(value.backendBaseUrl, "remote"),
     token,
     userId: normalizeSessionUserId(value.userId),
     expiresAt: normalizeSessionExpiry(value.expiresAt),
@@ -193,6 +227,7 @@ export function isRemoteSessionUsable(
 ): credential is RemoteSessionCredential {
   return Boolean(
     credential &&
+    credential.backendBaseUrl === profile.backendBaseUrl &&
     credential.userId === profile.sessionUserId &&
     credential.expiresAt === profile.sessionExpiresAt &&
     credential.expiresAt > nowEpochSeconds &&
@@ -205,6 +240,7 @@ export function serializeConnectionProfile(
 ): ConnectionProfile {
   if (profile.authMode === "local") {
     return createConnectionProfile({
+      connectionId: profile.connectionId,
       backendBaseUrl: profile.backendBaseUrl,
       apiKey: profile.apiKey,
       selectedThreadId: profile.selectedThreadId,
@@ -213,6 +249,7 @@ export function serializeConnectionProfile(
     })
   }
   return createRemoteConnectionProfile({
+    connectionId: profile.connectionId,
     backendBaseUrl: profile.backendBaseUrl,
     sessionUserId: profile.sessionUserId,
     sessionExpiresAt: profile.sessionExpiresAt,
@@ -222,7 +259,10 @@ export function serializeConnectionProfile(
   })
 }
 
-function readProfileBase(record: Record<string, unknown>): ConnectionProfileInputBase | null {
+function readProfileBase(record: Record<string, unknown>): (ConnectionProfileInputBase & {
+  connectedAt: string
+  lastVerifiedAt: string
+}) | null {
   if (typeof record.backendBaseUrl !== "string") return null
   if (typeof record.connectedAt !== "string" || typeof record.lastVerifiedAt !== "string") {
     return null
@@ -252,24 +292,41 @@ export function deserializeConnectionProfile(value: unknown): ConnectionProfile 
   if (!base) return null
 
   try {
-    if (record.version === LEGACY_CONNECTION_PROFILE_VERSION) {
-      if (typeof record.apiKey !== "string") return null
-      return createConnectionProfile({ ...base, apiKey: record.apiKey })
-    }
-    if (record.version !== CONNECTION_PROFILE_VERSION) return null
+    const legacy = record.version === 1 || record.version === 2
+    if (!legacy && (
+      record.version !== CONNECTION_PROFILE_VERSION ||
+      typeof record.connectionId !== "string" ||
+      !record.connectionId
+    )) return null
 
-    if (record.authMode === "local") {
-      if (typeof record.apiKey !== "string") return null
-      return createConnectionProfile({ ...base, apiKey: record.apiKey })
+    const connectionId = typeof record.connectionId === "string" && !legacy
+      ? record.connectionId
+      : undefined
+    // Retain the address of an older HTTP configuration so the user can
+    // correct it. Connection setup and dispatch enforce the current TLS rule.
+    const profile = connectionProfileBase({ ...base, connectionId }, base.connectedAt)
+    if (record.version === 1 || record.authMode === "local") {
+      if (typeof record.apiKey !== "string" || !record.apiKey.trim()) return null
+      return {
+        ...profile,
+        authMode: "local",
+        apiKey: record.apiKey.trim(),
+        sessionUserId: null,
+        sessionExpiresAt: null,
+      }
     }
     if (record.authMode === "remote") {
       if (typeof record.sessionUserId !== "string") return null
       if (typeof record.sessionExpiresAt !== "number") return null
-      return createRemoteConnectionProfile({
-        ...base,
-        sessionUserId: record.sessionUserId,
-        sessionExpiresAt: record.sessionExpiresAt,
-      })
+      return {
+        ...profile,
+        authMode: "remote",
+        apiKey: null,
+        sessionUserId: normalizeSessionUserId(record.sessionUserId),
+        sessionExpiresAt: normalizeSessionExpiry(record.sessionExpiresAt),
+        // v2 could carry a previous account's thread ID after sign-in.
+        selectedThreadId: legacy ? null : profile.selectedThreadId,
+      }
     }
   } catch {
     return null
@@ -298,6 +355,10 @@ export const chromeOriginPermissionClient: OriginPermissionClient = {
     return chrome.permissions.contains({ origins: [originPattern] })
   },
   remove(originPattern) {
-    return chrome.permissions.remove({ origins: [originPattern] })
+    // Earlier builds omitted the default port in their host grant.
+    const legacy = originPattern.replace(/^(http:\/\/.+):80\/\*$/u, "$1/*")
+      .replace(/^(https:\/\/.+):443\/\*$/u, "$1/*")
+    const origins = legacy === originPattern ? [originPattern] : [originPattern, legacy]
+    return chrome.permissions.remove({ origins })
   },
 }

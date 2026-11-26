@@ -3,14 +3,18 @@
 import {
   createRemoteSessionCredential,
   deserializeConnectionProfile,
+  isRemoteSessionUsable,
   serializeConnectionProfile,
   type ConnectionProfile,
+  type RemoteConnectionProfile,
   type RemoteSessionCredential,
 } from "./connectionProfile"
 
-export const CONNECTION_PROFILE_STORAGE_KEY = "codexify.connection-profile.v2"
+export const CONNECTION_PROFILE_STORAGE_KEY = "codexify.connection-profile.v3"
 export const LEGACY_CONNECTION_PROFILE_STORAGE_KEY = "codexify.connection-profile.v1"
-export const CONNECTION_SESSION_STORAGE_KEY = "codexify.connection-session.v1"
+export const CONNECTION_SESSION_STORAGE_KEY = "codexify.connection-session.v2"
+const PREVIOUS_PROFILE_STORAGE_KEY = "codexify.connection-profile.v2"
+const LEGACY_SESSION_STORAGE_KEY = "codexify.connection-session.v1"
 
 export interface ChromeStorageAreaLike {
   get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>>
@@ -21,30 +25,46 @@ export interface ChromeStorageAreaLike {
 
 export interface ConnectionStorage {
   load(): Promise<ConnectionProfile | null>
-  save(profile: ConnectionProfile): Promise<void>
-  loadRemoteSession(): Promise<RemoteSessionCredential | null>
-  saveRemoteSession(credential: RemoteSessionCredential): Promise<void>
-  clearRemoteSession(): Promise<void>
-  updateSelectedThreadId(selectedThreadId: number | null): Promise<void>
-  clear(): Promise<void>
+  save(
+    profile: ConnectionProfile,
+    credential: RemoteSessionCredential | null,
+    expectedConnectionId: string | null,
+  ): Promise<void>
+  loadRemoteSession(profile: RemoteConnectionProfile): Promise<RemoteSessionCredential | null>
+  clearRemoteSession(connectionId: string): Promise<void>
+  updateSelectedThreadId(selectedThreadId: number | null, connectionId: string): Promise<void>
+  updateLastVerifiedAt(lastVerifiedAt: string, connectionId: string): Promise<void>
+  clear(connectionId: string): Promise<void>
+  watchInvalidation?(onInvalidate: (connectionId: string) => void): () => void
 }
 
-function deserializeRemoteSession(value: unknown): RemoteSessionCredential | null {
+function readConnectionId(value: unknown): string | null {
   if (!value || typeof value !== "object") return null
+  const id = (value as Record<string, unknown>).connectionId
+  return typeof id === "string" ? id : null
+}
+
+function deserializeRemoteSession(
+  value: unknown,
+  profile: RemoteConnectionProfile,
+): RemoteSessionCredential | null {
+  if (readConnectionId(value) !== profile.connectionId) return null
   const record = value as Record<string, unknown>
   if (
+    typeof record.backendBaseUrl !== "string" ||
     typeof record.token !== "string" ||
     typeof record.userId !== "string" ||
     typeof record.expiresAt !== "number"
-  ) {
-    return null
-  }
+  ) return null
+
   try {
-    return createRemoteSessionCredential({
+    const credential = createRemoteSessionCredential({
+      backendBaseUrl: record.backendBaseUrl,
       token: record.token,
       userId: record.userId,
       expiresAt: record.expiresAt,
     })
+    return isRemoteSessionUsable(credential, profile, 0) ? credential : null
   } catch {
     return null
   }
@@ -56,79 +76,134 @@ export function createChromeConnectionStorage(
 ): ConnectionStorage {
   const getLocalArea = (): ChromeStorageAreaLike => suppliedLocalArea ?? chrome.storage.local
   const getSessionArea = (): ChromeStorageAreaLike => suppliedSessionArea ?? chrome.storage.session
+  const legacyProfileKeys = [PREVIOUS_PROFILE_STORAGE_KEY, LEGACY_CONNECTION_PROFILE_STORAGE_KEY]
+  const profileKeys = [CONNECTION_PROFILE_STORAGE_KEY, ...legacyProfileKeys]
 
-  return {
-    async load() {
-      const area = getLocalArea()
-      const result = await area.get([
-        CONNECTION_PROFILE_STORAGE_KEY,
-        LEGACY_CONNECTION_PROFILE_STORAGE_KEY,
-      ])
-      const currentRaw = result[CONNECTION_PROFILE_STORAGE_KEY]
-      const legacyRaw = result[LEGACY_CONNECTION_PROFILE_STORAGE_KEY]
-      const rawProfile = currentRaw ?? legacyRaw
-      const profile = deserializeConnectionProfile(rawProfile)
-      if (rawProfile !== undefined && profile === null) {
-        await area.remove([
-          CONNECTION_PROFILE_STORAGE_KEY,
-          LEGACY_CONNECTION_PROFILE_STORAGE_KEY,
-        ])
-        return null
-      }
-      if (profile && legacyRaw !== undefined && currentRaw === undefined) {
-        await this.save(profile)
-      }
-      return profile
-    },
+  // Side panels in different Chrome windows share extension storage.
+  // Serialize migration, activation, and guarded writes across those panels.
+  let pending: Promise<unknown> = Promise.resolve()
+  async function locked<T>(operation: () => Promise<T>): Promise<T> {
+    if (navigator.locks) return navigator.locks.request(CONNECTION_PROFILE_STORAGE_KEY, operation)
+    const result = pending.then(operation)
+    pending = result.catch(() => undefined)
+    return result
+  }
 
-    async save(profile) {
-      const area = getLocalArea()
+  async function readProfile(): Promise<ConnectionProfile | null> {
+    const area = getLocalArea()
+    const values = await area.get(profileKeys)
+    const sourceKey = profileKeys.find((key) => values[key] !== undefined)
+    if (!sourceKey) return null
+    const profile = deserializeConnectionProfile(values[sourceKey])
+    if (!profile) {
+      await area.remove(profileKeys)
+      return null
+    }
+    if (sourceKey !== CONNECTION_PROFILE_STORAGE_KEY) {
       await area.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
-      await area.set({
-        [CONNECTION_PROFILE_STORAGE_KEY]: serializeConnectionProfile(profile),
-      })
-      await area.remove(LEGACY_CONNECTION_PROFILE_STORAGE_KEY)
-    },
+      await area.set({ [CONNECTION_PROFILE_STORAGE_KEY]: profile })
+      await area.remove(legacyProfileKeys)
+    }
+    return profile
+  }
 
-    async loadRemoteSession() {
+  async function updateProfile(
+    connectionId: string,
+    update: Partial<Pick<ConnectionProfile, "selectedThreadId" | "lastVerifiedAt">>,
+  ): Promise<void> {
+    const profile = await readProfile()
+    if (profile?.connectionId === connectionId) {
+      await getLocalArea().set({ [CONNECTION_PROFILE_STORAGE_KEY]: { ...profile, ...update } })
+    }
+  }
+
+  const storage: ConnectionStorage = {
+    load: () => locked(readProfile),
+
+    save: (profile, credential, expectedConnectionId) => locked(async () => {
+      const current = await readProfile()
+      if ((current?.connectionId ?? null) !== expectedConnectionId) {
+        throw new Error("The active connection changed in another panel. Reopen the side panel to continue.")
+      }
+      const serialized = serializeConnectionProfile(profile)
+      const localArea = getLocalArea()
+      const sessionArea = getSessionArea()
+      await localArea.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
+      let boundSession: unknown
+      if (profile.authMode === "remote") {
+        if (!isRemoteSessionUsable(credential, profile)) {
+          throw new Error("The session does not match the selected server and account.")
+        }
+        await sessionArea.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
+        boundSession = {
+          ...createRemoteSessionCredential(credential),
+          connectionId: profile.connectionId,
+        }
+      }
+      const previous = (await sessionArea.get(CONNECTION_SESSION_STORAGE_KEY))[CONNECTION_SESSION_STORAGE_KEY]
+      await sessionArea.remove(LEGACY_SESSION_STORAGE_KEY)
+      if (boundSession) {
+        await sessionArea.set({ [CONNECTION_SESSION_STORAGE_KEY]: boundSession })
+      } else {
+        await sessionArea.remove(CONNECTION_SESSION_STORAGE_KEY)
+      }
+      try {
+        await localArea.set({ [CONNECTION_PROFILE_STORAGE_KEY]: serialized })
+      } catch (error) {
+        if (previous !== undefined) {
+          await sessionArea.set({ [CONNECTION_SESSION_STORAGE_KEY]: previous })
+        } else {
+          await sessionArea.remove(CONNECTION_SESSION_STORAGE_KEY)
+        }
+        throw error
+      }
+    }),
+
+    loadRemoteSession: (profile) => locked(async () => {
+      const area = getSessionArea()
+      // A v1 token carries no endpoint provenance. It cannot be rebound.
+      await area.remove(LEGACY_SESSION_STORAGE_KEY)
+      const result = await area.get(CONNECTION_SESSION_STORAGE_KEY)
+      return deserializeRemoteSession(result[CONNECTION_SESSION_STORAGE_KEY], profile)
+    }),
+
+    clearRemoteSession: (connectionId) => locked(async () => {
       const area = getSessionArea()
       const result = await area.get(CONNECTION_SESSION_STORAGE_KEY)
-      const rawCredential = result[CONNECTION_SESSION_STORAGE_KEY]
-      const credential = deserializeRemoteSession(rawCredential)
-      if (rawCredential !== undefined && credential === null) {
+      if (readConnectionId(result[CONNECTION_SESSION_STORAGE_KEY]) === connectionId) {
         await area.remove(CONNECTION_SESSION_STORAGE_KEY)
       }
-      return credential
-    },
+    }),
 
-    async saveRemoteSession(credential) {
-      const area = getSessionArea()
-      await area.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
-      await area.set({
-        [CONNECTION_SESSION_STORAGE_KEY]: createRemoteSessionCredential(credential),
-      })
-    },
+    updateSelectedThreadId: (selectedThreadId, connectionId) =>
+      locked(() => updateProfile(connectionId, { selectedThreadId })),
 
-    async clearRemoteSession() {
-      await getSessionArea().remove(CONNECTION_SESSION_STORAGE_KEY)
-    },
+    updateLastVerifiedAt: (lastVerifiedAt, connectionId) =>
+      locked(() => updateProfile(connectionId, { lastVerifiedAt })),
 
-    async updateSelectedThreadId(selectedThreadId) {
-      const current = await this.load()
-      if (!current) return
-      await this.save({ ...current, selectedThreadId })
-    },
-
-    async clear() {
-      await Promise.all([
-        getLocalArea().remove([
-          CONNECTION_PROFILE_STORAGE_KEY,
-          LEGACY_CONNECTION_PROFILE_STORAGE_KEY,
-        ]),
-        getSessionArea().remove(CONNECTION_SESSION_STORAGE_KEY),
-      ])
-    },
+    clear: (connectionId) => locked(async () => {
+      const profile = await readProfile()
+      if (profile?.connectionId !== connectionId) return
+      await getSessionArea().remove([CONNECTION_SESSION_STORAGE_KEY, LEGACY_SESSION_STORAGE_KEY])
+      await getLocalArea().remove(profileKeys)
+    }),
   }
+
+  if (!suppliedLocalArea && !suppliedSessionArea) {
+    storage.watchInvalidation = (onInvalidate) => {
+      const changes = chrome.storage.onChanged
+      const listener: Parameters<typeof changes.addListener>[0] = (items, area) => {
+        const key = area === "local" ? CONNECTION_PROFILE_STORAGE_KEY : CONNECTION_SESSION_STORAGE_KEY
+        const change = items[key]
+        const previous = readConnectionId(change?.oldValue)
+        if (previous && previous !== readConnectionId(change?.newValue)) onInvalidate(previous)
+      }
+      changes.addListener(listener)
+      return () => changes.removeListener(listener)
+    }
+  }
+
+  return storage
 }
 
 export const chromeConnectionStorage = createChromeConnectionStorage()

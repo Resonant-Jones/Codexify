@@ -10,7 +10,11 @@ The smallest viable network is one operator-controlled Chrome profile, one confi
 
 The implementation lives in `frontend/chrome-extension` and builds independently to `frontend/dist/chrome-extension`. It includes the dual-mode connection form, one extension-local profile, local API-key and remote session/JWT transports, thread/message/completion adapters, correlation-bound per-task event observation, explicit task cancellation, a bounded Guardian thread-intervention projection, a side-panel chat shell, unit tests, and an installation runbook.
 
-The original API-key-only build was accepted by Chrome through **Load unpacked**, and its toolbar action opened the native side panel in a live operator screenshot. That proof does not cover the new dual-auth build, remote login, account-scoped chat, completion, session restore, or logout. Those remain code-path and automated-build evidence until the live proof below is completed. None of this is evidence that the extension is a supported Codexify client.
+Historical operator proof covered unpacked installation and toolbar launch for
+the original API-key-only build. The connection-foundation revision has
+automated client and artifact evidence. The current workspace Chromium policy
+blocked unpacked installation. See the proof surface below for the remaining
+qualification gates.
 
 ## Governing architecture
 
@@ -19,14 +23,21 @@ This client is aligned with the following accepted ADRs:
 - [ADR-001: Queue-Based Completion Acceptance Model](./adr/001-Queue-Based-Completion-Acceptance-Model.md): completion acceptance is enqueue evidence, never completion evidence.
 - [ADR-002: Dual State Machine Model](./adr/002-Dual-State-Machine-Model.md): provider/runtime readiness and request execution remain separate state planes.
 - [ADR-003: Message Identity vs Request Identity](./adr/003-Message-Identity-vs-Request-Identity.md): persisted message identity is distinct from per-attempt request and turn identity.
-- [ADR-005: Runtime Mode and Account Boundary Invariants](./adr/005-Runtime-Mode-and-Account-Boundary-Invariants.md): the client consumes the backend's current authentication/account boundary and creates no alternate identity scope.
-- [ADR-038: Chat Transport Visibility and Adaptive Stream Recovery Contract](./adr/038-Chat-Transport-Visibility-and-Adaptive-Stream-Recovery-Contract.md): task-event transport loss is visibility loss, not proof of request failure and not authority to replay.
+- [ADR-005: Runtime Mode and Account Boundary Invariants](./adr/005-runtime-mode-and-account-boundary-invariants.md): the client consumes the backend's current authentication/account boundary and creates no alternate identity scope.
+- [ADR-038: Chat Transport Visibility and Adaptive Stream Recovery Contract](./adr/038-chat-transport-visibility-and-adaptive-stream-recovery-contract.md): task-event transport loss is visibility loss, not proof of request failure and not authority to replay.
 - [ADR-051: Chrome Side-Panel Dual-Auth Client Contract](./adr/051-chrome-side-panel-dual-auth-client-contract.md): the profile selects exactly one local API-key or remote session/JWT transport; remote passwords are not stored and remote session tokens remain browser-session-scoped.
 
-It also observes these proposed, docs-only guardrails without claiming to implement them:
+- [ADR-054: Browser Host Topology and Release Ownership](./adr/054-browser-host-topology-and-release-ownership.md) preserves the private Chrome continuity surface and the separate Browser Host topology.
+- [ADR-091: Durable Chat Completion Attempt Authority](./adr/091-durable-chat-completion-attempt-authority.md) preserves Guardian's attempt-to-thread binding.
+- [ADR-092: Credential Purpose and Mixed-Principal Authentication](./adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) governs account-session authority and the separate hosted Scout composition.
+- [ADR-098: Public Task-Event Ingress](./adr/098-public-task-event-ingress-as-chat-completion-readback.md) limits public task observation to eligible chat completions and canonical thread access.
+
+Related boundary references include the following.
 
 - [ADR-039: Operator / User Access Boundary](./adr/039-operator-user-access-boundary.md): this is explicitly a private Self Operator client, not a general hosted-user access surface.
 - [ADR-040: Network Profile Topology Resolution Contract](./adr/040-network-profile-topology-resolution-contract.md): the extension's single local connection record is not Codexify's deferred shared Network Profile model. It does not alter application settings, provider URLs, topology resolution, or automatic switching.
+
+- [ADR-070: Browser Episodic Context and Recall](./adr/070-browser-episodic-context-and-recall.md) is a proposal. Its context, persistence, and recall proposals remain future work under the [browser authority contract](./browser-authority-and-context-boundary-contract.md).
 
 ADR-051 was required when the client crossed from the original local API-key-only boundary into durable remote-session behavior. It accepts this bounded extension client path while leaving backend authentication/exposure semantics, shared Network Profile storage, chat semantics, queue behavior, and supported release claims unchanged. Silent topology selection, broader browser authority, credential sharing, or backend exposure changes remain outside this decision.
 
@@ -45,7 +56,14 @@ flowchart LR
     W["Disposable MV3 service worker"] -->|"openPanelOnActionClick only"| C
 ```
 
-The extension page owns active React state, HTTP requests, and the task-event subscription. The service worker owns only extension lifecycle and toolbar-to-side-panel behavior. It contains no connection profile, credential, selected thread, chat state, completion identity, or event stream, so Chrome may terminate and restart it safely.
+The extension page owns active React state, HTTP requests, and the task-event subscription.
+The endpoint is the normalized server URL. LAN or Tailscale provides a network
+path to it. The selected API-key or account-session mode supplies application
+authentication. The panel verifies reachability and authenticated thread access
+before showing the connection as ready. The active server and remote account
+are inspectable. The backend account display name is accepted when the response
+identifies the bound account. A connection failure offers retry or explicit server selection.
+Inference and provider configuration remain owned by the selected instance. The service worker owns only extension lifecycle and toolbar-to-side-panel behavior. It contains no connection profile, credential, selected thread, chat state, completion identity, or event stream, so Chrome may terminate and restart it safely.
 
 ## State ownership and consistency
 
@@ -55,12 +73,18 @@ The extension page owns active React state, HTTP requests, and the task-event su
 | Thread intervention and approval decision | Existing Guardian agent-run and browser-approval records | Guardian-authoritative and thread-scoped. The client derives a transient presentation, submits only the exact displayed approval ID, and refreshes; it stores no approval truth and invents no continuation. |
 | Completion attempt | Existing backend task/queue state | Acceptance is non-terminal. Per-task SSE is an observation plane; missing events do not rewrite task truth. |
 | `taskId`, `requestId`, `turnId`, discovery URLs | Completion acceptance receipt | Preserved for the attempt; never silently replaced by a replay. |
-| Backend URL, auth mode, selected thread, verification timestamps | One extension-local record in `chrome.storage.local` | Local to the installed extension. Explicit Save, thread selection, or Disconnect wins. No cross-device merge or Sync. |
+| Backend URL, auth mode, activation ID, selected thread, verification timestamps | One extension-local record in `chrome.storage.local` | Updates are serialized across panel windows and scoped to the active ID. The saved thread is carried forward only for the same endpoint and credential scope. |
 | Local API key | `chrome.storage.local` for `authMode=local` only | Operator-controlled compatibility credential; never sent in remote mode or rendered after save. |
-| Remote session token and expiry | Backend session store plus `chrome.storage.session` client copy | Backend expiry/revocation is authoritative. Chrome restart, extension disable/reload/update, logout, or Disconnect clears the client copy. |
+| Remote session token and expiry | Backend session store plus `chrome.storage.session` client copy | Requires the current activation ID, exact endpoint, account ID and expiry. Chrome restart, extension disable/reload/update, logout, or Disconnect clears the client copy. |
 | Accent colour preference | Backend `user_profiles.accent_color` via `/api/user/profile` | Backend-authoritative. The side panel re-reads the profile after connection, reconnect, and panel reload. No accent value is persisted in Chrome local or sync storage. A failed profile read falls back to the `default` token and does not block chat. |
 
-No browser-only thread or transcript store exists. If the side panel and backend differ, a backend reload replaces the local derived view. The client does not synthesize an assistant message from event payloads.
+Projects, origin lens, transcript, draft, intervention state, accent, and completion
+observation are transient and clear when the panel leaves a server or account.
+The panel aborts old client requests and subscriptions and discards late
+callbacks and readbacks. Storage change notifications invalidate sibling
+panels when the active connection or session is replaced. The backend retains
+accepted work and persists the canonical transcript. Future pending browser
+attachments must inherit this activation scope and be cleared on a switch.
 
 ## Trust boundary and threat model
 
@@ -68,7 +92,7 @@ No browser-only thread or transcript store exists. If the side panel and backend
 
 - **Chrome profile / host boundary:** an operator who controls the browser profile or host can inspect extension-local storage. The API key is not application-level encrypted.
 - **Extension boundary:** only packaged extension code executes. There are no content scripts or remotely hosted scripts.
-- **Network boundary:** the side-panel extension page connects directly to the configured backend. Loopback HTTP is suitable for same-device use; private HTTPS is preferred across LAN or overlay boundaries.
+- **Network boundary:** the side-panel extension page connects directly to the configured backend. Browser-validated HTTPS is required for network credentials. The local API-key path permits HTTP on the same device at `localhost`, `127.0.0.1`, and `[::1]`.
 - **Backend identity boundary:** the selected mode reuses either the existing local `X-API-Key` contract or the existing remote username/password-to-session contract. The backend remains authoritative for the authenticated subject, session expiry/revocation, and account scope. The extension creates no user, cookie, role, or browser-derived identity.
 
 The MVP assumes an honest operator, an uncompromised Chrome profile, and the existing backend's authenticated exposure posture. It does not defend a credential against a compromised host/browser profile, a malicious extension with local inspection authority, a hostile TLS endpoint, or an operator who explicitly grants the wrong origin. Network intermediaries can observe HTTP metadata and plaintext when non-TLS HTTP is used.
@@ -77,6 +101,7 @@ The MVP assumes an honest operator, an uncompromised Chrome profile, and the exi
 
 The single persistent profile contains:
 
+- `connectionId` for the active server and credential selection
 - `backendBaseUrl`
 - `authMode`
 - `apiKey` only for local mode
@@ -87,7 +112,14 @@ The single persistent profile contains:
 
 It is stored under one versioned key in `chrome.storage.local`, never `chrome.storage.sync`. Writes request the `TRUSTED_CONTEXTS` storage access level. The saved local key is held only in memory after restoration and is never rendered back into a form, debug summary, log, error, analytic event, test fixture secret, manifest, or generated build constant.
 
-Remote mode submits the username and password only to `POST /api/auth/login`. The password remains form/request-local and is never stored. The returned opaque token, user ID, and expiry are stored in `chrome.storage.session` at `TRUSTED_CONTEXTS`; the persistent profile contains only the non-secret user/expiry metadata needed to validate that the session belongs to that connection. Chrome documents session storage as in-memory, cleared on browser restart or extension disable/reload/update, and not exposed to content scripts by default.
+Remote mode submits the username and password only to `POST /api/auth/login`. The password remains form/request-local and is never stored. The returned opaque token, user ID, and expiry are bound to the normalized endpoint and activation ID in `chrome.storage.session` at `TRUSTED_CONTEXTS`. The persistent profile carries the non-secret binding metadata. Chrome documents session storage as in-memory, cleared on browser restart or extension disable/reload/update, and not exposed to content scripts by default.
+
+The v3 profile migrates valid v1 and v2 API-key records with the original
+selection. The migration retains v2 remote endpoint and account metadata and
+requires fresh authorization. The earlier session record lacks an endpoint
+binding, and the earlier remote thread selection could have been inherited
+from a different account. Existing cleartext network addresses remain
+editable and fail validation before any connection dispatch.
 
 **Disconnect** closes the active event subscription, best-effort revokes a remote session through `POST /api/auth/logout`, removes persistent and session-scoped credential state, clears local chat state, and removes the granted backend-origin permission. Local clearing still completes when the remote runtime cannot receive logout. Removing the extension also clears its storage.
 
@@ -105,7 +137,14 @@ Optional, not install-time-granted host declarations:
 - `http://*/*`
 - `https://*/*`
 
-Those declarations allow the extension to ask for an HTTP(S) origin at runtime. On **Save and connect**, the page normalizes the URL, derives `${url.origin}/*` including an explicit non-default port, and calls `chrome.permissions.request({ origins: [pattern] })` directly from the submit gesture. It stores nothing unless Chrome grants that pattern and both reachability and authenticated chat checks succeed. It never requests another origin for backend-provided discovery URLs; absolute discovery URLs must match the configured origin.
+Those declarations allow the extension to ask for an HTTP(S) origin at runtime. On **Save and connect**, the panel derives a single Chrome match pattern from
+the endpoint's scheme, hostname, and explicit port, including 80 or 443 when
+implicit in the URL. It requests the grant directly from the submit gesture
+and verifies authenticated chat access before activating the connection. Chrome
+host permissions ignore the path. JSON, login, logout, probes, and task events
+all recheck the grant, omit browser cookies, and reject redirects. The request
+adapter also enforces the exact network origin and configured base path.
+Backend-provided discovery URLs cannot trigger a new grant.
 
 There are no required `host_permissions`, content scripts, or permissions for `tabs`, `activeTab`, `scripting`, `debugger`, `webRequest`, cookies, downloads, clipboard, page capture, or browser automation. The extension does not inspect or mutate the active page.
 
@@ -113,7 +152,7 @@ This follows Chrome's documented [optional permissions](https://developer.chrome
 
 ## Event ownership and lifecycle
 
-The side-panel page creates the authenticated per-task SSE transport after completion acceptance. It reuses the existing fetch-backed `GuardianEventSource`, including `Last-Event-ID` recovery and bounded reconnect behavior, while attaching the same mutually exclusive local API-key or remote Bearer header used by HTTP requests.
+The side-panel page creates the authenticated per-task SSE transport after completion acceptance. The extension owns its task-event fetch so each reconnect enforces the same permission, destination, TLS, and redirect policy as its JSON requests. It preserves `Last-Event-ID`, heartbeat and bounded reconnect behavior, and correlation against the accepted receipt.
 
 The observable sequence is:
 
@@ -144,7 +183,7 @@ The extension changes no routes and uses these current contracts directly:
 - `GET /api/chat/{threadId}/messages` and `POST /api/chat/{threadId}/messages` for authoritative transcript reads and user-message persistence.
 - `GET /api/chat/{threadId}/agent-runs` plus `GET /api/browser/approvals?status_value=PENDING` for the selected thread's derived intervention presentation.
 - `POST /api/browser/approvals/{approvalId}/approve` and `POST /api/browser/approvals/{approvalId}/deny` for one explicit decision bound to the exact displayed pending approval.
-- `POST /api/chat/{threadId}/complete` with a generated `turn_id`, `X-Request-ID`, and an optional `browser_context` payload carrying explicitly captured selection evidence for exactly that one completion attempt. The backend treats `browser_context` as untrusted, turn-scoped context that is never persisted, embedded, or written into message metadata, memory, retrieval, or identity stores; it is absent for normal web clients.
+- `POST /api/chat/{threadId}/complete` with a generated `turn_id`, `X-Request-ID`, and an existing optional `browser_context` API-adapter field. The panel has no capture or attachment control in this slice. A later task must verify the mounted backend contract and explicitly authorize capture and per-attempt submission.
 - `GET /api/tasks/{taskId}/events` with the selected local API-key or remote Bearer credential for attempt lifecycle observation.
 - Completion receipt fields `task_id`, `thread_id`, `turn_id`, `acceptance_status`, `acceptance_warnings`, `messages_url`, and `trace_url`.
 
@@ -152,7 +191,7 @@ Shared reuse is deliberately bounded:
 
 - `frontend/src/theme/index.ts` supplies canonical design custom properties.
 - `frontend/src/contracts/runtimeTokens.ts` supplies canonical chat-request tokens.
-- `frontend/src/lib/guardianEventSource.ts` supplies authenticated SSE parsing and reconnect behavior.
+- `codexifyExtensionApi.ts` implements the extension's permission- and redirect-checked task-event reader. The web application keeps its own transport.
 
 `runtimeConfig.ts`, `api.ts`, and `useLiveEvents.ts` are not imported because their current interfaces own normal-web/Tauri environment resolution, Axios/auth-shell behavior, browser `sessionStorage`, session-spine state, or application-global event coordination. `codexifyExtensionApi.ts` is therefore a contract-equivalent fetch adapter that preserves the same local-versus-remote header rule without importing application navigation or provider state. The shared intervention interpreter contains no application-shell or authentication behavior.
 
@@ -163,6 +202,46 @@ pending Guardian approvals, and derives the presentation and redirection prompt.
 It owns no transport, authentication, React state, browser storage, or approval
 authority. Each client keeps surface-specific rendering while consuming this one
 semantic seam.
+
+## Hosted authentication prerequisite
+
+`guardian/routes/auth.py` issues and stores a purpose-bound Guardian
+`account_session` after canonical account login. The private extension uses
+that path on an explicitly configured private endpoint that enables remote
+auth. The hosted Preview has an additional Cloudflare Access admission
+boundary. The [Scout handoff decision](../../mobile/scout-ios/SCOUT_ACCOUNT_HANDOFF_DECISION.md)
+and [October 4 continuity proof](../../mobile/scout-ios/SCOUT_LIVE_CONTINUITY_2026-10-04.md)
+authorize and exercise a registered native OAuth/S256 handoff with a fixed
+callback, an independent Guardian session, and a signed Access assertion.
+The Scout-only adapter in `guardian/core/scout_account_transport.py` validates
+the Preview host, mode and assertion and limits account-header normalization to
+Scout's route inventory. The extension also uses account profile preferences
+and browser approvals, which are outside that adapter's inventory. ADR-098
+limits task readback to authorized chat completions. The
+[ingress proof](./proofs/runtime/2026-09-29-task-event-sse-authorization-proof.md)
+and ADR-098 retain the public qualification gate.
+
+A hosted extension prerequisite is an approved client-specific composition for
+Access admission and Guardian account-session issuance, storage, expiry, and
+revocation, with a dedicated registration and fixed callback if OAuth is
+selected. Define and qualify the extension's precise route inventory, including
+the chat task readback boundary and the disposition of preferences and approvals.
+Use dedicated proof of mixed-credential rejection and edge behavior. Record
+the approved scope in `docs/architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md`
+and `docs/architecture/adr/adr-index.md`. Any extension-specific credential
+transport authorization also requires reconciliation in
+`docs/architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md`.
+Page observation requires its own ADR-051 amendment and reconciliation in
+`docs/architecture/browser-authority-and-context-boundary-contract.md`.
+
+## Design and parity references
+
+| Reference | Source and revision |
+|---|---|
+| Scout iOS implementation | `mobile/scout-ios/` at repository baseline `784bbc3688c78042bd5501772b6a068f3000597d`, tree `2daaf3ad76b8b087447e1f0a2131e4ee7244456c` as last changed by `2ebf80b3f6931a782542ca98f276c3207a5cbbd2`. `Scout/Views/GuardianChatView.swift`, `ScoutTranscriptView.swift`, `ScoutVisualStyle.swift`, and `GuardianStylePreview.swift` are the visible reference source. |
+| Canonical design tokens | `design-system/codexify.tokens.json` at `0d2716d848bdbd45f87f3fcc871a39e9971515ad` and generated iOS values in `mobile/scout-ios/Scout/Views/Generated/CodexifyDesignTokens.swift` at the same repository baseline. |
+| Frozen Android parity baseline | The [November 18 dev log](../DEV_LOG/2026-11-18/Dev%20Log%20-%202026-11-18.md) records commit `e1b2961cf` and iOS tree `2daaf3ad`. The commit and its exact file path were unavailable from the checkout and advertised GitHub refs. The recorded iOS tree matches the available source. |
+| Android mobile guide and reference screenshots | The [November 19 dev log](../DEV_LOG/2026-11-19/Dev%20Log%20-%202026-11-19.md) records the Android feature refs, and the [November 20 dev log](../DEV_LOG/2026-11-20/Dev%20Log%20-%202026-11-20.md) identifies `mobile/scout-android/design/reference/scout-ios-2026-11-19/`. The refs, guide revision and screenshot files were unavailable. The current iOS tree contains a SwiftUI preview and brand image assets. |
 
 ## Release-truth boundary
 
@@ -199,7 +278,15 @@ Automated proof:
 - Generated-manifest and artifact inspection.
 - Existing frontend tests and diff hygiene.
 
-Manual live proof still required for a specific environment:
+Chromium 156.0.8078.79 rejected the current unpacked build with
+“Loading of unpacked extensions is disabled by the administrator.” This proves
+the workspace installation attempt reached browser policy. It leaves the
+native side panel and every live endpoint workflow unverified for this revision.
+A Node HTTP fixture independently proved zero redirect-target requests on a
+different loopback port. The React and API tests use synthetic accounts,
+credentials, and transport fixtures.
+
+Manual live proof still required for a specific environment.
 
 - Chrome accepts `frontend/dist/chrome-extension` through **Load unpacked**.
 - The toolbar action opens the side panel.
@@ -208,6 +295,7 @@ Manual live proof still required for a specific environment:
 - A live backend lists/creates threads, persists a message, accepts and executes a completion, emits terminal evidence, and returns the persisted assistant reply.
 - Side-panel reload restores the profile and selected thread.
 - Remote Disconnect attempts server-side revocation and clears the session-scoped token even if revocation cannot be delivered.
+- Disposable-account switches, server changes, expired credentials, denied permissions, unreachable private endpoints, and zero unauthorized network dispatch are verified on a permitted Chrome profile. No hosted fallback occurs.
 
 ## Non-goals and deferred features
 
@@ -220,6 +308,31 @@ Deferred deliberately:
 - refresh tokens, silent renewal, or stronger credential protection;
 - signed/distributed packaging and update policy;
 - live Chrome/backend proof receipts for each tested topology.
+
+## Remaining implementation order
+
+1. Qualify the private Chrome workflows on an authorized browser and disposable
+   loopback, LAN HTTPS, and Tailscale HTTPS instances, including account and
+   server isolation while observation is active.
+2. Resolve the hosted client admission and account handoff decision before
+   implementing or testing hosted access. Recover the Android visual references
+   before the Chrome mobile-style parity slice. These workstreams can proceed
+   independently after the private connection foundation.
+3. Finish Chrome conversation presentation and reopen reconciliation using
+   canonical transcripts and accepted-attempt readback. Qualify navigation,
+   Guardian nickname, deep links to the selected instance, and light and dark
+   presentation.
+4. Inspect the current Apple SDK and official Safari Web Extension contracts,
+   select a viable iPhone/iPad presentation and containing app, then implement
+   a narrow adapter over proven shared client behavior. Qualify installation,
+   lifecycle, account isolation, and transcript recovery on supported devices.
+5. After page-authority approval, implement explicit attach, preview and
+   removal with consent and persisted-context boundaries. Verify the YouTube
+   continuity workflow on both surfaces. Add voice only for an approved,
+   available Guardian capability with separate microphone consent.
+6. Complete each platform's hosted, LAN, Tailscale, responsive, packaging,
+   installation, page-consent, and applicable voice proof before campaign
+   closeout.
 
 ## Accent-colour preference
 

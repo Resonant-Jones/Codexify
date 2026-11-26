@@ -24,7 +24,8 @@ import {
   createConnectionProfile,
   createRemoteConnectionProfile,
   isRemoteSessionUsable,
-  normalizeBackendBaseUrl,
+  sameConnectionPrincipal,
+  validateAuthenticatedBackendUrl,
   type ConnectionAuthMode,
   type ConnectionProfile,
   type OriginPermissionClient,
@@ -63,6 +64,8 @@ type ConnectionState =
   | "ready"
   | "unreachable"
   | "authentication_rejected"
+  | "permission_missing"
+  | "invalid_endpoint"
 type CompletionViewState =
   | ChatRequestState
   | "idle"
@@ -102,6 +105,7 @@ export interface SidePanelAppProps {
   remoteLogin?: (
     backendBaseUrl: string,
     credentials: RemoteLoginCredentials,
+    signal?: AbortSignal,
   ) => Promise<RemoteSessionCredential>
   now?: () => string
 }
@@ -193,7 +197,17 @@ const CONNECTION_PRESENTATION: Record<ConnectionState, StatusPresentation> = {
   },
   authentication_rejected: {
     label: "Authentication rejected",
-    detail: "The runtime rejected the saved credential.",
+    detail: "The credential was rejected or expired. Renew authorization to continue.",
+    tone: "danger",
+  },
+  permission_missing: {
+    label: "Host access not granted",
+    detail: "Grant Chrome access to the configured server to continue.",
+    tone: "danger",
+  },
+  invalid_endpoint: {
+    label: "Server address requires HTTPS",
+    detail: "Change the server address to use HTTPS.",
     tone: "danger",
   },
 }
@@ -210,6 +224,7 @@ function connectionStateForError(error: unknown): ConnectionState | null {
   const kind = classifyCodexifyError(error)
   if (kind === "unreachable") return "unreachable"
   if (kind === "authentication_rejected") return "authentication_rejected"
+  if (kind === "permission_missing") return "permission_missing"
   return null
 }
 
@@ -346,6 +361,8 @@ export function SidePanelApp({
   now = currentIsoTimestamp,
 }: SidePanelAppProps): React.JSX.Element {
   const [bootState, setBootState] = useState<BootState>("loading")
+  const [restoreVersion, setRestoreVersion] = useState(0)
+  const [connectionBusy, setConnectionBusy] = useState(false)
   const [profile, setProfile] = useState<ConnectionProfile | null>(null)
   const [connectionState, setConnectionState] = useState<ConnectionState>("checking")
   const [connectionAttempt, setConnectionAttempt] = useState<StatusPresentation | null>(null)
@@ -372,6 +389,7 @@ export function SidePanelApp({
   const [completionReceipt, setCompletionReceipt] = useState<CompletionReceipt | null>(null)
   const [surfaceError, setSurfaceError] = useState<string | null>(null)
   const [operationBusy, setOperationBusy] = useState(false)
+  const [accountDisplayName, setAccountDisplayName] = useState<string | null>(null)
   const [accentToken, setAccentToken] = useState<UserAccentToken>(DEFAULT_USER_ACCENT_TOKEN)
   const [accentPickerOpen, setAccentPickerOpen] = useState(false)
   const [accentSaveError, setAccentSaveError] = useState<string | null>(null)
@@ -384,10 +402,13 @@ export function SidePanelApp({
     useState<InterventionDecisionAction | null>(null)
 
   const apiRef = useRef<CodexifyExtensionApi | null>(null)
+  const profileRef = useRef<ConnectionProfile | null>(null)
+  const transitionRef = useRef<AbortController | null>(null)
+  const ignoredInvalidationRef = useRef<string | null>(null)
+  const messageLoadVersionRef = useRef(0)
   const activeTaskStopRef = useRef<(() => void) | null>(null)
   const messageEndRef = useRef<HTMLDivElement | null>(null)
   const accentPickerRef = useRef<HTMLDivElement | null>(null)
-  const lastConfirmedAccentRef = useRef<UserAccentToken>(DEFAULT_USER_ACCENT_TOKEN)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const interventionLoadVersionRef = useRef(0)
   const interventionDecisionInFlightRef = useRef(false)
@@ -423,24 +444,87 @@ export function SidePanelApp({
     "cancellation_requested",
   ].includes(completionState)
 
+  const detachConnection = useCallback((): CodexifyExtensionApi | null => {
+    const api = apiRef.current
+    apiRef.current = null
+    activeTaskStopRef.current?.()
+    activeTaskStopRef.current = null
+    api?.close?.()
+    ++threadQueryVersionRef.current
+    ++messageLoadVersionRef.current
+    ++interventionLoadVersionRef.current
+    return api
+  }, [])
+
+  const resetChat = useCallback((): void => {
+    selectedThreadIdRef.current = null
+    threadNextOffsetRef.current = 0
+    interventionDecisionInFlightRef.current = false
+    setThreads([])
+    setProjects([])
+    setSelectedProjectId(null)
+    setSelectedOriginSystem(null)
+    setSelectedThreadId(null)
+    setSelectedThreadRecord(null)
+    setThreadsLoading(false)
+    setThreadsHasMore(false)
+    setThreadsLoadingMore(false)
+    setMessages([])
+    setMessageLoadState("idle")
+    setComposerValue("")
+    setCompletionState("idle")
+    setCompletionReceipt(null)
+    setIntervention(null)
+    setInterventionLoading(false)
+    setInterventionError(null)
+    setInterventionNotice(null)
+    setInterventionBusyAction(null)
+    setThreadDrawerOpen(false)
+    setAccountDisplayName(null)
+    setAccentToken(DEFAULT_USER_ACCENT_TOKEN)
+    setAccentPickerOpen(false)
+    setAccentSaveError(null)
+    setProfileSyncState("idle")
+    setSurfaceError(null)
+    setOperationBusy(false)
+  }, [])
+
   const recordConnectionFailure = useCallback((error: unknown): void => {
     const nextState = connectionStateForError(error)
     if (nextState) setConnectionState(nextState)
     setSurfaceError(displayError(error))
   }, [])
 
+  const requireRemoteSignIn = useCallback((connectionId: string): void => {
+    if (profileRef.current?.connectionId !== connectionId) return
+    detachConnection()
+    resetChat()
+    setConnectionState("authentication_rejected")
+    ignoredInvalidationRef.current = connectionId
+    void storage.clearRemoteSession(connectionId).catch(() => undefined).finally(() => {
+      if (ignoredInvalidationRef.current === connectionId) ignoredInvalidationRef.current = null
+    })
+  }, [detachConnection, resetChat, storage])
+
   const loadMessages = useCallback(async (
     api: CodexifyExtensionApi,
     threadId: number,
     discoveryUrl?: string | null,
   ): Promise<boolean> => {
+    if (apiRef.current !== api || selectedThreadIdRef.current !== threadId) return false
+    const loadVersion = ++messageLoadVersionRef.current
+    const isCurrent = () => apiRef.current === api &&
+      selectedThreadIdRef.current === threadId &&
+      messageLoadVersionRef.current === loadVersion
     setMessageLoadState("loading")
     try {
       const nextMessages = await api.listMessages(threadId, discoveryUrl)
+      if (!isCurrent()) return false
       setMessages(nextMessages)
       setMessageLoadState("ready")
       return true
     } catch (error) {
+      if (!isCurrent()) return false
       setMessageLoadState("failed")
       recordConnectionFailure(error)
       return false
@@ -452,6 +536,7 @@ export function SidePanelApp({
     threadId: number | null,
     acknowledgement: string | null = null,
   ): Promise<void> => {
+    if (apiRef.current !== api || selectedThreadIdRef.current !== threadId) return
     const loadVersion = ++interventionLoadVersionRef.current
     if (threadId === null) {
       setIntervention(null)
@@ -467,6 +552,7 @@ export function SidePanelApp({
 
     try {
       const agentRuns = await api.listAgentRuns(threadId)
+      if (interventionLoadVersionRef.current !== loadVersion) return
       const initialIntervention = interpretGuardianThreadIntervention({
         agentRuns,
         pendingApprovals: [],
@@ -503,18 +589,42 @@ export function SidePanelApp({
     }
   }, [])
 
-  const rememberSelectedThread = useCallback(async (threadId: number | null): Promise<void> => {
-    setProfile((current) => current ? { ...current, selectedThreadId: threadId } : current)
-    await storage.updateSelectedThreadId(threadId)
+  const rememberSelectedThread = useCallback(async (
+    api: CodexifyExtensionApi,
+    threadId: number | null,
+  ): Promise<void> => {
+    const activeProfile = profileRef.current
+    if (apiRef.current !== api || !activeProfile) return
+    const next = { ...activeProfile, selectedThreadId: threadId }
+    profileRef.current = next
+    setProfile(next)
+    await storage.updateSelectedThreadId(threadId, activeProfile.connectionId)
   }, [storage])
 
   const loadProjects = useCallback(async (api: CodexifyExtensionApi): Promise<void> => {
     try {
-      setProjects(await api.listProjects())
+      const nextProjects = await api.listProjects()
+      if (apiRef.current === api) setProjects(nextProjects)
     } catch (error) {
-      // Project navigation is additive observability. A project-list failure
-      // must not clear an otherwise usable persisted chat transcript.
-      recordConnectionFailure(error)
+      if (apiRef.current === api) recordConnectionFailure(error)
+    }
+  }, [recordConnectionFailure])
+
+  const loadPreferences = useCallback(async (api: CodexifyExtensionApi): Promise<void> => {
+    setProfileSyncState("loading")
+    try {
+      const presentation = await api.getUserProfile()
+      if (apiRef.current !== api) return
+      setAccountDisplayName(presentation.displayName)
+      setAccentToken(presentation.accentToken)
+      setProfileSyncState("ready")
+    } catch (error) {
+      if (apiRef.current !== api) return
+      setProfileSyncState("failed")
+      if (classifyCodexifyError(error) === "authentication_rejected" &&
+          error instanceof CodexifyApiError && error.status !== 403) {
+        recordConnectionFailure(error)
+      }
     }
   }, [recordConnectionFailure])
 
@@ -530,6 +640,7 @@ export function SidePanelApp({
       originSystem: ConversationOriginSystem | null
     },
   ): Promise<CodexifyThread[]> => {
+    if (apiRef.current !== api) return []
     const queryVersion = threadQueryVersionRef.current
     if (reset) {
       threadNextOffsetRef.current = 0
@@ -593,6 +704,7 @@ export function SidePanelApp({
       projectId,
       originSystem,
     })
+    if (apiRef.current !== api) return
     let nextSelectedThread = preferredThreadId === null
       ? firstPage[0] ?? null
       : firstPage.find((thread) => thread.id === preferredThreadId) ?? null
@@ -613,12 +725,14 @@ export function SidePanelApp({
         }
       }
     }
+    if (apiRef.current !== api) return
     const nextSelectedThreadId = nextSelectedThread?.id
       ?? (selectedThreadReadFailed ? preferredThreadId : null)
     setSelectedThreadId(nextSelectedThreadId)
     selectedThreadIdRef.current = nextSelectedThreadId
     setSelectedThreadRecord(nextSelectedThread)
-    await rememberSelectedThread(nextSelectedThreadId)
+    await rememberSelectedThread(api, nextSelectedThreadId)
+    if (apiRef.current !== api) return
     if (nextSelectedThreadId === null) {
       setMessages([])
       setMessageLoadState("ready")
@@ -632,29 +746,66 @@ export function SidePanelApp({
   }, [loadIntervention, loadMessages, loadThreadPage, rememberSelectedThread])
 
   useEffect(() => {
-    let cancelled = false
+    const lifetime = new AbortController()
+    const unwatch = storage.watchInvalidation?.((connectionId) => {
+      if (profileRef.current?.connectionId !== connectionId ||
+          ignoredInvalidationRef.current === connectionId) return
+      transitionRef.current?.abort()
+      transitionRef.current = null
+      setConnectionBusy(false)
+      detachConnection()
+      resetChat()
+      profileRef.current = null
+      setProfile(null)
+      setBackendInput("")
+      setAuthModeInput("local")
+      setApiKeyInput("")
+      setUsernameInput("")
+      setPasswordInput("")
+      setConnectionAttempt(null)
+      setBootState("loading")
+      setRestoreVersion((version) => version + 1)
+    })
 
     const restore = async (): Promise<void> => {
       const savedProfile = await storage.load()
-      if (cancelled) return
+      if (lifetime.signal.aborted) return
+      profileRef.current = savedProfile
+      setProfile(savedProfile)
       if (!savedProfile) {
         setBootState("disconnected")
         return
       }
-      setProfile(savedProfile)
+
+      setBootState("connected")
+      setConnectionState("checking")
+      setSelectedThreadId(savedProfile.selectedThreadId)
+      selectedThreadIdRef.current = savedProfile.selectedThreadId
+      try {
+        validateAuthenticatedBackendUrl(savedProfile.backendBaseUrl, savedProfile.authMode)
+      } catch {
+        setConnectionState("invalid_endpoint")
+        return
+      }
 
       let remoteSession: RemoteSessionCredential | null = null
       if (savedProfile.authMode === "remote") {
-        remoteSession = await storage.loadRemoteSession()
+        remoteSession = await storage.loadRemoteSession(savedProfile)
+        if (lifetime.signal.aborted) return
         const nowEpochSeconds = Math.floor(Date.parse(now()) / 1000)
         if (!isRemoteSessionUsable(remoteSession, savedProfile, nowEpochSeconds)) {
-          await storage.clearRemoteSession()
-          if (cancelled) return
+          ignoredInvalidationRef.current = savedProfile.connectionId
+          try {
+            await storage.clearRemoteSession(savedProfile.connectionId)
+          } finally {
+            ignoredInvalidationRef.current = null
+          }
+          if (lifetime.signal.aborted) return
           setBackendInput(savedProfile.backendBaseUrl)
           setAuthModeInput("remote")
           setConnectionAttempt({
             label: "Remote sign-in required",
-            detail: "The previous browser session ended or expired. Sign in again to reconnect.",
+            detail: "The previous browser session is unavailable. Sign in again to reconnect.",
             tone: "attention",
           })
           setBootState("disconnected")
@@ -662,41 +813,33 @@ export function SidePanelApp({
         }
       }
 
-      const api = apiFactory(savedProfile, remoteSession)
-      apiRef.current = api
-      setSelectedThreadId(savedProfile.selectedThreadId)
-      setConnectionState("checking")
-      setBootState("connected")
+      const permitted = await permissionClient.contains(buildOriginPermissionPattern(savedProfile.backendBaseUrl))
+      if (lifetime.signal.aborted || profileRef.current?.connectionId !== savedProfile.connectionId) return
+      if (!permitted) {
+        setConnectionState("permission_missing")
+        return
+      }
 
+      let api: CodexifyExtensionApi | undefined
       try {
+        api = apiFactory(savedProfile, remoteSession)
+        apiRef.current = api
         await api.verifyConnection()
-        if (cancelled) return
-        const verifiedProfile = { ...savedProfile, lastVerifiedAt: now() }
-        await storage.save(verifiedProfile)
-        if (cancelled) return
-        setProfile(verifiedProfile)
+        if (apiRef.current !== api) return
+        await storage.updateLastVerifiedAt(now(), savedProfile.connectionId)
+        if (apiRef.current !== api) return
         setConnectionState("ready")
-        // Hydrate the accent preference from the backend profile independently
-        // of thread/message loading — a failed profile read must not break chat.
-        setProfileSyncState("loading")
-        api.getUserProfile().then((token) => {
-          if (!cancelled) {
-            setAccentToken(token)
-            lastConfirmedAccentRef.current = token
-            setProfileSyncState("ready")
-          }
-        }).catch(() => {
-          if (!cancelled) setProfileSyncState("failed")
-        })
+        void loadPreferences(api)
         void loadProjects(api)
-        await hydrateChat(api, verifiedProfile.selectedThreadId)
+        await hydrateChat(api, savedProfile.selectedThreadId)
       } catch (error) {
-        if (!cancelled) recordConnectionFailure(error)
+        if (!lifetime.signal.aborted && profileRef.current?.connectionId === savedProfile.connectionId &&
+            (!api || apiRef.current === api)) recordConnectionFailure(error)
       }
     }
 
     void restore().catch((error) => {
-      if (!cancelled) {
+      if (!lifetime.signal.aborted) {
         setBootState("disconnected")
         setConnectionAttempt({
           label: "Local profile unavailable",
@@ -707,11 +850,32 @@ export function SidePanelApp({
     })
 
     return () => {
-      cancelled = true
-      activeTaskStopRef.current?.()
-      activeTaskStopRef.current = null
+      lifetime.abort()
+      unwatch?.()
+      transitionRef.current?.abort()
+      transitionRef.current = null
+      detachConnection()
     }
-  }, [apiFactory, hydrateChat, now, recordConnectionFailure, storage])
+  }, [
+    apiFactory, detachConnection, hydrateChat, loadPreferences, loadProjects, now,
+    permissionClient, recordConnectionFailure, resetChat, restoreVersion, storage,
+  ])
+
+  useEffect(() => {
+    if (bootState !== "connected" || profile?.authMode !== "remote" ||
+        connectionState === "authentication_rejected" || connectionState === "checking") return
+    let expiryTimer: ReturnType<typeof setTimeout>
+    const checkExpiry = (): void => {
+      const remainingMs = profile.sessionExpiresAt * 1000 - Date.parse(now())
+      if (remainingMs <= 0) {
+        requireRemoteSignIn(profile.connectionId)
+      } else {
+        expiryTimer = setTimeout(checkExpiry, Math.min(remainingMs, 2_147_483_647))
+      }
+    }
+    checkExpiry()
+    return () => clearTimeout(expiryTimer)
+  }, [bootState, connectionState, now, profile, requireRemoteSignIn])
 
   useEffect(() => {
     messageEndRef.current?.scrollIntoView?.({ block: "end" })
@@ -734,249 +898,250 @@ export function SidePanelApp({
     }
   }, [accentToken])
 
+  const releaseUnusedPermission = async (endpoint: string): Promise<void> => {
+    const active = await storage.load().catch(() => undefined)
+    if (active === undefined) return
+    if (active) {
+      const current = new URL(active.backendBaseUrl)
+      const previous = new URL(endpoint)
+      if (current.protocol === previous.protocol && current.hostname === previous.hostname) return
+    }
+    await permissionClient.remove(buildOriginPermissionPattern(endpoint)).catch(() => false)
+  }
+
   const handleSaveAndConnect = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
-    setConnectionAttempt(null)
-
+    if (transitionRef.current) return
+    const previous = profileRef.current
     const timestamp = now()
-    let normalizedBaseUrl: string
-    let permissionPattern: string
+    let endpoint: string
     try {
-      normalizedBaseUrl = normalizeBackendBaseUrl(backendInput)
-      if (authModeInput === "local") {
-        createConnectionProfile({
-          backendBaseUrl: normalizedBaseUrl,
-          apiKey: apiKeyInput,
-          connectedAt: timestamp,
-          lastVerifiedAt: timestamp,
-        })
-      } else if (!usernameInput.trim() || !passwordInput) {
-        throw new Error("Enter the Codexify username and password.")
+      endpoint = validateAuthenticatedBackendUrl(backendInput, authModeInput)
+      if (authModeInput === "local" ? !apiKeyInput.trim() : !usernameInput.trim() || !passwordInput) {
+        throw new Error(authModeInput === "local"
+          ? "Enter the authentication API key."
+          : "Enter the Codexify username and password.")
       }
-      permissionPattern = buildOriginPermissionPattern(normalizedBaseUrl)
     } catch (error) {
       setConnectionAttempt({
         label: "Connection details rejected",
-        detail: error instanceof Error ? error.message : "Check the connection details.",
+        detail: displayError(error),
         tone: "danger",
       })
       return
     }
 
-    setConnectionAttempt({
-      label: "Permission requested",
-      detail: "Chrome is requesting access only to the configured backend origin.",
-      tone: "attention",
-    })
-
-    setOperationBusy(true)
-    let granted: boolean
+    const transition = new AbortController()
+    transitionRef.current = transition
+    setConnectionBusy(true)
+    const pattern = buildOriginPermissionPattern(endpoint)
+    let api: CodexifyExtensionApi | undefined
+    let remoteSession: RemoteSessionCredential | null = null
+    let activated = false
+    let granted = false
+    const alreadyPermitted = permissionClient.contains(pattern).catch(() => true)
     try {
-      granted = await permissionClient.request(permissionPattern)
-    } catch {
       setConnectionAttempt({
-        label: "Host access request failed",
-        detail: "Chrome could not request access to this backend origin.",
-        tone: "danger",
+        label: "Permission requested",
+        detail: "Chrome is requesting access to the configured server.",
+        tone: "attention",
       })
-      setOperationBusy(false)
-      return
-    }
-    if (!granted) {
-      setConnectionAttempt({
-        label: "Host access not granted",
-        detail: "Codexify cannot connect without access to that backend origin.",
-        tone: "danger",
-      })
-      setOperationBusy(false)
-      return
-    }
+      granted = await permissionClient.request(pattern)
+      if (!granted) {
+        if (transition.signal.aborted) return
+        setConnectionAttempt(CONNECTION_PRESENTATION.permission_missing)
+        return
+      }
+      if (transition.signal.aborted) return
 
-    setConnectionAttempt(CONNECTION_PRESENTATION.checking)
-    try {
-      const previousProfile = profile?.backendBaseUrl === normalizedBaseUrl &&
-        profile.authMode === authModeInput
-        ? profile
-        : null
-      let remoteSession: RemoteSessionCredential | null = null
+      setConnectionAttempt(CONNECTION_PRESENTATION.checking)
       let candidate: ConnectionProfile
       if (authModeInput === "local") {
-        candidate = createConnectionProfile({
-          backendBaseUrl: normalizedBaseUrl,
-          apiKey: apiKeyInput,
-          selectedThreadId: previousProfile?.selectedThreadId,
-          connectedAt: previousProfile?.connectedAt ?? timestamp,
-          lastVerifiedAt: timestamp,
-        })
+        candidate = createConnectionProfile({ backendBaseUrl: endpoint, apiKey: apiKeyInput }, timestamp)
       } else {
-        remoteSession = await remoteLogin(normalizedBaseUrl, {
+        remoteSession = await remoteLogin(endpoint, {
           username: usernameInput.trim(),
           password: passwordInput,
-        })
+        }, transition.signal)
+        if (transition.signal.aborted) return
         candidate = createRemoteConnectionProfile({
-          backendBaseUrl: normalizedBaseUrl,
+          backendBaseUrl: endpoint,
           sessionUserId: remoteSession.userId,
           sessionExpiresAt: remoteSession.expiresAt,
-          selectedThreadId: previousProfile?.selectedThreadId,
-          connectedAt: previousProfile?.connectedAt ?? timestamp,
-          lastVerifiedAt: timestamp,
-        })
+        }, timestamp)
+        if (!isRemoteSessionUsable(remoteSession, candidate, Math.floor(Date.parse(now()) / 1000))) {
+          throw new CodexifyApiError("authentication_rejected", "The session does not match this server.")
+        }
+      }
+      if (sameConnectionPrincipal(previous, candidate) && previous) {
+        candidate = {
+          ...candidate,
+          selectedThreadId: previous.selectedThreadId,
+          connectedAt: previous.connectedAt,
+        }
       }
 
-      const api = apiFactory(candidate, remoteSession)
+      api = apiFactory(candidate, remoteSession)
+      const closeCandidate = () => api?.close?.()
+      transition.signal.addEventListener("abort", closeCandidate, { once: true })
       await api.verifyConnection()
-      const verifiedProfile = { ...candidate, lastVerifiedAt: now() }
-      await storage.save(verifiedProfile)
-      if (verifiedProfile.authMode === "remote" && remoteSession) {
-        await storage.saveRemoteSession(remoteSession)
-      } else {
-        await storage.clearRemoteSession()
+      if (transition.signal.aborted) return
+      const verified = { ...candidate, lastVerifiedAt: now() }
+      ignoredInvalidationRef.current = previous?.connectionId ?? null
+      try {
+        await storage.save(verified, remoteSession, previous?.connectionId ?? null)
+      } finally {
+        ignoredInvalidationRef.current = null
       }
+      if (transition.signal.aborted) return
+
+      detachConnection()
+      resetChat()
       apiRef.current = api
-      setProfile(verifiedProfile)
+      profileRef.current = verified
+      activated = true
+      setProfile(verified)
       setConnectionState("ready")
       setBootState("connected")
-      setBackendInput("")
       setApiKeyInput("")
       setUsernameInput("")
       setPasswordInput("")
-      setSurfaceError(null)
-      // Hydrate the accent preference after initial connection.
-      setProfileSyncState("loading")
-      api.getUserProfile().then((token) => {
-        setAccentToken(token)
-        lastConfirmedAccentRef.current = token
-        setProfileSyncState("ready")
-      }).catch(() => setProfileSyncState("failed"))
+      void loadPreferences(api)
       void loadProjects(api)
-      await hydrateChat(api, verifiedProfile.selectedThreadId)
+      void hydrateChat(api, verified.selectedThreadId).catch((error) => {
+        if (apiRef.current === api) recordConnectionFailure(error)
+      })
     } catch (error) {
-      await permissionClient.remove(permissionPattern).catch(() => false)
+      if (transition.signal.aborted) return
       const state = connectionStateForError(error)
-      setConnectionAttempt(state
-        ? CONNECTION_PRESENTATION[state]
-        : {
-            label: "Chat verification failed",
-            detail: displayError(error),
-            tone: "danger",
-          })
+      setConnectionAttempt(state ? CONNECTION_PRESENTATION[state] : {
+        label: "Connection failed",
+        detail: displayError(error),
+        tone: "danger",
+      })
     } finally {
-      if (authModeInput === "remote") setPasswordInput("")
-      setOperationBusy(false)
+      if (!activated) {
+        api?.close?.()
+        if (api && remoteSession) await api.logout().catch(() => undefined)
+        if (granted && !(await alreadyPermitted)) await releaseUnusedPermission(endpoint)
+      }
+      if (transitionRef.current === transition) {
+        transitionRef.current = null
+        setPasswordInput("")
+        setConnectionBusy(false)
+      }
     }
   }
 
-  const prepareRemoteSignIn = async (): Promise<void> => {
-    if (!profile || profile.authMode !== "remote") return
-    activeTaskStopRef.current?.()
-    activeTaskStopRef.current = null
-    await storage.clearRemoteSession()
-    apiRef.current = null
-    setBackendInput(profile.backendBaseUrl)
-    setAuthModeInput("remote")
+  const leaveConnection = async (destination: "server" | "account" | "disconnect"): Promise<void> => {
+    const previous = profileRef.current
+    if (!previous || transitionRef.current) return
+    const transition = new AbortController()
+    transitionRef.current = transition
+    setConnectionBusy(true)
+    const api = detachConnection()
+    resetChat()
+    profileRef.current = null
+    setProfile(null)
+    setBackendInput(destination === "disconnect" ? "" : previous.backendBaseUrl)
+    setAuthModeInput(destination === "disconnect" ? "local" : previous.authMode)
     setApiKeyInput("")
     setUsernameInput("")
     setPasswordInput("")
-    setConnectionAttempt({
+    setConnectionAttempt(destination === "account" ? {
       label: "Remote sign-in required",
-      detail: "Enter your Codexify account credentials to create a new browser session.",
+      detail: "Enter a Codexify account to authorize a new session.",
       tone: "attention",
-    })
+    } : null)
     setBootState("disconnected")
+
+    try {
+      const revocation = api?.logout().catch(() => undefined)
+      if (destination === "account") {
+        await storage.clearRemoteSession(previous.connectionId)
+        if (!transition.signal.aborted) {
+          profileRef.current = previous
+          setProfile(previous)
+        }
+      } else {
+        await storage.clear(previous.connectionId)
+        // Start revocation while the old host grant is still present.
+        await revocation
+        await releaseUnusedPermission(previous.backendBaseUrl)
+      }
+    } catch (error) {
+      if (!transition.signal.aborted) {
+        setConnectionAttempt({
+          label: "Saved connection could not be cleared",
+          detail: displayError(error),
+          tone: "danger",
+        })
+      }
+    } finally {
+      if (transitionRef.current === transition) {
+        transitionRef.current = null
+        setConnectionBusy(false)
+      }
+    }
   }
 
   const handleRetryConnection = async (): Promise<void> => {
-    if (!profile) return
-    const pattern = buildOriginPermissionPattern(profile.backendBaseUrl)
+    const saved = profileRef.current
+    if (!saved || transitionRef.current) return
+    const transition = new AbortController()
+    transitionRef.current = transition
+    setConnectionBusy(true)
+    detachConnection()
+    interventionDecisionInFlightRef.current = false
+    setInterventionBusyAction(null)
+    setOperationBusy(false)
+    setCompletionState("idle")
+    setCompletionReceipt(null)
     setConnectionState("checking")
     setSurfaceError(null)
 
-    let granted: boolean
+    let api: CodexifyExtensionApi | undefined
+    let signIn = false
     try {
-      granted = await permissionClient.request(pattern)
-    } catch {
-      setConnectionState("unreachable")
-      setSurfaceError("Chrome could not request access to this backend origin.")
-      return
-    }
-    if (!granted) {
-      setConnectionState("unreachable")
-      setSurfaceError("Chrome host access was not granted for this backend.")
-      return
-    }
-
-    let remoteSession: RemoteSessionCredential | null = null
-    if (profile.authMode === "remote") {
-      remoteSession = await storage.loadRemoteSession()
-      const nowEpochSeconds = Math.floor(Date.parse(now()) / 1000)
-      if (!isRemoteSessionUsable(remoteSession, profile, nowEpochSeconds)) {
-        await prepareRemoteSignIn()
+      const pattern = buildOriginPermissionPattern(saved.backendBaseUrl)
+      if (!(await permissionClient.request(pattern))) {
+        setConnectionState("permission_missing")
         return
       }
-    }
-
-    const api = apiFactory(profile, remoteSession)
-    apiRef.current = api
-    try {
+      if (transition.signal.aborted) return
+      let remoteSession: RemoteSessionCredential | null = null
+      if (saved.authMode === "remote") {
+        remoteSession = await storage.loadRemoteSession(saved)
+        if (transition.signal.aborted) return
+        if (!isRemoteSessionUsable(remoteSession, saved, Math.floor(Date.parse(now()) / 1000))) {
+          signIn = true
+          return
+        }
+      }
+      api = apiFactory(saved, remoteSession)
+      apiRef.current = api
       await api.verifyConnection()
-      const verifiedProfile = { ...profile, lastVerifiedAt: now() }
-      await storage.save(verifiedProfile)
-      setProfile(verifiedProfile)
+      if (apiRef.current !== api) return
+      await storage.updateLastVerifiedAt(now(), saved.connectionId)
+      if (apiRef.current !== api) return
       setConnectionState("ready")
+      void loadPreferences(api)
       void loadProjects(api)
-      await hydrateChat(api, verifiedProfile.selectedThreadId)
+      await hydrateChat(api, saved.selectedThreadId, selectedProjectId, selectedOriginSystem)
     } catch (error) {
-      recordConnectionFailure(error)
-    }
-  }
-
-  const handleDisconnect = async (): Promise<void> => {
-    if (!profile) return
-    setOperationBusy(true)
-    const permissionPattern = buildOriginPermissionPattern(profile.backendBaseUrl)
-    try {
-      activeTaskStopRef.current?.()
-      activeTaskStopRef.current = null
-      await apiRef.current?.logout().catch(() => undefined)
-      await storage.clear()
-      await permissionClient.remove(permissionPattern).catch(() => false)
-      apiRef.current = null
-      setProfile(null)
-      setThreads([])
-      setProjects([])
-      setSelectedProjectId(null)
-      setSelectedOriginSystem(null)
-      setSelectedThreadId(null)
-      setSelectedThreadRecord(null)
-      setThreadsHasMore(false)
-      setThreadsLoadingMore(false)
-      setMessages([])
-      setComposerValue("")
-      setBackendInput("")
-      setAuthModeInput("local")
-      setApiKeyInput("")
-      setUsernameInput("")
-      setPasswordInput("")
-      setCompletionState("idle")
-      setCompletionReceipt(null)
-      setIntervention(null)
-      setInterventionError(null)
-      setInterventionNotice(null)
-      setInterventionBusyAction(null)
-      setThreadDrawerOpen(false)
-      setSurfaceError(null)
-      setConnectionAttempt(null)
-      setBootState("disconnected")
-    } catch (error) {
-      setSurfaceError(error instanceof Error ? error.message : "The saved profile could not be cleared.")
+      if (!transition.signal.aborted) recordConnectionFailure(error)
     } finally {
-      setOperationBusy(false)
+      if (transitionRef.current === transition) {
+        transitionRef.current = null
+        setConnectionBusy(false)
+        if (signIn) void leaveConnection("account")
+      }
     }
   }
 
   const selectThread = async (threadId: number): Promise<void> => {
     const api = apiRef.current
-    if (!api || threadId === selectedThreadId) {
+    if (!api || connectionState !== "ready" || threadId === selectedThreadId) {
       setThreadDrawerOpen(false)
       return
     }
@@ -995,7 +1160,7 @@ export function SidePanelApp({
     setInterventionNotice(null)
     setSurfaceError(null)
     setThreadDrawerOpen(false)
-    await rememberSelectedThread(threadId)
+    await rememberSelectedThread(api, threadId)
     await Promise.all([
       loadMessages(api, threadId),
       loadIntervention(api, threadId),
@@ -1004,7 +1169,7 @@ export function SidePanelApp({
 
   const changeProjectScope = async (projectId: number | null): Promise<void> => {
     const api = apiRef.current
-    if (!api) return
+    if (!api || connectionState !== "ready") return
     threadQueryVersionRef.current += 1
     setSelectedProjectId(projectId)
     // Match Guardian's main navigation: an explicit project supersedes any
@@ -1022,7 +1187,7 @@ export function SidePanelApp({
     originSystem: ConversationOriginSystem | null,
   ): Promise<void> => {
     const api = apiRef.current
-    if (!api) return
+    if (!api || connectionState !== "ready") return
     threadQueryVersionRef.current += 1
     setSelectedOriginSystem(originSystem)
     setSurfaceError(null)
@@ -1035,7 +1200,7 @@ export function SidePanelApp({
 
   const loadMoreThreads = async (): Promise<void> => {
     const api = apiRef.current
-    if (!api || threadsLoadingMore || !threadsHasMore) return
+    if (!api || connectionState !== "ready" || threadsLoadingMore || !threadsHasMore) return
     await loadThreadPage(api, {
       reset: false,
       projectId: selectedProjectId,
@@ -1045,11 +1210,12 @@ export function SidePanelApp({
 
   const createNewThread = async (title = "New Chat"): Promise<CodexifyThread | null> => {
     const api = apiRef.current
-    if (!api) return null
+    if (!api || connectionState !== "ready") return null
     setOperationBusy(true)
     setSurfaceError(null)
     try {
       const thread = await api.createThread(title, selectedProjectId)
+      if (apiRef.current !== api) return null
       setThreads((current) => [thread, ...current.filter((item) => item.id !== thread.id)])
       setSelectedThreadId(thread.id)
       selectedThreadIdRef.current = thread.id
@@ -1062,13 +1228,13 @@ export function SidePanelApp({
       setCompletionState("idle")
       setCompletionReceipt(null)
       setThreadDrawerOpen(false)
-      await rememberSelectedThread(thread.id)
-      return thread
+      await rememberSelectedThread(api, thread.id)
+      return apiRef.current === api ? thread : null
     } catch (error) {
-      recordConnectionFailure(error)
+      if (apiRef.current === api) recordConnectionFailure(error)
       return null
     } finally {
-      setOperationBusy(false)
+      if (apiRef.current === api) setOperationBusy(false)
     }
   }
 
@@ -1077,12 +1243,14 @@ export function SidePanelApp({
     receipt: CompletionReceipt,
     outcome: "completed" | "failed" | "cancelled",
   ): Promise<void> => {
+    if (apiRef.current !== api) return
     activeTaskStopRef.current = null
     if (outcome === "completed") {
       const [refreshed] = await Promise.all([
         loadMessages(api, receipt.threadId, receipt.messagesUrl),
         loadIntervention(api, receipt.threadId),
       ])
+      if (apiRef.current !== api) return
       setCompletionState(refreshed ? CHAT_REQUEST_STATES.COMPLETED : "connection_lost")
       return
     }
@@ -1091,6 +1259,7 @@ export function SidePanelApp({
       loadMessages(api, receipt.threadId),
       loadIntervention(api, receipt.threadId),
     ])
+    if (apiRef.current !== api) return
     setCompletionState(
       outcome === "cancelled"
         ? CHAT_REQUEST_STATES.CANCELLED
@@ -1108,6 +1277,7 @@ export function SidePanelApp({
     try {
       await api.cancelTask(receipt.taskId)
     } catch (error) {
+      if (apiRef.current !== api) return
       recordConnectionFailure(error)
       setSurfaceError(`${displayError(error)} Task observation remains active.`)
       setCompletionState("connection_lost")
@@ -1135,7 +1305,7 @@ export function SidePanelApp({
 
   const handleAccentPick = useCallback(async (token: UserAccentToken): Promise<void> => {
     const api = apiRef.current
-    if (!api || token === accentToken) {
+    if (!api || connectionState !== "ready" || token === accentToken) {
       setAccentPickerOpen(false)
       return
     }
@@ -1145,12 +1315,12 @@ export function SidePanelApp({
     setAccentSaveError(null)
     try {
       await api.updateAccentColor(token)
-      lastConfirmedAccentRef.current = token
     } catch {
+      if (apiRef.current !== api) return
       setAccentToken(previousToken)
       setAccentSaveError("Accent not saved — the backend could not be reached.")
     }
-  }, [accentToken])
+  }, [accentToken, connectionState])
 
   const handleInterventionDecision = async (
     action: InterventionDecisionAction,
@@ -1159,7 +1329,7 @@ export function SidePanelApp({
     const currentIntervention = intervention
     const approvalId = currentIntervention?.decision.approvalId
     if (
-      !api ||
+      !api || connectionState !== "ready" ||
       !currentIntervention ||
       typeof approvalId !== "number" ||
       interventionDecisionInFlightRef.current
@@ -1185,7 +1355,7 @@ export function SidePanelApp({
           `Denied from thread ${currentIntervention.threadId} side panel.`,
         )
       }
-      if (selectedThreadIdRef.current === currentIntervention.threadId) {
+      if (apiRef.current === api && selectedThreadIdRef.current === currentIntervention.threadId) {
         setInterventionNotice(acknowledgement)
         await loadIntervention(
           api,
@@ -1194,12 +1364,14 @@ export function SidePanelApp({
         )
       }
     } catch (error) {
-      if (selectedThreadIdRef.current === currentIntervention.threadId) {
+      if (apiRef.current === api && selectedThreadIdRef.current === currentIntervention.threadId) {
         setInterventionError(displayError(error))
       }
     } finally {
-      interventionDecisionInFlightRef.current = false
-      setInterventionBusyAction(null)
+      if (apiRef.current === api) {
+        interventionDecisionInFlightRef.current = false
+        setInterventionBusyAction(null)
+      }
     }
   }
 
@@ -1222,6 +1394,7 @@ export function SidePanelApp({
     let threadId = selectedThreadId
     if (threadId === null) {
       const created = await createNewThread(threadTitleFromMessage(content))
+      if (apiRef.current !== api) return
       if (!created) {
         setCompletionState(CHAT_REQUEST_STATES.FAILED_RETRYABLE)
         return
@@ -1233,13 +1406,17 @@ export function SidePanelApp({
     let receipt: CompletionReceipt
     try {
       await api.persistUserMessage(threadId, content)
+      if (apiRef.current !== api) return
       setComposerValue("")
       await loadMessages(api, threadId)
+      if (apiRef.current !== api) return
       receipt = await api.requestCompletion(threadId)
+      if (apiRef.current !== api) return
       setCompletionReceipt(receipt)
       setCompletionState(CHAT_REQUEST_STATES.AWAITING_ACK)
       void loadIntervention(api, threadId)
     } catch (error) {
+      if (apiRef.current !== api) return
       recordConnectionFailure(error)
       setCompletionState(CHAT_REQUEST_STATES.FAILED_RETRYABLE)
       return
@@ -1249,22 +1426,29 @@ export function SidePanelApp({
       activeTaskStopRef.current?.()
       activeTaskStopRef.current = api.subscribeToTask(receipt, {
         onOpen: () => {
+          if (apiRef.current !== api) return
           setCompletionState((current) =>
             current === "connection_lost" ? CHAT_REQUEST_STATES.AWAITING_MODEL : current,
           )
         },
         onEvent: (taskEvent) => {
+          if (apiRef.current !== api) return
           if (isWorkerProgressEvent(taskEvent)) {
             setCompletionState(CHAT_REQUEST_STATES.AWAITING_MODEL)
           }
           void loadIntervention(api, receipt.threadId)
         },
-        onConnectionLost: () => setCompletionState("connection_lost"),
+        onConnectionLost: () => {
+          if (apiRef.current === api) setCompletionState("connection_lost")
+        },
         onUnauthorized: () => {
-          setConnectionState("authentication_rejected")
-          setCompletionState("connection_lost")
-          if (profile?.authMode === "remote") {
-            void storage.clearRemoteSession()
+          if (apiRef.current !== api) return
+          const active = profileRef.current
+          if (active?.authMode === "remote") {
+            requireRemoteSignIn(active.connectionId)
+          } else {
+            setConnectionState("authentication_rejected")
+            setCompletionState("connection_lost")
           }
         },
         onTerminal: (outcome) => {
@@ -1295,10 +1479,13 @@ export function SidePanelApp({
         <p className="eyebrow">Codexify Side Panel</p>
         <h1>Connect your private runtime</h1>
         <p className="muted-copy">
-          This client requests access only to the Codexify origin you enter.
+          Enter your private Codexify server. Use HTTPS for LAN or Tailscale access.
         </p>
 
-        <form className="connection-form" onSubmit={handleSaveAndConnect}>
+        {profile?.authMode === "remote" && authModeInput === "remote" && backendInput === profile.backendBaseUrl ? (
+          <p className="muted-copy">Previous account: {profile.sessionUserId}. Sign-in required.</p>
+        ) : null}
+        <form className="connection-form" onSubmit={handleSaveAndConnect} autoComplete="off">
           <label htmlFor="backend-url">Backend URL</label>
           <input
             id="backend-url"
@@ -1307,12 +1494,19 @@ export function SidePanelApp({
             inputMode="url"
             placeholder="Enter backend origin"
             value={backendInput}
-            onChange={(event) => setBackendInput(event.target.value)}
+            onChange={(event) => {
+              setBackendInput(event.target.value)
+              setApiKeyInput("")
+              setUsernameInput("")
+              setPasswordInput("")
+              setConnectionAttempt(null)
+            }}
+            disabled={connectionBusy}
             autoComplete="url"
             required
           />
 
-          <fieldset className="auth-mode-picker">
+          <fieldset className="auth-mode-picker" disabled={connectionBusy}>
             <legend>Authentication method</legend>
             <div>
               <button
@@ -1350,6 +1544,7 @@ export function SidePanelApp({
                 type="password"
                 value={apiKeyInput}
                 onChange={(event) => setApiKeyInput(event.target.value)}
+                disabled={connectionBusy}
                 autoComplete="off"
                 required
               />
@@ -1363,7 +1558,8 @@ export function SidePanelApp({
                 type="text"
                 value={usernameInput}
                 onChange={(event) => setUsernameInput(event.target.value)}
-                autoComplete="username"
+                disabled={connectionBusy}
+                autoComplete="off"
                 required
               />
 
@@ -1374,7 +1570,8 @@ export function SidePanelApp({
                 type="password"
                 value={passwordInput}
                 onChange={(event) => setPasswordInput(event.target.value)}
-                autoComplete="current-password"
+                disabled={connectionBusy}
+                autoComplete="off"
                 required
               />
             </>
@@ -1405,8 +1602,8 @@ export function SidePanelApp({
             </div>
           ) : null}
 
-          <button className="primary-button" type="submit" disabled={operationBusy}>
-            {operationBusy
+          <button className="primary-button" type="submit" disabled={connectionBusy}>
+            {connectionBusy
               ? "Connecting…"
               : authModeInput === "remote"
                 ? "Sign in and connect"
@@ -1590,14 +1787,41 @@ export function SidePanelApp({
               <button
                 className="danger-button"
                 type="button"
-                onClick={() => void handleDisconnect()}
-                disabled={operationBusy}
+                onClick={() => void leaveConnection("disconnect")}
+                disabled={operationBusy || connectionBusy}
               >
                 Disconnect
               </button>
             </div>
           </aside>
         </>
+      ) : null}
+
+      {profile ? (
+        <section className="selected-thread-context" aria-label="Active connection">
+          <span className="selected-thread-context__item">
+            <strong>Server</strong>
+            <span title={profile.backendBaseUrl}>{profile.backendBaseUrl}</span>
+          </span>
+          <span className="selected-thread-context__item">
+            <strong>Authentication</strong>
+            <span>{profile.authMode === "local" ? "Local API key" : "Remote session"}</span>
+          </span>
+          {profile.authMode === "remote" ? (
+            <span className="selected-thread-context__item">
+              <strong>{connectionState === "ready" ? "Account" : "Saved account"}</strong>
+              <span title={profile.sessionUserId}>
+                {connectionState === "ready" ? accountDisplayName ?? profile.sessionUserId : profile.sessionUserId}
+              </span>
+            </span>
+          ) : null}
+          <button className="text-button" type="button" disabled={connectionBusy}
+            onClick={() => void leaveConnection("server")}>Change server</button>
+          {profile.authMode === "remote" && connectionState === "ready" ? (
+            <button className="text-button" type="button" disabled={connectionBusy}
+              onClick={() => void leaveConnection("account")}>Change account</button>
+          ) : null}
+        </section>
       ) : null}
 
       {selectedThread ? (
@@ -1618,19 +1842,16 @@ export function SidePanelApp({
               <strong>{connectionPresentation.label}</strong>
               <span>{connectionPresentation.detail}</span>
             </div>
-            <button
-              className="quiet-button"
-              type="button"
-              onClick={() => void (
-                connectionState === "authentication_rejected" && profile?.authMode === "remote"
-                  ? prepareRemoteSignIn()
-                  : handleRetryConnection()
-              )}
-            >
-              {connectionState === "authentication_rejected" && profile?.authMode === "remote"
-                ? "Sign in again"
-                : "Retry"}
-            </button>
+            {connectionState !== "checking" && connectionState !== "invalid_endpoint" ? (
+              <button className="quiet-button" type="button" disabled={connectionBusy}
+                onClick={() => void (connectionState === "authentication_rejected"
+                  ? leaveConnection(profile?.authMode === "remote" ? "account" : "server")
+                  : handleRetryConnection())}>
+                {connectionState === "authentication_rejected"
+                  ? profile?.authMode === "remote" ? "Sign in again" : "Enter API key"
+                  : "Retry"}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -1643,7 +1864,7 @@ export function SidePanelApp({
                 type="button"
                 onClick={() => {
                   const api = apiRef.current
-                  if (api) void loadMessages(api, selectedThreadId)
+                  if (api && connectionState === "ready") void loadMessages(api, selectedThreadId)
                 }}
               >
                 Refresh

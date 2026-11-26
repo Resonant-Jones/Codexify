@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
+import { CodexifyApiError } from "../codexifyExtensionApi"
 import { SidePanelApp } from "../SidePanelApp"
 import {
   CONNECTION_PROFILE_VERSION,
@@ -12,6 +13,7 @@ import type { ConnectionStorage } from "../chromeStorage"
 import type {
   CodexifyExtensionApi,
   CodexifyMessage,
+  CodexifyProfilePresentation,
   CodexifyThread,
   CompletionReceipt,
   TaskLifecycleCallbacks,
@@ -22,6 +24,7 @@ const fixedNow = (): string => fixedTimestamp
 const placeholderCredential = (): string => ["unit", "test", "credential"].join("-")
 const placeholderPassword = (): string => ["unit", "test", "password"].join("-")
 const remoteSession: RemoteSessionCredential = {
+  backendBaseUrl: "https://codexify.test",
   token: ["unit", "test", "session"].join("-"),
   userId: "remote-user",
   expiresAt: 1_900_000_000,
@@ -30,6 +33,7 @@ const remoteSession: RemoteSessionCredential = {
 function savedProfile(selectedThreadId: number | null = 7): ConnectionProfile {
   return {
     version: CONNECTION_PROFILE_VERSION,
+    connectionId: "local-profile-id",
     backendBaseUrl: "http://127.0.0.1:8888",
     authMode: "local",
     apiKey: placeholderCredential(),
@@ -44,6 +48,7 @@ function savedProfile(selectedThreadId: number | null = 7): ConnectionProfile {
 function savedRemoteProfile(selectedThreadId: number | null = 7): ConnectionProfile {
   return {
     version: CONNECTION_PROFILE_VERSION,
+    connectionId: "remote-profile-id",
     backendBaseUrl: "https://codexify.test",
     authMode: "remote",
     apiKey: null,
@@ -67,18 +72,19 @@ function memoryStorage(
   let sessionValue = initialSession ? { ...initialSession } : null
   const storage: ConnectionStorage = {
     load: vi.fn(async () => (value ? { ...value } : null)),
-    save: vi.fn(async (next) => {
+    save: vi.fn(async (next, credential) => {
       value = { ...next }
+      sessionValue = credential
     }),
     loadRemoteSession: vi.fn(async () => (sessionValue ? { ...sessionValue } : null)),
-    saveRemoteSession: vi.fn(async (next) => {
-      sessionValue = { ...next }
-    }),
     clearRemoteSession: vi.fn(async () => {
       sessionValue = null
     }),
     updateSelectedThreadId: vi.fn(async (selectedThreadId) => {
       if (value) value = { ...value, selectedThreadId }
+    }),
+    updateLastVerifiedAt: vi.fn(async (lastVerifiedAt) => {
+      if (value) value = { ...value, lastVerifiedAt }
     }),
     clear: vi.fn(async () => {
       value = null
@@ -158,7 +164,7 @@ function apiMock(overrides: Partial<CodexifyExtensionApi> = {}): CodexifyExtensi
   return {
     verifyConnection: vi.fn(async () => undefined),
     logout: vi.fn(async () => undefined),
-    getUserProfile: vi.fn(async () => "default"),
+    getUserProfile: vi.fn(async () => ({ accentToken: "default", displayName: null })),
     updateAccentColor: vi.fn(async () => undefined),
     listProjects: vi.fn(async () => []),
     listThreads: vi.fn(async () => threadPage([thread], 1)),
@@ -210,9 +216,9 @@ describe("Codexify Chrome side panel", () => {
     const memory = memoryStorage(null)
     const order: string[] = []
     const originalSave = memory.storage.save
-    memory.storage.save = vi.fn(async (profile) => {
+    memory.storage.save = vi.fn(async (...args) => {
       order.push("save")
-      await originalSave(profile)
+      await originalSave(...args)
     })
     const permissions = permissionMock()
     permissions.request.mockImplementation(async () => {
@@ -282,7 +288,7 @@ describe("Codexify Chrome side panel", () => {
     expect(remoteLogin).toHaveBeenCalledWith("https://codexify.test", {
       username: remoteSession.userId,
       password: placeholderPassword(),
-    })
+    }, expect.any(AbortSignal))
     expect(memory.current()).toMatchObject({
       authMode: "remote",
       apiKey: null,
@@ -339,6 +345,219 @@ describe("Codexify Chrome side panel", () => {
     expect(memory.storage.clearRemoteSession).toHaveBeenCalledTimes(1)
   })
 
+
+  it("switches accounts on the same server without carrying chat, drafts, preferences or task callbacks", async () => {
+    const { storage, current, currentSession } = memoryStorage(savedRemoteProfile(), remoteSession)
+    const nextSession = { ...remoteSession, userId: "second-account", token: "fixture-second-session" }
+    const nextThread = { ...thread, id: 13, title: "Second account thread" }
+    let taskCallbacks: TaskLifecycleCallbacks | undefined
+    const closeObservation = vi.fn()
+    const firstApi = apiMock({
+      close: vi.fn(),
+      getUserProfile: vi.fn(async () => ({ accentToken: "violet", displayName: null })),
+      listMessages: vi.fn(async () => [assistantMessage]),
+      subscribeToTask: vi.fn((_receipt, callbacks) => {
+        taskCallbacks = callbacks
+        return closeObservation
+      }),
+    })
+    const nextApi = apiMock({
+      listThreads: vi.fn(async () => threadPage([nextThread])),
+      listMessages: vi.fn(async () => [{
+        ...assistantMessage, id: "new", threadId: nextThread.id, content: "Second account transcript",
+      }]),
+      getUserProfile: vi.fn(async () => ({ accentToken: "blue", displayName: "Second Account" })),
+    })
+    const apiFactory = vi.fn((profile: ConnectionProfile) =>
+      profile.sessionUserId === nextSession.userId ? nextApi : firstApi,
+    )
+
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()}
+      apiFactory={apiFactory} remoteLogin={vi.fn(async () => nextSession)} now={fixedNow} />)
+
+    expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "first account message" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    await waitFor(() => expect(firstApi.subscribeToTask).toHaveBeenCalledOnce())
+    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "old unsent draft" } })
+
+    fireEvent.click(screen.getByRole("button", { name: "Change account" }))
+    expect(await screen.findByText("Remote sign-in required")).toBeVisible()
+    expect(closeObservation).toHaveBeenCalledOnce()
+    expect(firstApi.close).toHaveBeenCalledOnce()
+    expect(firstApi.cancelTask).not.toHaveBeenCalled()
+    expect(firstApi.logout).toHaveBeenCalledOnce()
+    expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText("Codexify username"), { target: { value: nextSession.userId } })
+    fireEvent.change(screen.getByLabelText("Codexify password"), { target: { value: placeholderPassword() } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in and connect" }))
+    expect(await screen.findByText("Second account transcript")).toBeVisible()
+    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
+    expect(screen.getByRole("button", { name: /Accent colour: Blue/i })).toBeVisible()
+    expect(screen.getByText("Second Account")).toBeVisible()
+    expect(nextApi.getThread).not.toHaveBeenCalled()
+    expect(nextApi.persistUserMessage).not.toHaveBeenCalled()
+    expect(current()?.selectedThreadId).toBe(nextThread.id)
+    expect(currentSession()).toEqual(nextSession)
+
+    await act(async () => {
+      taskCallbacks?.onTerminal?.("completed", { type: "task.completed", state: "completed", data: {} })
+      taskCallbacks?.onUnauthorized?.()
+      taskCallbacks?.onConnectionLost?.()
+    })
+    expect(firstApi.listMessages).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId("task-state")).not.toBeInTheDocument()
+    expect(currentSession()).toEqual(nextSession)
+  })
+
+  it("rejects a late persistence response without dispatching a completion or carrying a draft to another server", async () => {
+    const { storage } = memoryStorage(savedProfile())
+    let finishPersistence!: () => void
+    const previousApi = apiMock({
+      persistUserMessage: vi.fn(() => new Promise<void>((resolve) => { finishPersistence = resolve })),
+    })
+    const nextApi = apiMock({
+      listMessages: vi.fn(async () => [{ ...assistantMessage, content: "Second server transcript" }]),
+    })
+    const nextEndpoint = "https://second-server.test"
+    const apiFactory = vi.fn((profile: ConnectionProfile) =>
+      profile.backendBaseUrl === nextEndpoint ? nextApi : previousApi,
+    )
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory} now={fixedNow} />)
+
+    expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "Scoped draft" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    await waitFor(() => expect(previousApi.persistUserMessage).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Change server" }))
+    await waitFor(() => expect(screen.getByLabelText("Backend URL")).toBeEnabled())
+    expect(screen.getByLabelText("Authentication API key")).toHaveValue("")
+    fireEvent.change(screen.getByLabelText("Backend URL"), { target: { value: nextEndpoint } })
+    fireEvent.change(screen.getByLabelText("Authentication API key"), { target: { value: "new-server-key" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save and connect" }))
+    expect(await screen.findByText("Second server transcript")).toBeVisible()
+
+    await act(async () => finishPersistence())
+    expect(previousApi.requestCompletion).not.toHaveBeenCalled()
+    expect(nextApi.persistUserMessage).not.toHaveBeenCalled()
+    expect(nextApi.requestCompletion).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
+    expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
+  })
+
+  it("discards a late transcript, project list and accent from a different account with the same thread ID", async () => {
+    const { storage } = memoryStorage(savedRemoteProfile(), remoteSession)
+    const nextSession = { ...remoteSession, userId: "other-account", token: "fixture-other-session" }
+    let returnTranscript!: (value: CodexifyMessage[]) => void
+    let returnProjects!: (value: Awaited<ReturnType<CodexifyExtensionApi["listProjects"]>>) => void
+    let returnPresentation!: (value: CodexifyProfilePresentation) => void
+    const previousApi = apiMock({
+      listMessages: vi.fn(() => new Promise((resolve) => { returnTranscript = resolve })),
+      listProjects: vi.fn(() => new Promise((resolve) => { returnProjects = resolve })),
+      getUserProfile: vi.fn(() => new Promise((resolve) => { returnPresentation = resolve })),
+    })
+    const nextApi = apiMock({
+      listMessages: vi.fn(async () => [{ ...assistantMessage, content: "Current account transcript" }]),
+    })
+    const apiFactory = vi.fn((profile: ConnectionProfile) =>
+      profile.sessionUserId === nextSession.userId ? nextApi : previousApi,
+    )
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory}
+      remoteLogin={vi.fn(async () => nextSession)} now={fixedNow} />)
+
+    await waitFor(() => expect(previousApi.listMessages).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Change account" }))
+    await waitFor(() => expect(screen.getByLabelText("Codexify username")).toBeEnabled())
+    fireEvent.change(screen.getByLabelText("Codexify username"), { target: { value: nextSession.userId } })
+    fireEvent.change(screen.getByLabelText("Codexify password"), { target: { value: placeholderPassword() } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in and connect" }))
+    expect(await screen.findByText("Current account transcript")).toBeVisible()
+
+    await act(async () => {
+      returnTranscript([assistantMessage])
+      returnProjects([{ id: 47, name: "Prior account project", icon: null }])
+      returnPresentation({ accentToken: "violet", displayName: "Prior Account" })
+    })
+    expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Accent colour: Default/i })).toBeVisible()
+    expect(screen.queryByText("Prior Account")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Existing thread/ }))
+    expect(screen.queryByText("Prior account project")).not.toBeInTheDocument()
+  })
+
+  it("detaches a sibling panel when shared storage signals a different activation", async () => {
+    const { storage } = memoryStorage(savedProfile())
+    let invalidate!: (connectionId: string) => void
+    storage.watchInvalidation = vi.fn((listener) => {
+      invalidate = listener
+      return () => undefined
+    })
+    const previousApi = apiMock({ close: vi.fn() })
+    const nextApi = apiMock({
+      listMessages: vi.fn(async () => [{ ...assistantMessage, content: "New activation transcript" }]),
+    })
+    const nextProfile = { ...savedProfile(), connectionId: "new-window-activation", backendBaseUrl: "https://other.test" }
+    const apiFactory = vi.fn((profile: ConnectionProfile) =>
+      profile.connectionId === nextProfile.connectionId ? nextApi : previousApi,
+    )
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory} now={fixedNow} />)
+    expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "Old window draft" } })
+
+    await act(async () => {
+      await storage.save(nextProfile, null, savedProfile().connectionId)
+      invalidate(savedProfile().connectionId)
+    })
+    expect(await screen.findByText("New activation transcript")).toBeVisible()
+    expect(previousApi.close).toHaveBeenCalledOnce()
+    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
+  })
+
+  it("keeps an unreachable private server failed without fallback", async () => {
+    const privateEndpoint = "https://private-node.tailnet.ts.net"
+    const { storage } = memoryStorage(null)
+    const permissions = permissionMock()
+    const api = apiMock({
+      verifyConnection: vi.fn(async () => { throw new CodexifyApiError("unreachable", "fixture offline") }),
+    })
+    const apiFactory = vi.fn(() => api)
+    render(<SidePanelApp storage={storage} permissionClient={permissions} apiFactory={apiFactory} now={fixedNow} />)
+    fireEvent.change(await screen.findByLabelText("Backend URL"), { target: { value: privateEndpoint } })
+    fireEvent.change(screen.getByLabelText("Authentication API key"), { target: { value: placeholderCredential() } })
+    fireEvent.click(screen.getByRole("button", { name: "Save and connect" }))
+    expect(await screen.findByText("Runtime unreachable")).toBeVisible()
+    expect(screen.getByLabelText("Backend URL")).toHaveValue(privateEndpoint)
+    expect(apiFactory).toHaveBeenCalledTimes(1)
+    expect(apiFactory).toHaveBeenCalledWith(expect.objectContaining({ backendBaseUrl: privateEndpoint }), null)
+    expect(storage.save).not.toHaveBeenCalled()
+    expect(api.listMessages).not.toHaveBeenCalled()
+  })
+
+  it("dispatches nothing when a saved server's permission is missing and the user declines it", async () => {
+    const { storage } = memoryStorage(savedProfile())
+    const permissions = permissionMock()
+    permissions.contains.mockResolvedValue(false)
+    permissions.request.mockResolvedValue(false)
+    const apiFactory = vi.fn(() => apiMock())
+    render(<SidePanelApp storage={storage} permissionClient={permissions} apiFactory={apiFactory} now={fixedNow} />)
+    expect((await screen.findAllByText("Host access not granted")).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled())
+    expect(permissions.request).toHaveBeenCalledWith(buildOriginPermissionPattern(savedProfile().backendBaseUrl))
+    expect(apiFactory).not.toHaveBeenCalled()
+  })
+
+  it("requires new authorization for a stored expired remote session before any API dispatch", async () => {
+    const expiredSession = { ...remoteSession, expiresAt: 1 }
+    const previous = { ...savedRemoteProfile(), sessionExpiresAt: expiredSession.expiresAt }
+    const { storage, currentSession } = memoryStorage(previous, expiredSession)
+    const apiFactory = vi.fn(() => apiMock())
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory} now={fixedNow} />)
+    expect(await screen.findByText("Remote sign-in required")).toBeVisible()
+    expect(currentSession()).toBeNull()
+    expect(apiFactory).not.toHaveBeenCalled()
+  })
   it("restores a connected chat shell and persisted messages", async () => {
     const { storage } = memoryStorage(savedProfile())
     const api = apiMock()
@@ -977,7 +1196,7 @@ describe("Codexify Chrome side panel", () => {
 
   it("hydrates the default accent from the backend profile after connection", async () => {
     const { storage } = memoryStorage(savedProfile())
-    const api = apiMock({ getUserProfile: vi.fn(async () => "default") })
+    const api = apiMock({ getUserProfile: vi.fn(async () => ({ accentToken: "default", displayName: null })) })
 
     render(
       <SidePanelApp
@@ -998,7 +1217,7 @@ describe("Codexify Chrome side panel", () => {
 
   it("applies a non-default accent to user messages", async () => {
     const { storage } = memoryStorage(savedProfile())
-    const api = apiMock({ getUserProfile: vi.fn(async () => "violet") })
+    const api = apiMock({ getUserProfile: vi.fn(async () => ({ accentToken: "violet", displayName: null })) })
 
     render(
       <SidePanelApp
@@ -1082,7 +1301,7 @@ describe("Codexify Chrome side panel", () => {
   it("rolls back accent on save failure", async () => {
     const { storage } = memoryStorage(savedProfile())
     const api = apiMock({
-      getUserProfile: vi.fn(async () => "default"),
+      getUserProfile: vi.fn(async () => ({ accentToken: "default", displayName: null })),
       updateAccentColor: vi.fn(async () => { throw new Error("unreachable") }),
     })
 
@@ -1112,7 +1331,7 @@ describe("Codexify Chrome side panel", () => {
   it("does not persist the accent to Chrome storage", async () => {
     const memory = memoryStorage(savedProfile())
     const api = apiMock({
-      getUserProfile: vi.fn(async () => "violet"),
+      getUserProfile: vi.fn(async () => ({ accentToken: "violet", displayName: null })),
     })
 
     render(
@@ -1133,13 +1352,7 @@ describe("Codexify Chrome side panel", () => {
     const savedJson = JSON.stringify(saved)
     expect(savedJson).not.toContain("accent")
 
-    // The connection-storage save was called but only with the connection profile.
-    expect(memory.storage.save).toHaveBeenCalled()
-    const lastSaveCall = (memory.storage.save as ReturnType<typeof vi.fn>).mock.calls.slice(-1)[0]?.[0]
-    if (lastSaveCall) {
-      expect(lastSaveCall).not.toHaveProperty("accent_color")
-      expect(lastSaveCall).not.toHaveProperty("accentColor")
-      expect(lastSaveCall).not.toHaveProperty("accent")
-    }
+    expect(memory.storage.save).not.toHaveBeenCalled()
+    expect(memory.storage.updateLastVerifiedAt).toHaveBeenCalledWith(fixedTimestamp, "local-profile-id")
   })
 })
