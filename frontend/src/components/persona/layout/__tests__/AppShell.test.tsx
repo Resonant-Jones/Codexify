@@ -2192,7 +2192,7 @@ describe("AppShell workspace drawer shell", () => {
     );
     expect(screen.getByTestId("workspace-drawer-pane")).toHaveStyle({
       marginLeft: "auto",
-      padding: "var(--board-edge)",
+      padding: "var(--board-edge) var(--board-edge) var(--board-edge) 0",
     });
     expect(screen.queryAllByTestId("workspace-drawer")).toHaveLength(1);
     expect(screen.queryAllByTestId("workspace-drawer-pane")).toHaveLength(1);
