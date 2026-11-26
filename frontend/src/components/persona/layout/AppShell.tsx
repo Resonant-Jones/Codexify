@@ -3113,7 +3113,7 @@ export default function AppShell({
             : undefined,
       }
     : {
-        padding: "var(--board-edge)",
+        padding: docked && !canvasPane ? "var(--board-edge) var(--board-edge) var(--board-edge) 0" : "var(--board-edge)",
         marginLeft: "auto",
         display: canvasPane === "chat" ? "none" : undefined,
         width: canvasPane ? "100%" : undefined,

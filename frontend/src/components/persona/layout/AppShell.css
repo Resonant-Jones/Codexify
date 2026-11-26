@@ -613,6 +613,9 @@
   user-select: none;
   background: linear-gradient(to right, transparent 5px, var(--panel-border) 5px 7px, transparent 7px);
 }
+.docked-panel-divider:has(+ [data-primary-pane="workspace"]) {
+  background: linear-gradient(var(--panel-border), var(--panel-border)) right 1px center / 2px 100% no-repeat;
+}
 .docked-panel-divider:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -2px;
