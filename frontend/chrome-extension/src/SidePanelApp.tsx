@@ -1,7 +1,9 @@
 import {
   type FormEvent,
+  type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -74,6 +76,9 @@ type CompletionViewState =
 type MessageLoadState = "idle" | "loading" | "ready" | "failed"
 type ProfileSyncState = "idle" | "loading" | "ready" | "failed"
 type InterventionDecisionAction = "approve" | "deny"
+type PanelSheetName = "threads" | "connection"
+
+const GUARDIAN_NAME = "Guardian"
 
 const THREAD_PAGE_SIZE = 50
 
@@ -353,6 +358,77 @@ function SidePanelInterventionCard({
   )
 }
 
+const PANEL_ICON_PATHS = {
+  conversations: "M3 5h18v14H3z M9 5v14 M5 9h2 M5 12h2",
+  connection: "M4 7h16 M8 4v6 M4 17h16 M16 14v6",
+  newChat: "M12 5H5v14h14v-7 M10 14l1-4 7-7 3 3-7 7-4 1z",
+  close: "m6 6 12 12 M18 6 6 18",
+  send: "M12 20V4 M5 11l7-7 7 7",
+} as const
+
+function PanelIcon({ name, size = 18 }: {
+  name: keyof typeof PANEL_ICON_PATHS
+  size?: number
+}): React.JSX.Element {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={PANEL_ICON_PATHS[name]} />
+    </svg>
+  )
+}
+
+function PanelSheet({
+  id,
+  className,
+  title,
+  onDismiss,
+  children,
+}: {
+  id: string
+  className: string
+  title: string
+  onDismiss(): void
+  children: ReactNode
+}): React.JSX.Element {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog && !dialog.open) dialog.showModal()
+    return () => {
+      if (dialog?.open) dialog.close()
+    }
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      id={id}
+      className={className}
+      aria-labelledby={`${id}-title`}
+      onCancel={(event) => {
+        event.preventDefault()
+        onDismiss()
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom) onDismiss()
+      }}
+    >
+      <div className="drawer-heading">
+        <h2 id={`${id}-title`}>{title}</h2>
+        <button className="icon-button" type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={onDismiss}>
+          <PanelIcon name="close" />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+
 export function SidePanelApp({
   storage = chromeConnectionStorage,
   permissionClient = chromeOriginPermissionClient,
@@ -381,7 +457,7 @@ export function SidePanelApp({
   const [threadsLoading, setThreadsLoading] = useState(false)
   const [threadsHasMore, setThreadsHasMore] = useState(false)
   const [threadsLoadingMore, setThreadsLoadingMore] = useState(false)
-  const [threadDrawerOpen, setThreadDrawerOpen] = useState(false)
+  const [openSheet, setOpenSheet] = useState<PanelSheetName | null>(null)
   const [messages, setMessages] = useState<CodexifyMessage[]>([])
   const [messageLoadState, setMessageLoadState] = useState<MessageLoadState>("idle")
   const [composerValue, setComposerValue] = useState("")
@@ -391,7 +467,6 @@ export function SidePanelApp({
   const [operationBusy, setOperationBusy] = useState(false)
   const [accountDisplayName, setAccountDisplayName] = useState<string | null>(null)
   const [accentToken, setAccentToken] = useState<UserAccentToken>(DEFAULT_USER_ACCENT_TOKEN)
-  const [accentPickerOpen, setAccentPickerOpen] = useState(false)
   const [accentSaveError, setAccentSaveError] = useState<string | null>(null)
   const [profileSyncState, setProfileSyncState] = useState<ProfileSyncState>("idle")
   const [intervention, setIntervention] = useState<GuardianThreadIntervention | null>(null)
@@ -408,7 +483,6 @@ export function SidePanelApp({
   const messageLoadVersionRef = useRef(0)
   const activeTaskStopRef = useRef<(() => void) | null>(null)
   const messageEndRef = useRef<HTMLDivElement | null>(null)
-  const accentPickerRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const interventionLoadVersionRef = useRef(0)
   const interventionDecisionInFlightRef = useRef(false)
@@ -479,10 +553,9 @@ export function SidePanelApp({
     setInterventionError(null)
     setInterventionNotice(null)
     setInterventionBusyAction(null)
-    setThreadDrawerOpen(false)
+    setOpenSheet(null)
     setAccountDisplayName(null)
     setAccentToken(DEFAULT_USER_ACCENT_TOKEN)
-    setAccentPickerOpen(false)
     setAccentSaveError(null)
     setProfileSyncState("idle")
     setSurfaceError(null)
@@ -1139,10 +1212,14 @@ export function SidePanelApp({
     }
   }
 
+  const closeSheet = (): void => {
+    setOpenSheet(null)
+  }
+
   const selectThread = async (threadId: number): Promise<void> => {
     const api = apiRef.current
     if (!api || connectionState !== "ready" || threadId === selectedThreadId) {
-      setThreadDrawerOpen(false)
+      setOpenSheet(null)
       return
     }
     activeTaskStopRef.current?.()
@@ -1159,7 +1236,7 @@ export function SidePanelApp({
     setInterventionError(null)
     setInterventionNotice(null)
     setSurfaceError(null)
-    setThreadDrawerOpen(false)
+    setOpenSheet(null)
     await rememberSelectedThread(api, threadId)
     await Promise.all([
       loadMessages(api, threadId),
@@ -1227,7 +1304,7 @@ export function SidePanelApp({
       setMessageLoadState("ready")
       setCompletionState("idle")
       setCompletionReceipt(null)
-      setThreadDrawerOpen(false)
+      setOpenSheet(null)
       await rememberSelectedThread(api, thread.id)
       return apiRef.current === api ? thread : null
     } catch (error) {
@@ -1236,6 +1313,17 @@ export function SidePanelApp({
     } finally {
       if (apiRef.current === api) setOperationBusy(false)
     }
+  }
+
+  const handleNewChat = async (): Promise<void> => {
+    const api = apiRef.current
+    const thread = await createNewThread()
+    if (!thread) return
+    requestAnimationFrame(() => {
+      if (apiRef.current === api && selectedThreadIdRef.current === thread.id) {
+        composerRef.current?.focus()
+      }
+    })
   }
 
   const handleTerminalTask = async (
@@ -1284,34 +1372,11 @@ export function SidePanelApp({
     }
   }
 
-  // Close the accent picker when clicking outside or pressing Escape.
-  useEffect(() => {
-    if (!accentPickerOpen) return
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAccentPickerOpen(false)
-    }
-    const handleClick = (event: MouseEvent) => {
-      if (accentPickerRef.current && !accentPickerRef.current.contains(event.target as Node)) {
-        setAccentPickerOpen(false)
-      }
-    }
-    document.addEventListener("keydown", handleKey)
-    document.addEventListener("mousedown", handleClick)
-    return () => {
-      document.removeEventListener("keydown", handleKey)
-      document.removeEventListener("mousedown", handleClick)
-    }
-  }, [accentPickerOpen])
-
   const handleAccentPick = useCallback(async (token: UserAccentToken): Promise<void> => {
     const api = apiRef.current
-    if (!api || connectionState !== "ready" || token === accentToken) {
-      setAccentPickerOpen(false)
-      return
-    }
+    if (!api || connectionState !== "ready" || token === accentToken) return
     const previousToken = accentToken
     setAccentToken(token)
-    setAccentPickerOpen(false)
     setAccentSaveError(null)
     try {
       await api.updateAccentColor(token)
@@ -1615,224 +1680,203 @@ export function SidePanelApp({
   }
 
   return (
-    <div
-      className="side-panel-shell"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") setThreadDrawerOpen(false)
-      }}
-    >
+    <div className="side-panel-shell">
       <header className="panel-header">
-        <div className="header-brand">
-          <span className="brand-mark brand-mark--compact" aria-hidden="true">C</span>
-          <div>
-            <strong>Codexify</strong>
-            <span className={`connection-pill connection-pill--${connectionPresentation.tone}`}>
-              {connectionPresentation.label}
-            </span>
-          </div>
-        </div>
+        <button
+          className="thread-switcher"
+          type="button"
+          aria-expanded={openSheet === "threads"}
+          aria-haspopup="dialog"
+          aria-controls="thread-drawer"
+          onClick={() => setOpenSheet("threads")}
+          disabled={completionPending}
+        >
+          <PanelIcon name="conversations" size={19} />
+          <span className="session-title">
+            <span>{GUARDIAN_NAME}</span>
+            <strong>{selectedThread?.title ?? "Conversations"}</strong>
+          </span>
+        </button>
         <div className="header-actions">
-          {/* Accent colour selector — compact swatch + popover */}
-          <div className="accent-picker-anchor" ref={accentPickerRef}>
+          {profile ? (
             <button
-              className="accent-swatch"
+              className={`connection-trigger connection-trigger--${connectionPresentation.tone}`}
               type="button"
-              aria-label={`Accent colour: ${USER_ACCENT_LABELS[accentToken]}. Click to change.`}
-              title={`User accent: ${USER_ACCENT_LABELS[accentToken]}`}
-              onClick={() => setAccentPickerOpen((open) => !open)}
-              aria-expanded={accentPickerOpen}
+              aria-label={`Connection settings · ${connectionPresentation.label}`}
+              title={profile.backendBaseUrl}
+              aria-haspopup="dialog"
+              aria-expanded={openSheet === "connection"}
+              aria-controls="connection-sheet"
+              onClick={() => setOpenSheet("connection")}
             >
-              <span className="accent-swatch-dot" data-accent={accentToken} />
+              <PanelIcon name="connection" size={16} />
+              <span>{connectionPresentation.label}</span>
             </button>
-            {accentPickerOpen ? (
-              <div className="accent-palette-popover" role="listbox" aria-label="Accent colour">
-                {USER_ACCENT_TOKENS.map((token) => (
-                  <button
-                    key={token}
-                    className={`accent-palette-chip${token === accentToken ? " accent-palette-chip--selected" : ""}`}
-                    type="button"
-                    role="option"
-                    aria-selected={token === accentToken}
-                    aria-label={USER_ACCENT_LABELS[token]}
-                    onClick={() => void handleAccentPick(token)}
-                  >
-                    <span className="accent-chip-swatch" data-accent={token} />
-                    <span>{USER_ACCENT_LABELS[token]}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
+          ) : null}
           <button
-            className="quiet-button thread-switcher"
+            className="icon-button new-chat-button"
             type="button"
-            aria-expanded={threadDrawerOpen}
-            aria-controls="thread-drawer"
-            onClick={() => setThreadDrawerOpen((open) => !open)}
-            disabled={completionPending}
-          >
-            <span>{selectedThread?.title ?? "Threads"}</span>
-            <span aria-hidden="true">⌄</span>
-          </button>
-          <button
-            className="quiet-button quiet-button--emphasis"
-            type="button"
-            onClick={() => void createNewThread()}
+            aria-label="New Chat"
+            title="New Chat"
+            onClick={() => void handleNewChat()}
             disabled={operationBusy || completionPending || connectionState !== "ready"}
           >
-            New Chat
+            <PanelIcon name="newChat" />
           </button>
         </div>
       </header>
 
-      {threadDrawerOpen ? (
-        <>
-          <button
-            className="drawer-scrim"
-            type="button"
-            aria-label="Close thread list"
-            onClick={() => setThreadDrawerOpen(false)}
-          />
-          <aside id="thread-drawer" className="thread-drawer" aria-label="Chat threads">
-            <div className="drawer-heading">
-              <div>
-                <p className="eyebrow">Persisted chats</p>
-                <h2>Threads</h2>
-              </div>
-              <button
-                className="icon-button"
-                type="button"
-                aria-label="Close thread list"
-                onClick={() => setThreadDrawerOpen(false)}
+      {openSheet === "threads" ? (
+        <PanelSheet id="thread-drawer" className="panel-sheet thread-drawer" title="Conversations" onDismiss={closeSheet}>
+          <div className="thread-scopes">
+            <label>
+              <span>Project</span>
+              <select
+                aria-label="Project scope"
+                value={selectedProjectId ?? ""}
+                onChange={(event) => {
+                  const projectId = Number(event.target.value)
+                  void changeProjectScope(
+                    Number.isInteger(projectId) && projectId > 0 ? projectId : null,
+                  )
+                }}
               >
-                ×
-              </button>
-            </div>
-
-            <div className="thread-scopes">
-              <label>
-                <span>Project</span>
-                <select
-                  aria-label="Project scope"
-                  value={selectedProjectId ?? ""}
-                  onChange={(event) => {
-                    const projectId = Number(event.target.value)
-                    void changeProjectScope(
-                      Number.isInteger(projectId) && projectId > 0 ? projectId : null,
+                <option value="">All projects</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>{project.name}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>Origin</span>
+              <select
+                aria-label="Conversation origin"
+                value={selectedOriginSystem ?? ""}
+                onChange={(event) => {
+                  const originSystem = event.target.value
+                  void changeOriginScope(
+                    CONVERSATION_ORIGIN_SYSTEMS.includes(
+                      originSystem as ConversationOriginSystem,
                     )
-                  }}
-                >
-                  <option value="">All projects</option>
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>{project.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span>Origin</span>
-                <select
-                  aria-label="Conversation origin"
-                  value={selectedOriginSystem ?? ""}
-                  onChange={(event) => {
-                    const originSystem = event.target.value
-                    void changeOriginScope(
-                      CONVERSATION_ORIGIN_SYSTEMS.includes(
-                        originSystem as ConversationOriginSystem,
-                      )
-                        ? originSystem as ConversationOriginSystem
-                        : null,
-                    )
-                  }}
-                >
-                  <option value="">All origins</option>
-                  {CONVERSATION_ORIGIN_SYSTEMS.map((originSystem) => (
-                    <option key={originSystem} value={originSystem}>
-                      {originLabel(originSystem)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="thread-list">
-              {threadsLoading ? <p className="list-state">Loading threads…</p> : null}
-              {!threadsLoading && threads.length === 0 ? (
-                <p className="list-state">No persisted threads yet.</p>
-              ) : null}
-              {threads.map((thread) => (
-                <button
-                  key={thread.id}
-                  className={`thread-row${thread.id === selectedThreadId ? " thread-row--active" : ""}`}
-                  type="button"
-                  onClick={() => void selectThread(thread.id)}
-                >
-                  <span>{thread.title}</span>
-                  {thread.id === selectedThreadId ? <span aria-hidden="true">•</span> : null}
-                </button>
-              ))}
-              {threadsHasMore ? (
-                <button
-                  className="load-more-threads"
-                  type="button"
-                  disabled={threadsLoadingMore}
-                  onClick={() => void loadMoreThreads()}
-                >
-                  {threadsLoadingMore ? "Loading more…" : "Load more"}
-                </button>
-              ) : null}
-            </div>
-
-            <div className="drawer-footer">
-              <span>{profile ? new URL(profile.backendBaseUrl).host : ""}</span>
-              <button
-                className="danger-button"
-                type="button"
-                onClick={() => void leaveConnection("disconnect")}
-                disabled={operationBusy || connectionBusy}
+                      ? originSystem as ConversationOriginSystem
+                      : null,
+                  )
+                }}
               >
-                Disconnect
+                <option value="">All origins</option>
+                {CONVERSATION_ORIGIN_SYSTEMS.map((originSystem) => (
+                  <option key={originSystem} value={originSystem}>
+                    {originLabel(originSystem)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="thread-list">
+            {threadsLoading ? <p className="list-state">Loading threads…</p> : null}
+            {!threadsLoading && threads.length === 0 ? (
+              <p className="list-state">No conversations in this view.</p>
+            ) : null}
+            {threads.map((thread) => (
+              <button
+                key={thread.id}
+                className={`thread-row${thread.id === selectedThreadId ? " thread-row--active" : ""}`}
+                type="button"
+                aria-current={thread.id === selectedThreadId ? "true" : undefined}
+                onClick={() => void selectThread(thread.id)}
+              >
+                <span className="thread-row__label">
+                  <strong>{thread.title}</strong>
+                  {selectedProjectId === null && (thread.projectId === null || thread.projectName) ? (
+                    <small>{thread.projectName ?? "Unfiled"}</small>
+                  ) : null}
+                </span>
+                {thread.id === selectedThreadId ? <span aria-hidden="true">•</span> : null}
               </button>
-            </div>
-          </aside>
-        </>
+            ))}
+            {threadsHasMore ? (
+              <button
+                className="load-more-threads"
+                type="button"
+                disabled={threadsLoadingMore}
+                onClick={() => void loadMoreThreads()}
+              >
+                {threadsLoadingMore ? "Loading more…" : "Load more"}
+              </button>
+            ) : null}
+          </div>
+          <div className="thread-drawer__footer">
+            {selectedThread ? (
+              <details className="thread-details">
+                <summary>Thread details</summary>
+                <dl className="panel-facts" aria-label="Selected thread context">
+                  {selectedMetadata.map(({ label, value }) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            ) : null}
+            <button
+              className="quiet-button drawer-new-chat"
+              type="button"
+              onClick={() => void handleNewChat()}
+              disabled={operationBusy || completionPending || connectionState !== "ready"}
+            >
+              <PanelIcon name="newChat" size={16} />
+              New Chat
+            </button>
+          </div>
+        </PanelSheet>
       ) : null}
 
-      {profile ? (
-        <section className="selected-thread-context" aria-label="Active connection">
-          <span className="selected-thread-context__item">
-            <strong>Server</strong>
-            <span title={profile.backendBaseUrl}>{profile.backendBaseUrl}</span>
-          </span>
-          <span className="selected-thread-context__item">
-            <strong>Authentication</strong>
-            <span>{profile.authMode === "local" ? "Local API key" : "Remote session"}</span>
-          </span>
-          {profile.authMode === "remote" ? (
-            <span className="selected-thread-context__item">
-              <strong>{connectionState === "ready" ? "Account" : "Saved account"}</strong>
-              <span title={profile.sessionUserId}>
-                {connectionState === "ready" ? accountDisplayName ?? profile.sessionUserId : profile.sessionUserId}
-              </span>
-            </span>
-          ) : null}
-          <button className="text-button" type="button" disabled={connectionBusy}
-            onClick={() => void leaveConnection("server")}>Change server</button>
-          {profile.authMode === "remote" && connectionState === "ready" ? (
-            <button className="text-button" type="button" disabled={connectionBusy}
-              onClick={() => void leaveConnection("account")}>Change account</button>
-          ) : null}
-        </section>
-      ) : null}
-
-      {selectedThread ? (
-        <section className="selected-thread-context" aria-label="Selected thread context">
-          {selectedMetadata.map((item) => (
-            <span className="selected-thread-context__item" key={item.label}>
-              <strong>{item.label}</strong>
-              <span>{item.value}</span>
-            </span>
-          ))}
-        </section>
+      {profile && openSheet === "connection" ? (
+        <PanelSheet id="connection-sheet" className="panel-sheet connection-sheet" title="Connection settings" onDismiss={closeSheet}>
+          <div className="connection-sheet__body">
+            <dl className="panel-facts" aria-label="Active connection">
+              <div><dt>Status</dt><dd>{connectionPresentation.label}</dd></div>
+              <div><dt>Server</dt><dd>{profile.backendBaseUrl}</dd></div>
+              <div><dt>Authentication</dt><dd>{profile.authMode === "local" ? "Local API key" : "Remote session"}</dd></div>
+              {profile.authMode === "remote" ? (
+                <div>
+                  <dt>{connectionState === "ready" ? "Account" : "Saved account"}</dt>
+                  <dd title={profile.sessionUserId}>
+                    {connectionState === "ready" ? accountDisplayName ?? profile.sessionUserId : profile.sessionUserId}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+            <label className="connection-appearance">
+              <span>Message accent</span>
+              <select
+                value={accentToken}
+                disabled={connectionState !== "ready"}
+                onChange={(event) => {
+                  const token = USER_ACCENT_TOKENS.find((value) => value === event.currentTarget.value)
+                  if (token) void handleAccentPick(token)
+                }}
+              >
+                {USER_ACCENT_TOKENS.map((token) => (
+                  <option key={token} value={token}>{USER_ACCENT_LABELS[token]}</option>
+                ))}
+              </select>
+            </label>
+            {accentSaveError ? <p className="connection-sheet__error" role="alert">{accentSaveError}</p> : null}
+            <div className="connection-actions">
+              <button className="quiet-button" type="button" disabled={connectionBusy}
+                onClick={() => void leaveConnection("server")}>Change server</button>
+              {profile.authMode === "remote" && connectionState === "ready" ? (
+                <button className="quiet-button" type="button" disabled={connectionBusy}
+                  onClick={() => void leaveConnection("account")}>Change account</button>
+              ) : null}
+              <button className="danger-button" type="button" disabled={operationBusy || connectionBusy}
+                onClick={() => void leaveConnection("disconnect")}>Disconnect</button>
+            </div>
+          </div>
+        </PanelSheet>
       ) : null}
 
       <main className="message-lane">
@@ -1873,103 +1917,107 @@ export function SidePanelApp({
           </div>
         ) : null}
 
-        {accentSaveError ? (
+        {accentSaveError && openSheet !== "connection" ? (
           <div className="surface-error" role="alert">
             <span>{accentSaveError}</span>
           </div>
         ) : null}
 
-        <section className="messages" aria-label="Chat messages" aria-busy={messageLoadState === "loading"}>
-          {messageLoadState === "loading" ? (
-            <div className="empty-state"><p>Loading persisted messages…</p></div>
-          ) : null}
-          {messageLoadState === "failed" ? (
-            <div className="empty-state"><p>Persisted messages could not be loaded.</p></div>
-          ) : null}
-          {messageLoadState !== "loading" && messageLoadState !== "failed" && visibleMessages.length === 0 ? (
-            <div className="empty-state">
-              <div className="brand-mark" aria-hidden="true">C</div>
-              <h1>{selectedThreadId === null ? "Start a private chat" : "This thread is empty"}</h1>
-              <p>Your user message and the final assistant reply will be read from Codexify.</p>
-            </div>
-          ) : null}
-          {visibleMessages.map((message) => (
-            <article
-              key={message.id}
-              className={`message message--${message.role}${message.role === "user" && accentToken !== "default" ? " message--accented" : ""}`}
-              data-message-id={message.id}
-            >
-              <span className="message-role">{message.role === "assistant" ? "Codexify" : "You"}</span>
-              {message.role === "assistant" ? (
-                <MarkdownMessage content={message.content} className="codexify-markdown" />
-              ) : (
-                <p>{message.content}</p>
-              )}
-            </article>
-          ))}
-          <div ref={messageEndRef} />
-        </section>
+        <div className="transcript-viewport">
+          <section className="messages" aria-label="Chat messages" aria-busy={messageLoadState === "loading"}>
+            {messageLoadState === "loading" ? (
+              <div className="empty-state"><p>Loading persisted messages…</p></div>
+            ) : null}
+            {messageLoadState === "failed" ? (
+              <div className="empty-state"><p>Persisted messages could not be loaded.</p></div>
+            ) : null}
+            {messageLoadState !== "loading" && messageLoadState !== "failed" && visibleMessages.length === 0 ? (
+              <div className="empty-state">
+                <h1>{selectedThreadId === null ? "Start a conversation" : "This conversation is empty"}</h1>
+              </div>
+            ) : null}
+            {visibleMessages.map((message) => (
+              <article
+                key={message.id}
+                className={`message message--${message.role}${message.role === "user" && accentToken !== "default" ? " message--accented" : ""}`}
+                data-message-id={message.id}
+              >
+                <span className="message-role">{message.role === "assistant" ? GUARDIAN_NAME : "You"}</span>
+                {message.role === "assistant" ? (
+                  <MarkdownMessage content={message.content} className="codexify-markdown" />
+                ) : (
+                  <p>{message.content}</p>
+                )}
+              </article>
+            ))}
+            <div ref={messageEndRef} />
+          </section>
+        </div>
       </main>
 
       <footer className="composer-dock" aria-busy={interventionLoading}>
-        {completionState !== "idle" ? (
-          <div
-            className={`task-indicator task-indicator--${completionPresentation.tone}`}
-            role="status"
-            aria-live="polite"
-            data-testid="task-state"
-            data-task-state={completionState}
-          >
-            <span className="task-dot" aria-hidden="true" />
-            <div>
-              <strong>{completionPresentation.label}</strong>
-              <span>{completionPresentation.detail}</span>
+        <div className="composer-notices">
+          {completionState !== "idle" ? (
+            <div
+              className={`task-indicator task-indicator--${completionPresentation.tone}`}
+              role="status"
+              aria-live="polite"
+              id="completion-status"
+              data-testid="task-state"
+              data-task-state={completionState}
+            >
+              <span className="task-dot" aria-hidden="true" />
+              <div>
+                <strong>{completionPresentation.label}</strong>
+                <span>{completionPresentation.detail}</span>
+              </div>
+              {completionReceipt ? (
+                <span className="task-id" title="Completion task identity">
+                  {completionReceipt.taskId.slice(0, 8)}
+                </span>
+              ) : null}
+              {completionPending && completionReceipt ? (
+                <button
+                  className="task-cancel-button"
+                  type="button"
+                  onClick={() => void handleCancel()}
+                  disabled={operationBusy || completionState === "cancellation_requested"}
+                >
+                  Cancel
+                </button>
+              ) : null}
             </div>
-            {completionReceipt ? (
-              <span className="task-id" title="Completion task identity">
-                {completionReceipt.taskId.slice(0, 8)}
-              </span>
-            ) : null}
-            {completionPending && completionReceipt ? (
-              <button
-                className="task-cancel-button"
-                type="button"
-                onClick={() => void handleCancel()}
-                disabled={operationBusy || completionState === "cancellation_requested"}
-              >
-                Cancel
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+          ) : null}
 
-        {intervention ? (
-          <SidePanelInterventionCard
-            busyAction={interventionBusyAction}
-            error={interventionError}
-            intervention={intervention}
-            notice={interventionNotice}
-            onApprove={() => void handleInterventionDecision("approve")}
-            onDeny={() => void handleInterventionDecision("deny")}
-            onTellGuardian={handleTellGuardianWhatToDoInstead}
-          />
-        ) : null}
+          {intervention ? (
+            <SidePanelInterventionCard
+              busyAction={interventionBusyAction}
+              error={interventionError}
+              intervention={intervention}
+              notice={interventionNotice}
+              onApprove={() => void handleInterventionDecision("approve")}
+              onDeny={() => void handleInterventionDecision("deny")}
+              onTellGuardian={handleTellGuardianWhatToDoInstead}
+            />
+          ) : null}
+        </div>
 
         <form className="composer" onSubmit={handleSend}>
-          <label className="sr-only" htmlFor="composer-input">Message Codexify</label>
+          <label className="sr-only" htmlFor="composer-input">Message Guardian</label>
           <textarea
             ref={composerRef}
             id="composer-input"
             value={composerValue}
             onChange={(event) => setComposerValue(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 event.currentTarget.form?.requestSubmit()
               }
             }}
-            placeholder="Message Codexify"
-            rows={1}
+            placeholder="Message Guardian…"
+            aria-describedby={completionState === "idle" ? undefined : "completion-status"}
+            rows={2}
             disabled={connectionState !== "ready"}
           />
           <button
@@ -1978,7 +2026,7 @@ export function SidePanelApp({
             aria-label="Send message"
             disabled={!composerValue.trim() || completionPending || connectionState !== "ready"}
           >
-            ↑
+            <PanelIcon name="send" size={20} />
           </button>
         </form>
       </footer>

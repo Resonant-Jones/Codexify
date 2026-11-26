@@ -66,15 +66,42 @@ Reloading an unpacked extension clears `chrome.storage.session`, so a remote con
 
 The build removes stale files from `frontend/dist/chrome-extension` before emitting the new artifacts.
 
+## Conversation workspace
+
+The panel adapts Scout iOS's single-column conversation layout to narrow and
+expanded browser widths. It follows the system light or dark appearance,
+using the canonical token roles, rounded floating controls, and a restrained
+canvas gradient. Guardian replies sit directly on the transcript, and user
+messages use Scout's raised card treatment. The transcript scrolls separately
+from the composer, with a small fade beneath the session header. Long fenced
+code and tables scroll within their own keyboard-focusable regions.
+
+The current conversation title opens the drawer. From there you can choose a
+project or origin, find unfiled conversations under **All projects**, load
+more results, and inspect **Thread details** for provider and model information.
+**New Chat** is available from the header and drawer. Escape closes either
+dialog and returns focus to its opening control.
+
+The composer supports multiline entry. Shift+Enter adds a line, Enter submits
+when sending is available, and Enter used to confirm IME text keeps composing.
+Accepted completions and Guardian intervention actions appear above the
+composer.
+
+The conversation header and assistant attribution use **Guardian**, as Scout
+does. The extension's existing profile response supplies the account display
+name. The web app's configured Guardian nickname lives in its own browser
+storage and has no read path through the current extension interface.
+
 ## Change server, change account, or disconnect
 
-The panel shows the active server address, connection status, authentication
-method, and remote account after verification. It shows the account display name
-when Guardian returns one for the bound session and the account ID otherwise. **Change server** ends the
-active connection and opens the connection form. Enter credentials for the
-destination. **Change account** opens remote sign-in at the current server.
-**Sign in again** appears when the saved remote authorization is rejected or
-expires. **Disconnect** is in the thread switcher.
+The header shows the connection status. Open **Connection settings** for the
+active server, authentication method, and remote account after verification.
+The account display name appears when Guardian returns one for the bound
+session, with the account ID as the fallback. **Change server** opens the
+connection form for the next destination. **Change account** opens remote
+sign-in at the current server. **Disconnect** clears the active connection.
+**Sign in again** appears in the panel when remote authorization is rejected
+or expires.
 
 These actions detach task observation and clear the displayed directory,
 transcript, draft, intervention state, and accent preference. Any completion
@@ -106,7 +133,9 @@ See the architecture document for the source evidence and approval boundary.
 
 ## User accent colour
 
-The side panel includes a compact accent-colour selector next to the connection indicator. Click the small circular swatch to choose from eight canonical tokens: Default, Blue, Cyan, Emerald, Amber, Rose, Violet, and Slate. The selected accent is stored in your connected Codexify backend through `/api/user/profile` and rehydrates automatically when you reconnect as the same account — even from a different authenticated browser client.
+Open **Connection settings** and choose **Message accent**. The selected
+canonical token is stored through `/api/user/profile` and rehydrates when you
+reconnect to the same account, including from another authenticated browser client.
 
 - Only user-authored message cards use the accent (border, subtle surface tint, label colour). Assistant messages remain neutral.
 - Your credentials, connection URL, selected thread, and other local UI state are **not** synchronised and remain browser-local.
@@ -183,6 +212,16 @@ Run `pnpm test:chrome-extension` and `pnpm build:chrome-extension` from
 server and account changes, late results, task observation, and permission and
 expiry failures. A loopback HTTP fixture verifies that the redirect target on
 another port receives zero requests.
+
+The Scout-inspired presentation was inspected in an ordinary Chromium 156
+preview of the production assets, using deterministic conversation, directory,
+connection, completion, and intervention fixtures. The preview covered 320,
+400, 480, and 600 CSS pixels in both appearances. It verified scroll
+containment, composer anchoring, multiline entry, and dialog focus return.
+Visual references were the Scout iOS chat, transcript, and material source at
+tree `2daaf3ad76b8b087447e1f0a2131e4ee7244456c` and the canonical token
+registry. The Android translation guide and screenshot references were
+unavailable from the checkout and advertised remote refs.
 
 The connection-foundation build was rejected at unpacked installation by the
 managed workspace Chromium policy. Live private endpoints, authenticated

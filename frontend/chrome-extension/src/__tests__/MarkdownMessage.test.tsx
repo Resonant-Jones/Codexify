@@ -47,6 +47,7 @@ describe("MarkdownMessage", () => {
     const pre = document.querySelector(".md-code-block")
     expect(pre).toBeTruthy()
     expect(pre!.tagName).toBe("PRE")
+    expect(pre).toHaveAttribute("tabindex", "0")
     const code = pre!.querySelector("code")
     expect(code).toBeTruthy()
     expect(code!.textContent).toContain("const x = 1")
@@ -166,7 +167,9 @@ describe("MarkdownMessage", () => {
         content={"| A | B |\n| --- | --- |\n| 1 | 2 |\n"}
       />,
     )
-    const table = document.querySelector("table")
+    const scrollRegion = screen.getByRole("region", { name: "Scrollable table" })
+    expect(scrollRegion).toHaveAttribute("tabindex", "0")
+    const table = scrollRegion.querySelector("table")
     expect(table).toBeTruthy()
     expect(table!.textContent).toContain("A")
     expect(table!.textContent).toContain("2")

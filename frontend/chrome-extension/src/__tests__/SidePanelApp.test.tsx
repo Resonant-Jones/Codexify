@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import { CodexifyApiError } from "../codexifyExtensionApi"
 import { SidePanelApp } from "../SidePanelApp"
 import {
@@ -193,6 +193,21 @@ function apiMock(overrides: Partial<CodexifyExtensionApi> = {}): CodexifyExtensi
   }
 }
 
+// jsdom does not implement the modal dialog methods. The browser preview
+// exercises native modality and focus restoration.
+beforeAll(() => {
+  if (HTMLDialogElement.prototype.showModal) return
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false } },
+  })
+})
+
+function openConnectionSettings() {
+  fireEvent.click(screen.getByRole("button", { name: /^Connection settings/ }))
+  return within(screen.getByRole("dialog", { name: "Connection settings" }))
+}
+
 describe("Codexify Chrome side panel", () => {
   it("shows the disconnected connection form on first run", async () => {
     const { storage } = memoryStorage(null)
@@ -376,12 +391,12 @@ describe("Codexify Chrome side panel", () => {
       apiFactory={apiFactory} remoteLogin={vi.fn(async () => nextSession)} now={fixedNow} />)
 
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
-    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "first account message" } })
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "first account message" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
     await waitFor(() => expect(firstApi.subscribeToTask).toHaveBeenCalledOnce())
-    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "old unsent draft" } })
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "old unsent draft" } })
 
-    fireEvent.click(screen.getByRole("button", { name: "Change account" }))
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Change account" }))
     expect(await screen.findByText("Remote sign-in required")).toBeVisible()
     expect(closeObservation).toHaveBeenCalledOnce()
     expect(firstApi.close).toHaveBeenCalledOnce()
@@ -393,9 +408,13 @@ describe("Codexify Chrome side panel", () => {
     fireEvent.change(screen.getByLabelText("Codexify password"), { target: { value: placeholderPassword() } })
     fireEvent.click(screen.getByRole("button", { name: "Sign in and connect" }))
     expect(await screen.findByText("Second account transcript")).toBeVisible()
-    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
-    expect(screen.getByRole("button", { name: /Accent colour: Blue/i })).toBeVisible()
-    expect(screen.getByText("Second Account")).toBeVisible()
+    expect(screen.getByLabelText("Message Guardian")).toHaveValue("")
+    const settings = openConnectionSettings()
+    expect(settings.getByRole("combobox", { name: "Message accent" })).toHaveValue("blue")
+    expect(settings.getByText("Second Account")).toBeVisible()
+    expect(within(screen.getByRole("banner")).queryByText("Second Account")).not.toBeInTheDocument()
+    expect(screen.getAllByText("Guardian")).toHaveLength(2)
+    fireEvent.click(settings.getByRole("button", { name: "Close connection settings" }))
     expect(nextApi.getThread).not.toHaveBeenCalled()
     expect(nextApi.persistUserMessage).not.toHaveBeenCalled()
     expect(current()?.selectedThreadId).toBe(nextThread.id)
@@ -427,10 +446,10 @@ describe("Codexify Chrome side panel", () => {
     render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory} now={fixedNow} />)
 
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
-    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "Scoped draft" } })
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "Scoped draft" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
     await waitFor(() => expect(previousApi.persistUserMessage).toHaveBeenCalledOnce())
-    fireEvent.click(screen.getByRole("button", { name: "Change server" }))
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Change server" }))
     await waitFor(() => expect(screen.getByLabelText("Backend URL")).toBeEnabled())
     expect(screen.getByLabelText("Authentication API key")).toHaveValue("")
     fireEvent.change(screen.getByLabelText("Backend URL"), { target: { value: nextEndpoint } })
@@ -442,7 +461,7 @@ describe("Codexify Chrome side panel", () => {
     expect(previousApi.requestCompletion).not.toHaveBeenCalled()
     expect(nextApi.persistUserMessage).not.toHaveBeenCalled()
     expect(nextApi.requestCompletion).not.toHaveBeenCalled()
-    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
+    expect(screen.getByLabelText("Message Guardian")).toHaveValue("")
     expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
   })
 
@@ -467,7 +486,7 @@ describe("Codexify Chrome side panel", () => {
       remoteLogin={vi.fn(async () => nextSession)} now={fixedNow} />)
 
     await waitFor(() => expect(previousApi.listMessages).toHaveBeenCalledOnce())
-    fireEvent.click(screen.getByRole("button", { name: "Change account" }))
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Change account" }))
     await waitFor(() => expect(screen.getByLabelText("Codexify username")).toBeEnabled())
     fireEvent.change(screen.getByLabelText("Codexify username"), { target: { value: nextSession.userId } })
     fireEvent.change(screen.getByLabelText("Codexify password"), { target: { value: placeholderPassword() } })
@@ -480,8 +499,10 @@ describe("Codexify Chrome side panel", () => {
       returnPresentation({ accentToken: "violet", displayName: "Prior Account" })
     })
     expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /Accent colour: Default/i })).toBeVisible()
-    expect(screen.queryByText("Prior Account")).not.toBeInTheDocument()
+    const settings = openConnectionSettings()
+    expect(settings.getByRole("combobox", { name: "Message accent" })).toHaveValue("default")
+    expect(settings.queryByText("Prior Account")).not.toBeInTheDocument()
+    fireEvent.click(settings.getByRole("button", { name: "Close connection settings" }))
     fireEvent.click(screen.getByRole("button", { name: /Existing thread/ }))
     expect(screen.queryByText("Prior account project")).not.toBeInTheDocument()
   })
@@ -503,7 +524,7 @@ describe("Codexify Chrome side panel", () => {
     )
     render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={apiFactory} now={fixedNow} />)
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
-    fireEvent.change(screen.getByLabelText("Message Codexify"), { target: { value: "Old window draft" } })
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "Old window draft" } })
 
     await act(async () => {
       await storage.save(nextProfile, null, savedProfile().connectionId)
@@ -511,7 +532,7 @@ describe("Codexify Chrome side panel", () => {
     })
     expect(await screen.findByText("New activation transcript")).toBeVisible()
     expect(previousApi.close).toHaveBeenCalledOnce()
-    expect(screen.getByLabelText("Message Codexify")).toHaveValue("")
+    expect(screen.getByLabelText("Message Guardian")).toHaveValue("")
   })
 
   it("keeps an unreachable private server failed without fallback", async () => {
@@ -631,13 +652,15 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    expect(await screen.findByText("Project Atlas")).toBeVisible()
-    expect(screen.getByText("Openai")).toBeVisible()
+    fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
+    const drawer = within(screen.getByRole("dialog", { name: "Conversations" }))
+    fireEvent.click(drawer.getByText("Thread details"))
+    expect(within(screen.getByLabelText("Selected thread context")).getByText("Project Atlas")).toBeVisible()
+    expect(within(screen.getByLabelText("Selected thread context")).getByText("Openai")).toBeVisible()
     expect(screen.getByText("canonical-provider")).toBeVisible()
     expect(screen.getByText("canonical-model")).toBeVisible()
     expect(screen.queryByText("override-provider")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: /Existing thread/ }))
     const projectScope = screen.getByLabelText("Project scope")
     expect(screen.getByRole("option", { name: "Project Atlas" })).toBeVisible()
     fireEvent.change(projectScope, { target: { value: "12" } })
@@ -650,7 +673,7 @@ describe("Codexify Chrome side panel", () => {
       })
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "New Chat" }))
+    fireEvent.click(drawer.getByRole("button", { name: "New Chat" }))
     await waitFor(() => {
       expect(api.createThread).toHaveBeenCalledWith("New Chat", 12)
     })
@@ -691,7 +714,7 @@ describe("Codexify Chrome side panel", () => {
         originSystem: "anthropic",
       })
     })
-    expect(await screen.findByRole("button", { name: "Imported conversation" })).toBeVisible()
+    expect(await screen.findByRole("button", { name: /Imported conversation/ })).toBeVisible()
   })
 
   it("loads later pages without duplicates and retains selected-thread truth across a scope reset", async () => {
@@ -719,8 +742,12 @@ describe("Codexify Chrome side panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
     fireEvent.click(screen.getByRole("button", { name: "Load more" }))
-    expect(await screen.findByRole("button", { name: "Later conversation" })).toBeVisible()
-    expect(screen.getAllByRole("button", { name: "Existing thread" })).toHaveLength(2)
+    const drawer = within(screen.getByRole("dialog", { name: "Conversations" }))
+    expect(await drawer.findByRole("button", { name: /Later conversation/ })).toBeVisible()
+    const selected = drawer.getByRole("button", { name: /Existing thread/ })
+    expect(selected).toHaveAttribute("aria-current", "true")
+    expect(within(selected).getByText("Unfiled")).toBeVisible()
+    expect(drawer.getAllByRole("button", { name: /Existing thread/ })).toHaveLength(1)
     expect(api.listThreads).toHaveBeenLastCalledWith({ limit: 50, offset: 50 })
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument()
 
@@ -732,7 +759,8 @@ describe("Codexify Chrome side panel", () => {
         projectId: 12,
       })
     })
-    expect(screen.getByRole("button", { name: /Existing thread/ })).toBeVisible()
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: /Existing thread/ })).toBeVisible()
+    fireEvent.click(drawer.getByText("Thread details"))
     expect(screen.getByLabelText("Selected thread context")).toBeVisible()
   })
 
@@ -747,7 +775,9 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    expect(await screen.findByLabelText("Selected thread context")).toBeVisible()
+    fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
+    fireEvent.click(screen.getByText("Thread details"))
+    expect(screen.getByLabelText("Selected thread context")).toBeVisible()
     expect(screen.getAllByText("Unspecified")).toHaveLength(2)
   })
 
@@ -781,7 +811,7 @@ describe("Codexify Chrome side panel", () => {
     )
 
     const card = await screen.findByTestId("side-panel-intervention")
-    const composer = screen.getByLabelText("Message Codexify")
+    const composer = screen.getByLabelText("Message Guardian")
     expect(screen.getByText("Guardian needs your approval")).toBeVisible()
     expect(screen.queryByText("Run: run_7")).not.toBeInTheDocument()
     expect(
@@ -872,7 +902,7 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const composer = await screen.findByLabelText("Message Codexify")
+    const composer = await screen.findByLabelText("Message Guardian")
     fireEvent.change(composer, { target: { value: "Do something else" } })
     fireEvent.keyDown(composer, { key: "Enter" })
     expect(api.approveBrowserApproval).not.toHaveBeenCalled()
@@ -930,7 +960,7 @@ describe("Codexify Chrome side panel", () => {
 
     expect(await screen.findByTestId("side-panel-intervention")).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: /Existing thread/ }))
-    fireEvent.click(screen.getByRole("button", { name: "Second thread" }))
+    fireEvent.click(screen.getByRole("button", { name: /Second thread/ }))
 
     await waitFor(() => {
       expect(screen.queryByTestId("side-panel-intervention")).not.toBeInTheDocument()
@@ -971,6 +1001,24 @@ describe("Codexify Chrome side panel", () => {
     expect(userArticle!.querySelector("p")).toBeTruthy()
   })
 
+  it("keeps multiline input and IME confirmation separate from keyboard submission", async () => {
+    const { storage } = memoryStorage(savedProfile())
+    const api = apiMock()
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={() => api} now={fixedNow} />)
+
+    const composer = await screen.findByRole("textbox", { name: "Message Guardian" })
+    await waitFor(() => expect(composer).toBeEnabled())
+    fireEvent.change(composer, { target: { value: "First line\nSecond line" } })
+    expect(fireEvent.keyDown(composer, { key: "Enter", shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(composer, { key: "Enter", isComposing: true })).toBe(true)
+    expect(api.persistUserMessage).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(composer, { key: "Enter" })
+    await waitFor(() => {
+      expect(api.persistUserMessage).toHaveBeenCalledExactlyOnceWith(7, "First line\nSecond line")
+    })
+  })
+
   it("rejects an empty composer submission without calling the backend", async () => {
     const { storage } = memoryStorage(savedProfile())
     const api = apiMock()
@@ -984,7 +1032,7 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const composer = await screen.findByLabelText("Message Codexify")
+    const composer = await screen.findByLabelText("Message Guardian")
     fireEvent.change(composer, { target: { value: "   " } })
     fireEvent.submit(composer.closest("form") as HTMLFormElement)
 
@@ -1017,7 +1065,7 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const composer = await screen.findByLabelText("Message Codexify")
+    const composer = await screen.findByLabelText("Message Guardian")
     fireEvent.change(composer, { target: { value: "Run one private completion" } })
     fireEvent.submit(composer.closest("form") as HTMLFormElement)
 
@@ -1080,7 +1128,7 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const composer = await screen.findByLabelText("Message Codexify")
+    const composer = await screen.findByLabelText("Message Guardian")
     fireEvent.change(composer, { target: { value: "Run guarded work" } })
     fireEvent.submit(composer.closest("form") as HTMLFormElement)
     expect(await screen.findByText("Completion accepted")).toBeVisible()
@@ -1118,7 +1166,7 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const composer = await screen.findByLabelText("Message Codexify")
+    const composer = await screen.findByLabelText("Message Guardian")
     fireEvent.change(composer, { target: { value: "Cancel this private completion" } })
     fireEvent.submit(composer.closest("form") as HTMLFormElement)
 
@@ -1157,9 +1205,8 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    const switcher = await screen.findByRole("button", { name: /Existing thread/ })
-    fireEvent.click(switcher)
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }))
+    await screen.findByRole("button", { name: /Existing thread/ })
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Disconnect" }))
 
     expect(await screen.findByRole("heading", { name: "Connect your private runtime" })).toBeVisible()
     expect(memory.storage.clear).toHaveBeenCalledTimes(1)
@@ -1183,8 +1230,8 @@ describe("Codexify Chrome side panel", () => {
       />,
     )
 
-    fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }))
+    await screen.findByRole("button", { name: /Existing thread/ })
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Disconnect" }))
 
     expect(await screen.findByRole("heading", { name: "Connect your private runtime" })).toBeVisible()
     expect(api.logout).toHaveBeenCalledTimes(1)
@@ -1279,18 +1326,12 @@ describe("Codexify Chrome side panel", () => {
     // Wait for the connected shell.
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
 
-    // Open the accent picker.
-    const swatchButton = screen.getByRole("button", { name: /Accent colour:/i })
-    expect(swatchButton).toBeVisible()
-    fireEvent.click(swatchButton)
-
-    // All accent choices should be visible.
-    expect(screen.getByRole("option", { name: "Default" })).toBeVisible()
-    expect(screen.getByRole("option", { name: "Violet" })).toBeVisible()
-    expect(screen.getByRole("option", { name: "Amber" })).toBeVisible()
-
-    // Select violet.
-    fireEvent.click(screen.getByRole("option", { name: "Violet" }))
+    const settings = openConnectionSettings()
+    const accent = settings.getByRole("combobox", { name: "Message accent" })
+    expect(accent).toHaveValue("default")
+    expect(settings.getByRole("option", { name: "Violet" })).toBeInTheDocument()
+    expect(settings.getByRole("option", { name: "Amber" })).toBeInTheDocument()
+    fireEvent.change(accent, { target: { value: "violet" } })
 
     // The API should have been called to persist the choice.
     await waitFor(() => {
@@ -1316,9 +1357,8 @@ describe("Codexify Chrome side panel", () => {
 
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
 
-    // Open picker, select rose.
-    fireEvent.click(screen.getByRole("button", { name: /Accent colour:/i }))
-    fireEvent.click(screen.getByRole("option", { name: "Rose" }))
+    const accent = openConnectionSettings().getByRole("combobox", { name: "Message accent" })
+    fireEvent.change(accent, { target: { value: "rose" } })
 
     // Save error should appear.
     expect(await screen.findByText(/Accent not saved/)).toBeVisible()

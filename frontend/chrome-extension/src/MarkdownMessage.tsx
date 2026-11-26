@@ -1,4 +1,4 @@
-import { type ComponentProps, type ElementType, useMemo } from "react"
+import { type ComponentProps, useMemo } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
@@ -68,11 +68,19 @@ function safeComponents(): ComponentProps<typeof ReactMarkdown>["components"] {
 
     // Wrap fenced code in a container class so CSS can give it a
     // contained surface and horizontal scroll.
-    pre({ children, ...rest }: any) {
+    pre({ children, node: _node, ...rest }) {
       return (
-        <pre className="md-code-block" {...rest}>
+        <pre {...rest} className="md-code-block" tabIndex={0} aria-label="Code block">
           {children}
         </pre>
+      )
+    },
+
+    table({ children, node: _node, ...rest }) {
+      return (
+        <div className="md-table-scroll" role="region" aria-label="Scrollable table" tabIndex={0}>
+          <table {...rest}>{children}</table>
+        </div>
       )
     },
 
