@@ -32,6 +32,16 @@ describe("ChatBubble", () => {
     vi.restoreAllMocks();
   });
 
+  it("renders an inline GitHub Link tag and preserves the code example", () => {
+    const tag = '<Link url="https://github.com/u2ku/GENESIS" title="u2ku/GENESIS"/>';
+    render(<ChatBubble isGuardian message={{
+      id: "repo", authorId: "bot", authorName: "Guardian", createdAt: Date.now(),
+      content: "I opened " + tag + " and found it. Example: `" + tag + "`.",
+    }} />);
+    expect(screen.getByRole("link", { name: "u2ku/GENESIS" })).toHaveAttribute("href", "https://github.com/u2ku/GENESIS");
+    expect(screen.getByText(tag, { selector: "code" })).toBeInTheDocument();
+  });
+
   it("renders a Markdown comparison as a table with separate headers and cells", () => {
     render(<ChatBubble isGuardian message={{
       id: "comparison", authorId: "bot", authorName: "Guardian", createdAt: Date.now(),

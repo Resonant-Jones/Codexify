@@ -249,6 +249,7 @@ type MarkdownNode = {
   type?: string;
   value?: unknown;
   children?: MarkdownNode[];
+  url?: string;
 };
 
 const normalizeAssistantProse = (value: string) => {
@@ -263,12 +264,40 @@ const normalizeAssistantProse = (value: string) => {
     .replace(/\\to/g, "→");
 };
 
+// Some transcripts encode GitHub references as a single self-closing Link tag.
+function githubLinkNode(raw: string): MarkdownNode | undefined {
+  if (!/^<Link(?:\s+(?:url|title)\s*=\s*(?:"[^"<>]*"|'[^'<>]*')){1,2}\s*\/>$/u.test(raw)) return;
+  const fields = new Map<string, string>();
+  for (const [, name, double, single] of raw.matchAll(/\s+(url|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
+    if (fields.has(name)) return;
+    fields.set(name, (double ?? single).replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&amp;/g, "&"));
+  }
+  const href = fields.get("url");
+  if (!href) return;
+  try {
+    const url = new URL(href);
+    if (url.origin !== "https://github.com" || url.username || url.password) return;
+    return { type: "link", url: url.href, children: [{ type: "text", value: fields.get("title")?.trim() || url.href }] };
+  } catch {
+    return;
+  }
+}
+
 const remarkNormalizeAssistantProse = () => (tree: MarkdownNode) => {
-  const walk = (node: MarkdownNode) => {
+  const walk = (node: MarkdownNode, insideLink = false) => {
     if (node.type === "text" && typeof node.value === "string") {
       node.value = normalizeAssistantProse(node.value);
     }
-    node.children?.forEach(walk);
+    const nestedLink = insideLink || node.type === "link" || node.type === "linkReference";
+    if (node.children) {
+      node.children = node.children.map((child) => {
+        if (!nestedLink && child.type === "html" && typeof child.value === "string") {
+          return githubLinkNode(child.value) ?? child;
+        }
+        walk(child, nestedLink);
+        return child;
+      });
+    }
   };
 
   walk(tree);

@@ -30,6 +30,20 @@ function Transcript() {
   return <ChatView threadId={7} {...chat} />;
 }
 
+it("renders a GitHub repository reference in an imported fallback transcript", async () => {
+  const fallbackMarkdown = 'I opened <Link url="https://github.com/u2ku/GENESIS" title="u2ku/GENESIS"/> and found it.';
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content: "Archived source",
+    metadata: { origin: "chatgpt_import", raw_message: { metadata: { model_dil_v2: { fallbackMarkdown } } } },
+  }] } });
+  render(<Transcript />);
+  await waitFor(() => {
+    const repo = screen.getByRole("link", { name: "u2ku/GENESIS" });
+    expect(repo).toHaveAttribute("href", "https://github.com/u2ku/GENESIS");
+    expect(repo.parentElement).toHaveTextContent("I opened u2ku/GENESIS and found it.");
+  });
+});
+
 it("renders a chart in place from an imported API message and exposes its saved values", async () => {
   vi.stubEnv("VITE_GENERATIVE_UI", "true");
   const marker = anchor('{"charts_widget_v2":{"id":"trend"}}');
