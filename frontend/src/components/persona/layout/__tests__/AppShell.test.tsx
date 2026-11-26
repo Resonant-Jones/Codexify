@@ -2004,6 +2004,8 @@ describe("AppShell workspace drawer shell", () => {
     const splitWidth = screen.getByRole("separator", { name: "Resize Chat and Workspace" });
     fireEvent.keyDown(splitWidth, { key: "ArrowLeft" });
     const preferred = splitWidth.getAttribute("aria-valuenow");
+    expect(screen.getByTestId("workspace-primary-pane")).toHaveStyle({ flexGrow: "1" });
+    expect(Math.round(parseFloat(screen.getByTestId("workspace-drawer-pane").style.flexBasis))).toBe(Number(preferred));
     // Sidebar has already yielded. Hover and focus alone must not select Workspace.
     fireEvent.mouseOver(item);
     fireEvent.focus(item);

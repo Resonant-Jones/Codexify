@@ -3085,7 +3085,7 @@ export default function AppShell({
       : {
           display: canvasPane === "workspace" ? "none" : undefined,
           flexBasis: docked ? 0 : primaryPaneBasis,
-          flexGrow: canvasPane ? 1 : primaryPaneRatio,
+          flexGrow: docked || canvasPane ? 1 : primaryPaneRatio,
           flexShrink: 1,
           minWidth: docked ? 0 : primaryPaneMinWidth,
           minHeight: 0,
