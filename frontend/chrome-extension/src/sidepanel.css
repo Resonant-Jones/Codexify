@@ -26,7 +26,7 @@ body {
   --material: var(--panel-sheet);
   --material-shadow: color-mix(in srgb, black 25%, transparent);
   --canvas-direction: to bottom;
-  --canvas-edge: color-mix(in oklab, var(--panel-bg) 76%, var(--accent));
+  --canvas-edge: color-mix(in oklab, var(--panel-bg) 76%, var(--user-accent-focus, var(--accent)));
   --accent-weak: color-mix(in oklab, var(--accent) 35%, var(--panel-sheet));
 
   overflow: hidden;
@@ -59,7 +59,7 @@ body {
     --danger-text: color-mix(in oklab, var(--danger-pigment) 44%, CanvasText);
     --material-shadow: color-mix(in srgb, black 13%, transparent);
     --canvas-direction: to top;
-    --canvas-edge: color-mix(in oklab, var(--panel-bg) 66%, var(--accent-strong));
+    --canvas-edge: color-mix(in oklab, var(--panel-bg) 66%, var(--user-accent-focus, var(--accent-strong)));
 
     color-scheme: light;
   }
@@ -569,23 +569,13 @@ textarea:focus-visible {
   max-inline-size: 87%;
   align-self: flex-end;
   padding: var(--card-pad);
-  border: 1px solid var(--chip-border);
+  border: 1px solid var(--panel-border);
   border-radius: var(--radius-tile);
-  background: linear-gradient(145deg, var(--surface-hover), transparent 75%), var(--panel-sheet);
-  box-shadow: inset 0 0 0 calc(var(--bezel) / 2) var(--surface-soft);
-}
-
-.message--user.message--accented {
-  --message-tint: var(--user-accent-focus, var(--accent));
-  border-color: color-mix(in srgb, var(--message-tint) 46%, var(--chip-border));
-  background: linear-gradient(
-    145deg, color-mix(in oklab, var(--message-tint) 9%, var(--panel-sheet)), var(--panel-sheet) 76%
-  );
-  box-shadow: inset 0 0 0 calc(var(--bezel) / 2) color-mix(in srgb, var(--message-tint) 15%, transparent);
-}
-
-.message--user.message--accented .message-role {
-  color: color-mix(in oklab, var(--message-tint) 24%, var(--text));
+  background: linear-gradient(145deg, var(--surface-soft), transparent 75%), var(--panel-sheet);
+  box-shadow:
+    inset 0 0 0 calc(var(--bezel) / 2) var(--chip-bg),
+    inset 0 0 var(--frame) calc(var(--bezel) / 2) var(--material-shadow),
+    0 var(--frame) var(--frame) var(--material-shadow);
 }
 
 .message--assistant {
@@ -1420,6 +1410,12 @@ textarea:focus-visible {
 @media (min-width: 480px) {
   .message--user {
     max-inline-size: 72%;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .message--user {
+    background: var(--panel-sheet);
   }
 }
 

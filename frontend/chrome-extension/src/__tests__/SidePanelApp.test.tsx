@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { USER_ACCENT_CSS_VARS } from "../../../src/contracts/userAccentTokens"
 import { CodexifyApiError } from "../codexifyExtensionApi"
 import { SidePanelApp } from "../SidePanelApp"
 import {
@@ -410,7 +411,7 @@ describe("Codexify Chrome side panel", () => {
     expect(await screen.findByText("Second account transcript")).toBeVisible()
     expect(screen.getByLabelText("Message Guardian")).toHaveValue("")
     const settings = openConnectionSettings()
-    expect(settings.getByRole("combobox", { name: "Message accent" })).toHaveValue("blue")
+    expect(settings.getByRole("combobox", { name: "Workspace accent" })).toHaveValue("blue")
     expect(settings.getByText("Second Account")).toBeVisible()
     expect(within(screen.getByRole("banner")).queryByText("Second Account")).not.toBeInTheDocument()
     expect(screen.getAllByText("Guardian")).toHaveLength(2)
@@ -500,7 +501,7 @@ describe("Codexify Chrome side panel", () => {
     })
     expect(screen.queryByText(/Persisted assistant reply/)).not.toBeInTheDocument()
     const settings = openConnectionSettings()
-    expect(settings.getByRole("combobox", { name: "Message accent" })).toHaveValue("default")
+    expect(settings.getByRole("combobox", { name: "Workspace accent" })).toHaveValue("default")
     expect(settings.queryByText("Prior Account")).not.toBeInTheDocument()
     fireEvent.click(settings.getByRole("button", { name: "Close connection settings" }))
     fireEvent.click(screen.getByRole("button", { name: /Existing thread/ }))
@@ -1296,12 +1297,10 @@ describe("Codexify Chrome side panel", () => {
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
     expect(api.getUserProfile).toHaveBeenCalledTimes(1)
 
-    // The default accent means no accented class on user messages.
-    const userArticle = document.querySelector('[data-message-id="message-user"]')
-    expect(userArticle?.classList.contains("message--accented")).toBe(false)
+    expect(document.documentElement.style.getPropertyValue("--user-accent-focus")).toBe("")
   })
 
-  it("applies a non-default accent to user messages", async () => {
+  it("hydrates a non-default workspace accent while keeping messages in their role styles", async () => {
     const { storage } = memoryStorage(savedProfile())
     const api = apiMock({ getUserProfile: vi.fn(async () => ({ accentToken: "violet", displayName: null })) })
 
@@ -1316,13 +1315,12 @@ describe("Codexify Chrome side panel", () => {
 
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
 
-    // User message should have the accented class.
-    const userArticle = document.querySelector('[data-message-id="message-user"]')
-    expect(userArticle?.classList.contains("message--accented")).toBe(true)
-
-    // Assistant message should remain neutral.
-    const assistantArticle = document.querySelector('[data-message-id="message-assistant"]')
-    expect(assistantArticle?.classList.contains("message--accented")).toBe(false)
+    expect(document.documentElement.style.getPropertyValue("--user-accent-focus"))
+      .toBe(USER_ACCENT_CSS_VARS.violet["--user-accent-focus"])
+    expect(document.querySelector('[data-message-id="message-user"]'))
+      .toHaveClass("message", "message--user", { exact: true })
+    expect(document.querySelector('[data-message-id="message-assistant"]'))
+      .toHaveClass("message", "message--assistant", { exact: true })
   })
 
   it("falls back to default accent when profile read fails", async () => {
@@ -1344,9 +1342,7 @@ describe("Codexify Chrome side panel", () => {
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
     expect(api.getUserProfile).toHaveBeenCalledTimes(1)
 
-    // Default accent means no accented class.
-    const userArticle = document.querySelector('[data-message-id="message-user"]')
-    expect(userArticle?.classList.contains("message--accented")).toBe(false)
+    expect(document.documentElement.style.getPropertyValue("--user-accent-focus")).toBe("")
   })
 
   it("shows the accent selector and can change the accent", async () => {
@@ -1366,7 +1362,7 @@ describe("Codexify Chrome side panel", () => {
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
 
     const settings = openConnectionSettings()
-    const accent = settings.getByRole("combobox", { name: "Message accent" })
+    const accent = settings.getByRole("combobox", { name: "Workspace accent" })
     expect(accent).toHaveValue("default")
     expect(settings.getByRole("option", { name: "Violet" })).toBeInTheDocument()
     expect(settings.getByRole("option", { name: "Amber" })).toBeInTheDocument()
@@ -1396,15 +1392,14 @@ describe("Codexify Chrome side panel", () => {
 
     expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
 
-    const accent = openConnectionSettings().getByRole("combobox", { name: "Message accent" })
+    const accent = openConnectionSettings().getByRole("combobox", { name: "Workspace accent" })
     fireEvent.change(accent, { target: { value: "rose" } })
 
     // Save error should appear.
     expect(await screen.findByText(/Accent not saved/)).toBeVisible()
 
-    // The accent should remain on default (rolled back).
-    const userArticle = document.querySelector('[data-message-id="message-user"]')
-    expect(userArticle?.classList.contains("message--accented")).toBe(false)
+    expect(accent).toHaveValue("default")
+    expect(document.documentElement.style.getPropertyValue("--user-accent-focus")).toBe("")
   })
 
   it("does not persist the accent to Chrome storage", async () => {

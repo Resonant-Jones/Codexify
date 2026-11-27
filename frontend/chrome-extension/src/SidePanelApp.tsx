@@ -1946,7 +1946,7 @@ export function SidePanelApp({
               ) : null}
             </dl>
             <label className="connection-appearance">
-              <span>Message accent</span>
+              <span>Workspace accent</span>
               <select
                 value={accentToken}
                 disabled={connectionState !== "ready"}
@@ -2035,7 +2035,7 @@ export function SidePanelApp({
             {visibleMessages.map((message) => (
               <article
                 key={message.id}
-                className={`message message--${message.role}${message.role === "user" && accentToken !== "default" ? " message--accented" : ""}`}
+                className={`message message--${message.role}`}
                 data-message-id={message.id}
               >
                 <span className="message-role">{message.role === "assistant" ? GUARDIAN_NAME : "You"}</span>
