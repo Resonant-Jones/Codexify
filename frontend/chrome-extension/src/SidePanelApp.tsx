@@ -77,6 +77,7 @@ type MessageLoadState = "idle" | "loading" | "ready" | "failed"
 type ProfileSyncState = "idle" | "loading" | "ready" | "failed"
 type InterventionDecisionAction = "approve" | "deny"
 type PanelSheetName = "threads" | "connection"
+type DrawerDisclosure = "project" | "origin" | "details"
 
 const GUARDIAN_NAME = "Guardian"
 
@@ -364,6 +365,11 @@ const PANEL_ICON_PATHS = {
   newChat: "M12 5H5v14h14v-7 M10 14l1-4 7-7 3 3-7 7-4 1z",
   close: "m6 6 12 12 M18 6 6 18",
   send: "M12 20V4 M5 11l7-7 7 7",
+  folder: "M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  chevron: "m6 9 6 6 6-6",
+  filter: "M4 6h16 M7 12h10 M10 18h4",
+  info: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18 M12 11v5 M12 8h.01",
+  check: "m5 12 4 4L19 6",
 } as const
 
 function PanelIcon({ name, size = 18 }: {
@@ -383,19 +389,27 @@ function PanelSheet({
   className,
   title,
   onDismiss,
+  onEscape = onDismiss,
+  headerActions,
   children,
 }: {
   id: string
   className: string
   title: string
   onDismiss(): void
+  onEscape?(): void
+  headerActions?: ReactNode
   children: ReactNode
 }): React.JSX.Element {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current
-    if (dialog && !dialog.open) dialog.showModal()
+    if (dialog && !dialog.open) {
+      dialog.showModal()
+      closeButtonRef.current?.focus()
+    }
     return () => {
       if (dialog?.open) dialog.close()
     }
@@ -409,7 +423,7 @@ function PanelSheet({
       aria-labelledby={`${id}-title`}
       onCancel={(event) => {
         event.preventDefault()
-        onDismiss()
+        onEscape()
       }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return
@@ -420,9 +434,12 @@ function PanelSheet({
     >
       <div className="drawer-heading">
         <h2 id={`${id}-title`}>{title}</h2>
-        <button className="icon-button" type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={onDismiss}>
-          <PanelIcon name="close" />
-        </button>
+        <div className="drawer-heading__actions">
+          {headerActions}
+          <button ref={closeButtonRef} className="icon-button" type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={onDismiss}>
+            <PanelIcon name="close" />
+          </button>
+        </div>
       </div>
       {children}
     </dialog>
@@ -458,6 +475,7 @@ export function SidePanelApp({
   const [threadsHasMore, setThreadsHasMore] = useState(false)
   const [threadsLoadingMore, setThreadsLoadingMore] = useState(false)
   const [openSheet, setOpenSheet] = useState<PanelSheetName | null>(null)
+  const [drawerDisclosure, setDrawerDisclosure] = useState<DrawerDisclosure | null>(null)
   const [messages, setMessages] = useState<CodexifyMessage[]>([])
   const [messageLoadState, setMessageLoadState] = useState<MessageLoadState>("idle")
   const [composerValue, setComposerValue] = useState("")
@@ -484,6 +502,8 @@ export function SidePanelApp({
   const activeTaskStopRef = useRef<(() => void) | null>(null)
   const messageEndRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
+  const drawerDisclosureRef = useRef<HTMLDivElement | null>(null)
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null)
   const interventionLoadVersionRef = useRef(0)
   const interventionDecisionInFlightRef = useRef(false)
   const selectedThreadIdRef = useRef<number | null>(null)
@@ -493,6 +513,17 @@ export function SidePanelApp({
   useEffect(() => {
     selectedThreadIdRef.current = selectedThreadId
   }, [selectedThreadId])
+
+  useLayoutEffect(() => {
+    const disclosure = drawerDisclosureRef.current
+    if (!drawerDisclosure || !disclosure) return
+    const focusTarget = disclosure.querySelector("button") ?? disclosure
+    focusTarget.focus()
+  }, [drawerDisclosure, openSheet])
+
+  const projectScopeLabel = selectedProjectId === null
+    ? "All projects"
+    : projects.find((project) => project.id === selectedProjectId)?.name ?? "Project"
 
   const selectedThread = useMemo(
     () => threads.find((thread) => thread.id === selectedThreadId)
@@ -1216,6 +1247,16 @@ export function SidePanelApp({
     setOpenSheet(null)
   }
 
+  const toggleDrawerDisclosure = (disclosure: DrawerDisclosure, trigger: HTMLButtonElement): void => {
+    drawerTriggerRef.current = trigger
+    setDrawerDisclosure((current) => current === disclosure ? null : disclosure)
+  }
+
+  const closeDrawerDisclosure = (): void => {
+    setDrawerDisclosure(null)
+    drawerTriggerRef.current?.focus()
+  }
+
   const selectThread = async (threadId: number): Promise<void> => {
     const api = apiRef.current
     if (!api || connectionState !== "ready" || threadId === selectedThreadId) {
@@ -1688,7 +1729,10 @@ export function SidePanelApp({
           aria-expanded={openSheet === "threads"}
           aria-haspopup="dialog"
           aria-controls="thread-drawer"
-          onClick={() => setOpenSheet("threads")}
+          onClick={() => {
+            setDrawerDisclosure(null)
+            setOpenSheet("threads")
+          }}
           disabled={completionPending}
         >
           <PanelIcon name="conversations" size={19} />
@@ -1727,52 +1771,129 @@ export function SidePanelApp({
       </header>
 
       {openSheet === "threads" ? (
-        <PanelSheet id="thread-drawer" className="panel-sheet thread-drawer" title="Conversations" onDismiss={closeSheet}>
-          <div className="thread-scopes">
-            <label>
-              <span>Project</span>
-              <select
-                aria-label="Project scope"
-                value={selectedProjectId ?? ""}
-                onChange={(event) => {
-                  const projectId = Number(event.target.value)
-                  void changeProjectScope(
-                    Number.isInteger(projectId) && projectId > 0 ? projectId : null,
-                  )
-                }}
+        <PanelSheet
+          id="thread-drawer"
+          className="panel-sheet thread-drawer"
+          title="Conversations"
+          onDismiss={closeSheet}
+          onEscape={drawerDisclosure ? closeDrawerDisclosure : closeSheet}
+          headerActions={
+            <>
+              {selectedThread ? (
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label="Thread details"
+                  aria-controls="drawer-details"
+                  aria-expanded={drawerDisclosure === "details"}
+                  title="Thread details"
+                  onClick={(event) => toggleDrawerDisclosure("details", event.currentTarget)}
+                >
+                  <PanelIcon name="info" />
+                </button>
+              ) : null}
+              <button
+                className="icon-button new-chat-button"
+                type="button"
+                aria-label="New Chat"
+                title="New Chat"
+                onClick={() => void handleNewChat()}
+                disabled={operationBusy || completionPending || connectionState !== "ready"}
               >
-                <option value="">All projects</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>{project.name}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>Origin</span>
-              <select
-                aria-label="Conversation origin"
-                value={selectedOriginSystem ?? ""}
-                onChange={(event) => {
-                  const originSystem = event.target.value
-                  void changeOriginScope(
-                    CONVERSATION_ORIGIN_SYSTEMS.includes(
-                      originSystem as ConversationOriginSystem,
-                    )
-                      ? originSystem as ConversationOriginSystem
-                      : null,
-                  )
-                }}
+                <PanelIcon name="newChat" />
+              </button>
+            </>
+          }
+        >
+          <div className="drawer-tools">
+            <div className="drawer-scopes">
+              <button
+                className="drawer-project"
+                type="button"
+                aria-label={`Project: ${projectScopeLabel}`}
+                aria-controls="drawer-project"
+                aria-expanded={drawerDisclosure === "project"}
+                title={projectScopeLabel}
+                onClick={(event) => toggleDrawerDisclosure("project", event.currentTarget)}
               >
-                <option value="">All origins</option>
-                {CONVERSATION_ORIGIN_SYSTEMS.map((originSystem) => (
-                  <option key={originSystem} value={originSystem}>
-                    {originLabel(originSystem)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <PanelIcon name="folder" size={16} />
+                <span>{projectScopeLabel}</span>
+                <PanelIcon name="chevron" size={13} />
+              </button>
+              <button
+                className="drawer-origin"
+                type="button"
+                aria-label={selectedOriginSystem ? `Filter by origin: ${originLabel(selectedOriginSystem)}` : "Filter by origin"}
+                aria-controls="drawer-origin"
+                aria-expanded={drawerDisclosure === "origin"}
+                data-filtered={selectedOriginSystem !== null}
+                onClick={(event) => toggleDrawerDisclosure("origin", event.currentTarget)}
+              >
+                <PanelIcon name="filter" size={16} />
+                <span>{selectedOriginSystem ? originLabel(selectedOriginSystem) : "Origin"}</span>
+              </button>
+            </div>
+            {drawerDisclosure ? (
+              <div
+                id={`drawer-${drawerDisclosure}`}
+                className="drawer-disclosure"
+                ref={drawerDisclosureRef}
+                role={drawerDisclosure === "details" ? "region" : undefined}
+                aria-label={drawerDisclosure === "details" ? "Thread details" : undefined}
+                tabIndex={-1}
+              >
+                {drawerDisclosure === "project" ? (
+                  <div className="drawer-options" role="group" aria-label="Project scope">
+                    {[{ id: null, name: "All projects" }, ...projects].map(({ id, name }) => (
+                      <button
+                        key={id ?? "all"}
+                        type="button"
+                        aria-pressed={id === selectedProjectId}
+                        onClick={() => {
+                          closeDrawerDisclosure()
+                          void changeProjectScope(id)
+                        }}
+                      >
+                        <span>{name}</span>
+                        {id === selectedProjectId ? <PanelIcon name="check" size={15} /> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {drawerDisclosure === "origin" ? (
+                  <div className="drawer-options" role="group" aria-label="Conversation origin">
+                    {[null, ...CONVERSATION_ORIGIN_SYSTEMS].map((origin) => (
+                      <button
+                        key={origin ?? "all"}
+                        type="button"
+                        aria-pressed={origin === selectedOriginSystem}
+                        onClick={() => {
+                          closeDrawerDisclosure()
+                          void changeOriginScope(origin)
+                        }}
+                      >
+                        <span>{origin === null ? "All origins" : originLabel(origin)}</span>
+                        {origin === selectedOriginSystem ? <PanelIcon name="check" size={15} /> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {drawerDisclosure === "details" && selectedThread ? (
+                  <div className="drawer-thread-details">
+                    <p>{selectedThread.title}</p>
+                    <dl className="panel-facts" aria-label="Selected thread context">
+                      {selectedMetadata.map(({ label, value }) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
-
           <div className="thread-list">
             {threadsLoading ? <p className="list-state">Loading threads…</p> : null}
             {!threadsLoading && threads.length === 0 ? (
@@ -1792,7 +1913,6 @@ export function SidePanelApp({
                     <small>{thread.projectName ?? "Unfiled"}</small>
                   ) : null}
                 </span>
-                {thread.id === selectedThreadId ? <span aria-hidden="true">•</span> : null}
               </button>
             ))}
             {threadsHasMore ? (
@@ -1805,30 +1925,6 @@ export function SidePanelApp({
                 {threadsLoadingMore ? "Loading more…" : "Load more"}
               </button>
             ) : null}
-          </div>
-          <div className="thread-drawer__footer">
-            {selectedThread ? (
-              <details className="thread-details">
-                <summary>Thread details</summary>
-                <dl className="panel-facts" aria-label="Selected thread context">
-                  {selectedMetadata.map(({ label, value }) => (
-                    <div key={label}>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </details>
-            ) : null}
-            <button
-              className="quiet-button drawer-new-chat"
-              type="button"
-              onClick={() => void handleNewChat()}
-              disabled={operationBusy || completionPending || connectionState !== "ready"}
-            >
-              <PanelIcon name="newChat" size={16} />
-              New Chat
-            </button>
           </div>
         </PanelSheet>
       ) : null}

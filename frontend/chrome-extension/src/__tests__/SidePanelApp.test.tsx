@@ -654,16 +654,21 @@ describe("Codexify Chrome side panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
     const drawer = within(screen.getByRole("dialog", { name: "Conversations" }))
-    fireEvent.click(drawer.getByText("Thread details"))
+    fireEvent.click(drawer.getByRole("button", { name: "Thread details" }))
     expect(within(screen.getByLabelText("Selected thread context")).getByText("Project Atlas")).toBeVisible()
     expect(within(screen.getByLabelText("Selected thread context")).getByText("Openai")).toBeVisible()
     expect(screen.getByText("canonical-provider")).toBeVisible()
     expect(screen.getByText("canonical-model")).toBeVisible()
     expect(screen.queryByText("override-provider")).not.toBeInTheDocument()
 
-    const projectScope = screen.getByLabelText("Project scope")
-    expect(screen.getByRole("option", { name: "Project Atlas" })).toBeVisible()
-    fireEvent.change(projectScope, { target: { value: "12" } })
+    const projectScope = drawer.getByRole("button", { name: "Project: All projects" })
+    fireEvent.click(projectScope)
+    const projects = within(drawer.getByRole("group", { name: "Project scope" }))
+    expect(projects.getByRole("button", { name: "All projects" })).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(projects.getByRole("button", { name: "Project Atlas" }))
+    expect(projectScope).toHaveAccessibleName("Project: Project Atlas")
+    expect(projectScope).toHaveFocus()
+    expect(drawer.queryByRole("group", { name: "Project scope" })).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(api.listThreads).toHaveBeenLastCalledWith({
@@ -703,9 +708,12 @@ describe("Codexify Chrome side panel", () => {
     )
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
-    fireEvent.change(screen.getByLabelText("Conversation origin"), {
-      target: { value: "anthropic" },
-    })
+    const originFilter = screen.getByRole("button", { name: "Filter by origin" })
+    fireEvent.click(originFilter)
+    const origins = within(screen.getByRole("group", { name: "Conversation origin" }))
+    fireEvent.click(origins.getByRole("button", { name: "Anthropic" }))
+    expect(originFilter).toHaveAccessibleName("Filter by origin: Anthropic")
+    expect(originFilter).toHaveFocus()
 
     await waitFor(() => {
       expect(api.listThreads).toHaveBeenLastCalledWith({
@@ -751,7 +759,9 @@ describe("Codexify Chrome side panel", () => {
     expect(api.listThreads).toHaveBeenLastCalledWith({ limit: 50, offset: 50 })
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText("Project scope"), { target: { value: "12" } })
+    fireEvent.click(drawer.getByRole("button", { name: "Project: All projects" }))
+    fireEvent.click(within(drawer.getByRole("group", { name: "Project scope" }))
+      .getByRole("button", { name: "Project Atlas" }))
     await waitFor(() => {
       expect(api.listThreads).toHaveBeenLastCalledWith({
         limit: 50,
@@ -760,8 +770,37 @@ describe("Codexify Chrome side panel", () => {
       })
     })
     expect(within(screen.getByRole("banner")).getByRole("button", { name: /Existing thread/ })).toBeVisible()
-    fireEvent.click(drawer.getByText("Thread details"))
+    fireEvent.click(drawer.getByRole("button", { name: "Thread details" }))
     expect(screen.getByLabelText("Selected thread context")).toBeVisible()
+  })
+
+  it("focuses the active drawer disclosure and lets Escape close it before the drawer", async () => {
+    const { storage } = memoryStorage(savedProfile())
+    const api = apiMock()
+    render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={() => api} now={fixedNow} />)
+
+    fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
+    const dialog = screen.getByRole("dialog", { name: "Conversations" })
+    const drawer = within(dialog)
+    expect(drawer.getByRole("button", { name: "Close conversations" })).toHaveFocus()
+    expect(drawer.queryByLabelText("Selected thread context")).not.toBeInTheDocument()
+    const projectScope = drawer.getByRole("button", { name: "Project: All projects" })
+    fireEvent.click(projectScope)
+    expect(drawer.getByRole("button", { name: "All projects", exact: true })).toHaveFocus()
+
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
+    expect(drawer.queryByRole("group", { name: "Project scope" })).not.toBeInTheDocument()
+    expect(projectScope).toHaveFocus()
+    expect(dialog).toBeVisible()
+
+    const details = drawer.getByRole("button", { name: "Thread details" })
+    fireEvent.click(details)
+    expect(drawer.getByRole("region", { name: "Thread details" })).toHaveFocus()
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
+    expect(details).toHaveFocus()
+    expect(drawer.queryByLabelText("Selected thread context")).not.toBeInTheDocument()
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
+    expect(dialog).not.toBeInTheDocument()
   })
 
   it("renders an honest unspecified provider and model when selected configuration is absent", async () => {
@@ -776,7 +815,7 @@ describe("Codexify Chrome side panel", () => {
     )
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
-    fireEvent.click(screen.getByText("Thread details"))
+    fireEvent.click(screen.getByRole("button", { name: "Thread details" }))
     expect(screen.getByLabelText("Selected thread context")).toBeVisible()
     expect(screen.getAllByText("Unspecified")).toHaveLength(2)
   })

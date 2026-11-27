@@ -1091,6 +1091,8 @@ textarea:focus-visible {
 }
 
 .thread-drawer {
+  --drawer-target: 44px;
+
   inset: var(--edge-chrome) auto var(--edge-chrome) var(--edge-chrome);
   width: min(calc(100% - var(--edge-chrome) * 2), 22rem);
   height: calc(100% - var(--edge-chrome) * 2);
@@ -1099,7 +1101,7 @@ textarea:focus-visible {
 
 .thread-drawer[open] {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr);
 }
 
 .connection-sheet {
@@ -1121,19 +1123,139 @@ textarea:focus-visible {
   font-weight: 680;
 }
 
-.thread-scopes {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--edge-chrome);
-  padding: var(--edge-chrome) var(--card-pad) var(--card-pad);
+.drawer-heading__actions {
+  display: flex;
+  align-items: center;
 }
 
-.thread-scopes label {
-  display: grid;
+.thread-drawer .drawer-heading {
+  padding: 2px var(--edge-chrome) 0 var(--card-pad);
+}
+
+.thread-drawer .drawer-heading h2 {
   min-inline-size: 0;
-  gap: calc(var(--edge-chrome) / 2);
+  overflow-wrap: anywhere;
+}
+
+.thread-drawer .drawer-heading .icon-button {
+  inline-size: var(--drawer-target);
+  block-size: var(--drawer-target);
+  border: 0;
+  background: transparent;
+}
+
+.drawer-tools {
+  padding: 0 var(--edge-chrome) var(--edge-chrome);
+}
+
+.drawer-scopes {
+  display: flex;
+  align-items: center;
+  gap: var(--edge-chrome);
+}
+
+.drawer-project,
+.drawer-origin {
+  display: flex;
+  min-block-size: var(--drawer-target);
+  min-inline-size: 0;
+  align-items: center;
+  gap: var(--edge-chrome);
+  padding: 0 var(--edge-chrome);
+  border: 0;
+  border-radius: var(--radius-micro);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.8125rem;
+}
+
+.drawer-project {
+  flex: 1;
+  padding-inline: var(--card-pad);
+  background: var(--surface-soft);
+  text-align: start;
+}
+
+.drawer-project > span {
+  flex: 1;
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-scopes svg {
+  flex: 0 0 auto;
   color: var(--text-subtle);
-  font-size: 0.75rem;
+}
+
+.drawer-origin {
+  color: var(--text-subtle);
+}
+
+.drawer-origin[data-filtered="true"],
+.drawer-origin[data-filtered="true"] svg {
+  color: var(--accent);
+}
+
+.thread-drawer .drawer-heading .icon-button:hover:not(:disabled),
+.drawer-scopes button:hover,
+.thread-drawer button[aria-expanded="true"] {
+  background: var(--surface-hover);
+}
+
+.drawer-disclosure {
+  max-block-size: min(16rem, 38dvh);
+  margin-block-start: var(--edge-chrome);
+  border-radius: var(--radius-micro);
+  background: var(--surface-soft);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.drawer-options button {
+  display: flex;
+  min-inline-size: 0;
+  width: 100%;
+  min-block-size: var(--drawer-target);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--edge-chrome);
+  padding: 4px var(--card-pad);
+  border: 0;
+  border-radius: var(--radius-micro);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.8125rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.drawer-options button:hover,
+.drawer-options button[aria-pressed="true"] {
+  background: var(--surface-hover);
+}
+
+.drawer-options svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.drawer-options button:focus-visible {
+  outline-offset: -2px;
+}
+
+.drawer-thread-details {
+  display: grid;
+  gap: var(--edge-chrome);
+  padding: var(--edge-chrome) var(--card-pad);
+}
+
+.drawer-thread-details > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  font-weight: 650;
 }
 
 .panel-sheet select {
@@ -1152,8 +1274,7 @@ textarea:focus-visible {
   display: flex;
   min-block-size: 0;
   flex-direction: column;
-  gap: calc(var(--edge-chrome) / 2);
-  padding: 2px var(--card-pad);
+  padding: 0 var(--edge-chrome) var(--edge-chrome);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -1161,10 +1282,10 @@ textarea:focus-visible {
 
 .thread-row,
 .load-more-threads {
-  min-block-size: var(--compact-control);
+  min-block-size: var(--drawer-target);
   flex: 0 0 auto;
-  padding: var(--edge-chrome) var(--card-pad);
-  border: 1px solid transparent;
+  padding: 4px var(--card-pad);
+  border: 0;
   border-radius: var(--radius-micro);
   background: transparent;
   color: var(--text);
@@ -1175,14 +1296,13 @@ textarea:focus-visible {
   display: flex;
   inline-size: 100%;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--edge-chrome);
   text-align: start;
 }
 
 .thread-row__label {
   display: grid;
   min-inline-size: 0;
+  line-height: 1.25;
 }
 
 .thread-row__label strong,
@@ -1212,43 +1332,27 @@ textarea:focus-visible {
   background: var(--surface-hover);
 }
 
-.thread-row--active {
-  border-color: color-mix(in oklab, var(--accent) 56%, var(--panel-border));
-  background: var(--surface-soft);
+.thread-row:focus-visible,
+.load-more-threads:focus-visible {
+  outline-offset: -2px;
+}
+
+.thread-row--active,
+.thread-row--active:hover {
+  background: color-mix(in oklab, var(--accent) 9%, var(--surface-soft));
+  box-shadow: inset 2px 0 var(--accent);
 }
 
 .load-more-threads {
-  margin: var(--edge-chrome) 0;
-  border-color: var(--panel-border);
   color: var(--accent);
   font-weight: 650;
+  text-align: start;
 }
 
-.thread-drawer__footer,
 .connection-sheet__body {
   display: grid;
   gap: var(--card-pad);
   padding: var(--card-pad);
-}
-
-.thread-drawer__footer {
-  max-block-size: 42dvh;
-  border-top: 1px solid var(--panel-border);
-  overflow: auto;
-}
-
-.thread-details {
-  color: var(--text-subtle);
-  font-size: 0.8125rem;
-}
-
-.thread-details summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.thread-details[open] > dl {
-  margin-block-start: var(--edge-chrome);
 }
 
 .panel-facts {
@@ -1273,14 +1377,6 @@ textarea:focus-visible {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-}
-
-.drawer-new-chat {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--edge-chrome);
-  color: var(--accent);
 }
 
 .connection-appearance {
