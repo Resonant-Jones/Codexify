@@ -1738,7 +1738,7 @@ export function SidePanelApp({
           <PanelIcon name="conversations" size={19} />
           <span className="session-title">
             <span>{GUARDIAN_NAME}</span>
-            <strong>{selectedThread?.title ?? "Conversations"}</strong>
+            <strong>{selectedThread?.title ?? "Threads"}</strong>
           </span>
         </button>
         <div className="header-actions">
@@ -1774,7 +1774,7 @@ export function SidePanelApp({
         <PanelSheet
           id="thread-drawer"
           className="panel-sheet thread-drawer"
-          title="Conversations"
+          title="Threads"
           onDismiss={closeSheet}
           onEscape={drawerDisclosure ? closeDrawerDisclosure : closeSheet}
           headerActions={

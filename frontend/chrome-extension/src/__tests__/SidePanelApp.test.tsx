@@ -653,7 +653,7 @@ describe("Codexify Chrome side panel", () => {
     )
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
-    const drawer = within(screen.getByRole("dialog", { name: "Conversations" }))
+    const drawer = within(screen.getByRole("dialog", { name: "Threads" }))
     fireEvent.click(drawer.getByRole("button", { name: "Thread details" }))
     expect(within(screen.getByLabelText("Selected thread context")).getByText("Project Atlas")).toBeVisible()
     expect(within(screen.getByLabelText("Selected thread context")).getByText("Openai")).toBeVisible()
@@ -750,7 +750,7 @@ describe("Codexify Chrome side panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
     fireEvent.click(screen.getByRole("button", { name: "Load more" }))
-    const drawer = within(screen.getByRole("dialog", { name: "Conversations" }))
+    const drawer = within(screen.getByRole("dialog", { name: "Threads" }))
     expect(await drawer.findByRole("button", { name: /Later conversation/ })).toBeVisible()
     const selected = drawer.getByRole("button", { name: /Existing thread/ })
     expect(selected).toHaveAttribute("aria-current", "true")
@@ -780,9 +780,9 @@ describe("Codexify Chrome side panel", () => {
     render(<SidePanelApp storage={storage} permissionClient={permissionMock()} apiFactory={() => api} now={fixedNow} />)
 
     fireEvent.click(await screen.findByRole("button", { name: /Existing thread/ }))
-    const dialog = screen.getByRole("dialog", { name: "Conversations" })
+    const dialog = screen.getByRole("dialog", { name: "Threads" })
     const drawer = within(dialog)
-    expect(drawer.getByRole("button", { name: "Close conversations" })).toHaveFocus()
+    expect(drawer.getByRole("button", { name: "Close threads" })).toHaveFocus()
     expect(drawer.queryByLabelText("Selected thread context")).not.toBeInTheDocument()
     const projectScope = drawer.getByRole("button", { name: "Project: All projects" })
     fireEvent.click(projectScope)
