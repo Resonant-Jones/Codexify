@@ -91,9 +91,9 @@ def test_single_head_and_no_private_bio_revision():
     config = Config("backend/alembic.ini")
     config.set_main_option("script_location", "guardian/db/migrations")
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["24fa7d10c583"]
+    assert scripts.get_heads() == ["57d4c1a98e26"]
     assert migration.down_revision == "d2e7a9b4c1f6"
-    assert len(list(scripts.walk_revisions())) == 149
+    assert len(list(scripts.walk_revisions())) == 151
 
 
 def test_postgres_concurrent_partial_changes_preserve_both_fields(store):

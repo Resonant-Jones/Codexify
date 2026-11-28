@@ -27,14 +27,25 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from guardian.core.project_memory_policy import (
+    ProjectMemoryPolicy,
+    ProjectMemoryPolicyError,
+)
+from guardian.core.project_ownership import classify_project_ownership
 from guardian.db.models import (
     EventOutbox,
     InferenceModelOverride,
     PersonalFact,
     PersonalFactEvidence,
     PersonalFactRevision,
+    Project,
+)
+from guardian.protocol_tokens import (
+    ProjectMemoryPolicyErrorCode,
+    ProjectMemoryPolicyMode,
 )
 from guardian.services.openai_account_import import AccountImportError
 
@@ -1597,6 +1608,85 @@ class PgDB(ChatDB):
                 )
                 rows = cur.fetchall()
                 return [dict(row) for row in rows]
+
+    @contextmanager
+    def _project_memory_policy_session(self):
+        try:
+            with self._sa_session() as session:
+                yield session
+        except (SQLAlchemyError, RecursionError):
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.UNAVAILABLE
+            ) from None
+
+    @staticmethod
+    def _owned_project_for_memory_policy(
+        session: Session, account_id: str, project_id: int, *, for_write: bool
+    ) -> Project:
+        if type(project_id) is not int or project_id < 1:
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.PROJECT_NOT_FOUND
+            )
+        statement = select(Project).where(
+            Project.id == project_id, Project.user_id == account_id
+        )
+        if for_write:
+            statement = statement.with_for_update(key_share=True)
+        project = session.execute(statement).scalar_one_or_none()
+        if project is None:
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.PROJECT_NOT_FOUND
+            )
+        if classify_project_ownership(project).has_authority_conflict:
+            raise ProjectMemoryPolicyError(ProjectMemoryPolicyErrorCode.UNAVAILABLE)
+        return project
+
+    def read_project_memory_policy(
+        self, account_id: str, project_id: int
+    ) -> ProjectMemoryPolicy:
+        with self._project_memory_policy_session() as session:
+            project = self._owned_project_for_memory_policy(
+                session, account_id, project_id, for_write=False
+            )
+            return ProjectMemoryPolicy.from_project(project)
+
+    def compare_and_set_project_memory_policy(
+        self,
+        account_id: str,
+        project_id: int,
+        *,
+        mode: ProjectMemoryPolicyMode,
+        version: int,
+        expected_revision: int,
+    ) -> ProjectMemoryPolicy:
+        with self._project_memory_policy_session() as session:
+            project = self._owned_project_for_memory_policy(
+                session, account_id, project_id, for_write=True
+            )
+            if project.archived_at is not None:
+                raise ProjectMemoryPolicyError(
+                    ProjectMemoryPolicyErrorCode.PROJECT_ARCHIVED
+                )
+            current = ProjectMemoryPolicy.from_project(project)
+            if (
+                not isinstance(mode, ProjectMemoryPolicyMode)
+                or version != current.version
+            ):
+                raise ProjectMemoryPolicyError(ProjectMemoryPolicyErrorCode.INVALID)
+            if expected_revision != current.revision:
+                raise ProjectMemoryPolicyError(
+                    ProjectMemoryPolicyErrorCode.REVISION_CONFLICT
+                )
+            if mode is current.mode:
+                return current
+
+            project.memory_policy_mode = mode.value
+            project.memory_policy_revision = current.revision + 1
+            if mode is ProjectMemoryPolicyMode.PROJECT_ONLY:
+                project.memory_policy_last_strict_revision = (
+                    project.memory_policy_revision
+                )
+            return ProjectMemoryPolicy.from_project(project)
 
     def get_project_identity_depth(self, project_id: int | None) -> str:
         if not project_id:

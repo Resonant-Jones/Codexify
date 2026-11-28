@@ -22,7 +22,15 @@ PREVIEW = "f3a9c7d2b8e1"
 PROFILE_MERGE = "a3f8c2d6e901"
 PROFILE_IMPORT_MERGE = "b7e6c4a29013"
 CUSTODY = "e4b7c2d9a601"
-MERGE = "24fa7d10c583"
+PROFILE_CUSTODY_MERGE = "24fa7d10c583"
+POLICY_MAIN = "8db7efa11401"
+MERGE = "57d4c1a98e26"
+POLICY_COLUMNS = (
+    "memory_policy_mode",
+    "memory_policy_version",
+    "memory_policy_revision",
+    "memory_policy_last_strict_revision",
+)
 COMMON = "ab71d5ce9604"
 OWNER = "profile-merge-synthetic-owner"
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
@@ -50,9 +58,14 @@ def config():
 def test_explicit_merge_preserves_both_lineages_without_ddl():
     scripts = ScriptDirectory.from_config(config())
     assert scripts.get_heads() == [MERGE]
-    assert len(list(scripts.walk_revisions())) == 149
+    assert len(list(scripts.walk_revisions())) == 151
     merge = scripts.get_revision(MERGE)
-    assert merge.down_revision == (PROFILE_IMPORT_MERGE, CUSTODY)
+    assert merge.down_revision == (PROFILE_CUSTODY_MERGE, POLICY_MAIN)
+    assert scripts.get_revision(PROFILE_CUSTODY_MERGE).down_revision == (
+        PROFILE_IMPORT_MERGE,
+        CUSTODY,
+    )
+    assert scripts.get_revision(POLICY_MAIN).down_revision == CUSTODY
     assert scripts.get_revision(PROFILE_IMPORT_MERGE).down_revision == (
         PROFILE_MERGE,
         MAIN,
@@ -72,6 +85,8 @@ def test_explicit_merge_preserves_both_lineages_without_ddl():
         (PROFILE_MERGE, MAIN),
         (CUSTODY, PREVIEW),
         (PROFILE_IMPORT_MERGE, CUSTODY),
+        (POLICY_MAIN, PROFILE_CUSTODY_MERGE),
+        (PROFILE_CUSTODY_MERGE, POLICY_MAIN),
     ):
         pending = {
             r.revision
@@ -83,6 +98,7 @@ def test_explicit_merge_preserves_both_lineages_without_ddl():
         "a3f8c2d6e901_merge_main_and_account_presentation",
         "b7e6c4a29013_merge_profile_and_openai_import_sources",
         "24fa7d10c583_merge_account_presentation_and_chat_source_custody",
+        "57d4c1a98e26_merge_presentation_and_project_memory_policy",
     ):
         module = importlib.import_module("guardian.db.migrations.versions." + name)
         module.upgrade()
@@ -258,6 +274,7 @@ def digest(connection, name, omit=None):
             "greeting_name",
             "accepted_account_id",
             "accepted_user_message_id",
+            *POLICY_COLUMNS,
             "openai_import_source_id",
         }
         expression += " - '" + column + "'"
@@ -409,25 +426,59 @@ def assert_group_routing_survives(url, engine):
 
 @pytest.mark.parametrize(
     "installed",
-    ["empty", LEGACY_MAIN, MAIN, PREVIEW, PROFILE_MERGE, CUSTODY, PROFILE_IMPORT_MERGE],
+    [
+        "empty",
+        LEGACY_MAIN,
+        MAIN,
+        PREVIEW,
+        PROFILE_MERGE,
+        CUSTODY,
+        PROFILE_IMPORT_MERGE,
+        PROFILE_CUSTODY_MERGE,
+        POLICY_MAIN,
+    ],
 )
 def test_real_upgrade_paths_preserve_authored_data_and_custody(
     database, monkeypatch, installed
 ):
     url, engine = database
-    has_presentation = installed in (PREVIEW, PROFILE_MERGE, PROFILE_IMPORT_MERGE)
-    has_import = installed in (MAIN, CUSTODY, PROFILE_IMPORT_MERGE)
+    has_presentation = installed in (
+        PREVIEW,
+        PROFILE_MERGE,
+        PROFILE_IMPORT_MERGE,
+        PROFILE_CUSTODY_MERGE,
+    )
+    has_import = installed in (
+        MAIN,
+        CUSTODY,
+        PROFILE_IMPORT_MERGE,
+        PROFILE_CUSTODY_MERGE,
+        POLICY_MAIN,
+    )
+    has_custody = installed in (CUSTODY, PROFILE_CUSTODY_MERGE, POLICY_MAIN)
     if installed != "empty":
         upgrade(monkeypatch, url, installed)
         with engine.begin() as connection:
             seed(connection, presentation=has_presentation)
+            if installed == POLICY_MAIN:
+                projects = table(connection, "projects")
+                connection.execute(
+                    projects.update()
+                    .where(projects.c.user_id == OWNER)
+                    .values(
+                        memory_policy_mode="project_only",
+                        memory_policy_version=1,
+                        memory_policy_revision=4,
+                        memory_policy_last_strict_revision=4,
+                    )
+                )
             before_source = (
                 connection.scalar(
                     sa.text(
                         "SELECT accepted_user_message_id FROM chat_completion_attempts"
                     )
                 )
-                if installed == CUSTODY
+                if has_custody
                 else None
             )
         protected = ["users", "user_profiles", "projects", "chat_threads"]
@@ -437,12 +488,14 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
         if installed != PREVIEW:
             protected += ["github_knowledge_credentials"]
         omit = {}
+        if installed != POLICY_MAIN:
+            omit["projects"] = POLICY_COLUMNS
         if not has_presentation:
             omit["user_profiles"] = ("greeting_name",)
         omitted_attempt_columns = []
         if installed == PREVIEW:
             omitted_attempt_columns.append("accepted_account_id")
-        if installed != CUSTODY:
+        if not has_custody:
             omitted_attempt_columns.append("accepted_user_message_id")
         omit["chat_completion_attempts"] = omitted_attempt_columns
         if not has_import:
@@ -505,6 +558,22 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
             assert {
                 name: digest(connection, name, omit.get(name)) for name in protected
             } == before
+            expected_policy = (
+                ("project_only", 1, 4, 4)
+                if installed == POLICY_MAIN
+                else ("global", 1, 1, None)
+            )
+            project = table(connection, "projects")
+            assert (
+                tuple(
+                    connection.execute(
+                        sa.select(*(project.c[name] for name in POLICY_COLUMNS)).where(
+                            project.c.user_id == OWNER
+                        )
+                    ).one()
+                )
+                == expected_policy
+            )
             custody = connection.scalar(
                 sa.text(
                     "SELECT accepted_account_id FROM chat_completion_attempts WHERE request_id='synthetic-request'"
@@ -519,7 +588,7 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
                 )
                 == before_source
             )
-            if installed == CUSTODY:
+            if has_custody:
                 assert before_source is not None and before_source > 0
                 assert (
                     connection.scalar(
