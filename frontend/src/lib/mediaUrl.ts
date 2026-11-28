@@ -112,6 +112,52 @@ export function extractBackendMediaPath(
   }
 }
 
+/**
+ * Resolve an assistant-supplied image only when its *canonical* destination is
+ * inside the configured backend's media route. Other media consumers may
+ * intentionally accept external or local data sources; don't use their looser
+ * resolver as an authorization check here.
+ */
+export function resolveAssistantImageSrc(src: string): string | null {
+  const raw = asNonEmptyString(src);
+  const absolute = /^https?:\/\//i.test(raw);
+  const { path, suffix } = splitPathAndSuffix(raw);
+  const relativePath = normalizeRelativeMediaPath(path);
+  if (!absolute && relativePath === null) return null;
+
+  const config = getRuntimeConfigSync();
+  const browserOrigin =
+    config.mode === "web" && typeof window !== "undefined"
+      ? window.location.origin
+      : undefined;
+  try {
+    const mediaRoot = new URL(resolveBackendUrl("/media", config), browserOrigin);
+    const candidate = new URL(absolute ? raw : `${relativePath}${suffix}`, mediaRoot.origin);
+    if (
+      !/^https?:$/.test(mediaRoot.protocol) ||
+      candidate.origin !== mediaRoot.origin ||
+      candidate.username || candidate.password ||
+      (candidate.pathname !== mediaRoot.pathname &&
+        !candidate.pathname.startsWith(`${mediaRoot.pathname}/`))
+    ) {
+      return null;
+    }
+    // A decoded path segment must not redefine a route delimiter.
+    if (candidate.pathname.split("/").some((segment) => {
+      const decoded = decodeURIComponent(segment);
+      return decoded.includes("/") || decoded.includes("\\") ||
+        Array.from(decoded).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    })) {
+      return null;
+    }
+    return absolute || /^https?:\/\//i.test(config.backendBaseUrl)
+      ? candidate.href
+      : candidate.href.slice(candidate.origin.length);
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeMediaUrl(srcUrl: string | null | undefined): string {
   const trimmed = asNonEmptyString(srcUrl);
   if (!trimmed) return "";
