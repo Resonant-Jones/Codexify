@@ -28,10 +28,50 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
 describe("Codexify extension auth transport", () => {
+  it("blocks Safari login, remote and local requests, and task observation before dispatch", async () => {
+    vi.stubEnv("MODE", "safari")
+    const contains = vi.fn(async () => true)
+    const fetchMock = vi.fn()
+    vi.stubGlobal("browser", { permissions: { contains } })
+    vi.stubGlobal("chrome", { permissions: { contains } })
+    vi.stubGlobal("fetch", fetchMock)
+    const local = createCodexifyExtensionApi(createConnectionProfile({
+      backendBaseUrl: "http://127.0.0.1:8888",
+      apiKey: localCredential(),
+    }))
+    const remote = createCodexifyExtensionApi(createRemoteConnectionProfile({
+      backendBaseUrl: remoteSession.backendBaseUrl,
+      sessionUserId: remoteSession.userId,
+      sessionExpiresAt: remoteSession.expiresAt,
+    }), remoteSession)
+    const blocked = { kind: "request_failed", message: expect.stringMatching(/Safari.*authorization/) }
+
+    await expect(loginRemoteSession(remoteSession.backendBaseUrl, {
+      username: "test-user",
+      password: remotePassword(),
+    })).rejects.toMatchObject(blocked)
+    await expect(local.verifyConnection()).rejects.toMatchObject(blocked)
+    await expect(remote.listThreads()).rejects.toMatchObject(blocked)
+    await expect(remote.logout()).rejects.toMatchObject(blocked)
+    expect(() => remote.subscribeToTask({
+      taskId: "test-task",
+      requestId: "test-request",
+      threadId: 1,
+      turnId: "test-turn",
+      acceptanceStatus: "accepted",
+      acceptanceWarnings: [],
+      messagesUrl: null,
+      traceUrl: null,
+    }, {})).toThrow(/Safari.*authorization/)
+    expect(contains).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it("uses only X-API-Key for a local connection", async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers)

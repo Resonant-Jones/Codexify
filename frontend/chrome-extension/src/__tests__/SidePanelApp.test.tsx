@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { USER_ACCENT_CSS_VARS } from "../../../src/contracts/userAccentTokens"
 import { CodexifyApiError } from "../codexifyExtensionApi"
 import { SidePanelApp } from "../SidePanelApp"
@@ -204,12 +204,77 @@ beforeAll(() => {
   })
 })
 
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
 function openConnectionSettings() {
   fireEvent.click(screen.getByRole("button", { name: /^Connection settings/ }))
   return within(screen.getByRole("dialog", { name: "Connection settings" }))
 }
 
 describe("Codexify Chrome side panel", () => {
+  it("opens the Safari preview without reading a profile or asking for credentials or host access", () => {
+    vi.stubEnv("MODE", "safari")
+    const { storage } = memoryStorage(savedRemoteProfile(), remoteSession)
+    const permissionClient = permissionMock()
+    const apiFactory = vi.fn()
+    const remoteLogin = vi.fn()
+    render(<SidePanelApp {...{ storage, permissionClient, apiFactory, remoteLogin }} />)
+
+    expect(screen.getByRole("heading", { name: "Safari popup preview" })).toBeVisible()
+    expect(screen.getByText(/live connections in Safari require separate authorization/i)).toBeVisible()
+    expect(screen.queryByLabelText(/backend URL|password|API key/i)).not.toBeInTheDocument()
+    expect(storage.load).not.toHaveBeenCalled()
+    expect(storage.loadRemoteSession).not.toHaveBeenCalled()
+    expect(permissionClient.request).not.toHaveBeenCalled()
+    expect(permissionClient.contains).not.toHaveBeenCalled()
+    expect(apiFactory).not.toHaveBeenCalled()
+    expect(remoteLogin).not.toHaveBeenCalled()
+  })
+
+  it("detaches popup observation on unmount and reopens the persisted conversation without replay", async () => {
+    vi.stubEnv("MODE", "safari")
+    const { storage } = memoryStorage(savedRemoteProfile(), remoteSession)
+    const stopObservation = vi.fn()
+    const close = vi.fn()
+    let messages = [userMessage]
+    const api = apiMock({
+      close,
+      listMessages: vi.fn(async () => messages),
+      subscribeToTask: vi.fn(() => stopObservation),
+    })
+    // Fixture-only injected API. Production Safari always uses the dispatch guard.
+    const popup = (
+      <SidePanelApp
+        connectionBlockReason={null}
+        storage={storage}
+        permissionClient={permissionMock()}
+        apiFactory={() => api}
+        now={fixedNow}
+      />
+    )
+    const first = render(popup)
+    expect(await screen.findByText(userMessage.content)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "Continue the review" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    expect(await screen.findByText("Completion accepted")).toBeVisible()
+    first.unmount()
+
+    expect(stopObservation).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(api.cancelTask).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    messages = [userMessage, assistantMessage]
+    render(popup)
+    expect(await screen.findByText(/Persisted assistant reply/)).toBeVisible()
+    expect(api.listMessages).toHaveBeenLastCalledWith(thread.id, undefined)
+    expect(api.persistUserMessage).toHaveBeenCalledTimes(1)
+    expect(api.requestCompletion).toHaveBeenCalledTimes(1)
+    expect(api.subscribeToTask).toHaveBeenCalledTimes(1)
+  })
+
   it("shows the disconnected connection form on first run", async () => {
     const { storage } = memoryStorage(null)
 

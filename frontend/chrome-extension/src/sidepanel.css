@@ -1397,6 +1397,42 @@ textarea:focus-visible {
   color: var(--danger-text);
 }
 
+[data-browser-surface="popup"] {
+  --popup-height: var(--popup-visible-height, 100dvh);
+  --popup-safe-top: env(safe-area-inset-top, 0px);
+  --popup-safe-right: env(safe-area-inset-right, 0px);
+  --popup-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --popup-safe-left: env(safe-area-inset-left, 0px);
+}
+
+[data-browser-surface="popup"] #root {
+  height: var(--popup-height);
+  padding: var(--popup-safe-top) var(--popup-safe-right) var(--popup-safe-bottom) var(--popup-safe-left);
+}
+
+[data-browser-surface="popup"] :is(.connection-screen, .side-panel-shell) {
+  height: 100%;
+}
+
+[data-browser-surface="popup"] :is(.connection-form input, .composer textarea) {
+  font-size: 1rem;
+}
+
+[data-browser-surface="popup"] .panel-sheet {
+  max-inline-size: calc(100% - var(--popup-safe-left) - var(--popup-safe-right) - var(--edge-chrome) * 2);
+}
+
+[data-browser-surface="popup"] .thread-drawer {
+  inset: calc(var(--popup-safe-top) + var(--edge-chrome)) auto auto calc(var(--popup-safe-left) + var(--edge-chrome));
+  height: calc(var(--popup-height) - var(--popup-safe-top) - var(--popup-safe-bottom) - var(--edge-chrome) * 2);
+}
+
+[data-browser-surface="popup"] .connection-sheet {
+  inset-block-start: calc(var(--popup-safe-top) + var(--card-pad) * 6);
+  inset-inline-end: calc(var(--popup-safe-right) + var(--edge-chrome));
+  max-block-size: calc(var(--popup-height) - var(--popup-safe-top) - var(--popup-safe-bottom) - var(--card-pad) * 7);
+}
+
 @supports (backdrop-filter: blur(1px)) {
   .panel-header,
   .panel-sheet,

@@ -1,5 +1,6 @@
 /// <reference path="./chrome.d.ts" />
 
+import { browserStorageArea, browserStorageChanges } from "./browserPlatform"
 import {
   createRemoteSessionCredential,
   deserializeConnectionProfile,
@@ -74,13 +75,19 @@ export function createChromeConnectionStorage(
   suppliedLocalArea?: ChromeStorageAreaLike,
   suppliedSessionArea?: ChromeStorageAreaLike,
 ): ConnectionStorage {
-  const getLocalArea = (): ChromeStorageAreaLike => suppliedLocalArea ?? chrome.storage.local
-  const getSessionArea = (): ChromeStorageAreaLike => suppliedSessionArea ?? chrome.storage.session
+  const getLocalArea = (): ChromeStorageAreaLike => {
+    const area = suppliedLocalArea ?? browserStorageArea("local")
+    if (!area) throw new Error("Extension-local storage is unavailable.")
+    return area
+  }
+  const getSessionArea = (): ChromeStorageAreaLike | undefined => {
+    const area = suppliedSessionArea ?? browserStorageArea("session")
+    return area === (suppliedLocalArea ?? browserStorageArea("local")) ? undefined : area
+  }
   const legacyProfileKeys = [PREVIOUS_PROFILE_STORAGE_KEY, LEGACY_CONNECTION_PROFILE_STORAGE_KEY]
   const profileKeys = [CONNECTION_PROFILE_STORAGE_KEY, ...legacyProfileKeys]
 
-  // Side panels in different Chrome windows share extension storage.
-  // Serialize migration, activation, and guarded writes across those panels.
+  // Serialize migration, activation, and guarded writes across extension views.
   let pending: Promise<unknown> = Promise.resolve()
   async function locked<T>(operation: () => Promise<T>): Promise<T> {
     if (navigator.locks) return navigator.locks.request(CONNECTION_PROFILE_STORAGE_KEY, operation)
@@ -123,11 +130,14 @@ export function createChromeConnectionStorage(
     save: (profile, credential, expectedConnectionId) => locked(async () => {
       const current = await readProfile()
       if ((current?.connectionId ?? null) !== expectedConnectionId) {
-        throw new Error("The active connection changed in another panel. Reopen the side panel to continue.")
+        throw new Error("The active connection changed in another window. Reopen the companion to continue.")
       }
       const serialized = serializeConnectionProfile(profile)
       const localArea = getLocalArea()
       const sessionArea = getSessionArea()
+      if (!sessionArea) {
+        throw new Error("Separate extension session storage is required to save a connection.")
+      }
       await localArea.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
       let boundSession: unknown
       if (profile.authMode === "remote") {
@@ -161,6 +171,7 @@ export function createChromeConnectionStorage(
 
     loadRemoteSession: (profile) => locked(async () => {
       const area = getSessionArea()
+      if (!area) return null
       // A v1 token carries no endpoint provenance. It cannot be rebound.
       await area.remove(LEGACY_SESSION_STORAGE_KEY)
       const result = await area.get(CONNECTION_SESSION_STORAGE_KEY)
@@ -169,6 +180,7 @@ export function createChromeConnectionStorage(
 
     clearRemoteSession: (connectionId) => locked(async () => {
       const area = getSessionArea()
+      if (!area) return
       const result = await area.get(CONNECTION_SESSION_STORAGE_KEY)
       if (readConnectionId(result[CONNECTION_SESSION_STORAGE_KEY]) === connectionId) {
         await area.remove(CONNECTION_SESSION_STORAGE_KEY)
@@ -184,15 +196,17 @@ export function createChromeConnectionStorage(
     clear: (connectionId) => locked(async () => {
       const profile = await readProfile()
       if (profile?.connectionId !== connectionId) return
-      await getSessionArea().remove([CONNECTION_SESSION_STORAGE_KEY, LEGACY_SESSION_STORAGE_KEY])
+      await getSessionArea()?.remove([CONNECTION_SESSION_STORAGE_KEY, LEGACY_SESSION_STORAGE_KEY])
       await getLocalArea().remove(profileKeys)
     }),
   }
 
   if (!suppliedLocalArea && !suppliedSessionArea) {
     storage.watchInvalidation = (onInvalidate) => {
-      const changes = chrome.storage.onChanged
+      const changes = browserStorageChanges()
+      if (!changes) throw new Error("Extension storage change monitoring is unavailable.")
       const listener: Parameters<typeof changes.addListener>[0] = (items, area) => {
+        if (area !== "local" && area !== "session") return
         const key = area === "local" ? CONNECTION_PROFILE_STORAGE_KEY : CONNECTION_SESSION_STORAGE_KEY
         const change = items[key]
         const previous = readConnectionId(change?.oldValue)

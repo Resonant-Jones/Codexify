@@ -1,4 +1,4 @@
-# Codexify Browser Companion for Chrome
+# Codexify Browser Companion
 
 Private, unpacked Manifest V3 client for a deliberately narrow Codexify chat experience in Chrome's native side panel.
 
@@ -20,6 +20,73 @@ frontend/dist/chrome-extension
 ```
 
 The normal frontend build output is not used or overwritten.
+
+### Safari popup preview
+
+```bash
+pnpm --dir frontend build:safari-extension
+```
+
+The portable build is written to `frontend/dist/safari-extension/`. It has its
+own Manifest V3 `action.default_popup` and shares the React entry, chat API,
+transcript, thread drawer, composer, and visual tokens with Chrome. The Safari
+manifest requests extension storage. The browser opens a sheet on iPhone or a
+popover on iPad. The popup layout follows the available viewport and accounts
+for safe-area insets and keyboard resize events when the visual viewport reports
+them. [Apple browser compatibility](https://developer.apple.com/documentation/safariservices/assessing-your-safari-web-extension-s-browser-compatibility) · [Apple iOS popup presentation](https://developer.apple.com/videos/play/wwdc2021/10104/?time=1499)
+
+The built popup displays its authorization requirement before reading
+connection storage or presenting sign-in. The Safari manifest has no host
+grants and uses `connect-src 'none'`. The shared request layer also rejects live
+Safari login, probes, authenticated requests, and task observation. The build
+includes no background script. In fixture tests, closing the view detaches
+observation and reopening reads the persisted transcript. Guardian owns
+completion and cancellation throughout.
+
+Safari 16.4 introduced in-memory `browser.storage.session`. Safari 17.1 added
+`setAccessLevel` for sessions and made trusted contexts the default. The adapter
+requires a distinct session area with that capability and retains the existing
+server, connection, account, and expiry binding. Passwords remain request-local.
+Safari 17.4 is the build's declared minimum because the shared transport uses
+`AbortSignal.any()`. [WebKit 16.4](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/#session-storage) · [WebKit 17.1](https://webkit.org/blog/14735/webkit-features-in-safari-17-1/#safari-extensions-updates) · [WebKit 17.4](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/)
+
+ADR-051 needs an approved amendment explicitly authorizing Safari as a private
+remote-session client before live dispatch can be enabled. The first scope is a
+user-selected private HTTPS endpoint using a provisioned Guardian account and
+the existing account Bearer transport. The amendment should specify optional
+server-host permission, exact destination enforcement at dispatch, trusted
+session-only token custody, and permission denial, popup dismissal, reopen,
+expiry, and disconnect proof. Apple's Safari 18.4 notes describe how a granted
+per-site permission affects extension-page cross-origin requests. Verify that
+grant and the authenticated path on the selected device versions before
+qualifying them. ADR-092 continues to govern account credential purpose. Its
+hosted Scout transport approval applies to the specific native Preview
+composition. [ADR-051](../../docs/architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md) · [ADR-092](../../docs/architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) · [Apple permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4 notes](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
+
+### Scout packaging handoff for AxisNode
+
+Use the build revision on macOS with Git LFS objects materialized, workspace
+Node and pnpm dependencies, an active Xcode toolchain, and iOS SDK and simulator
+runtimes. The frontend package and Safari manifest are Git LFS objects.
+`xcodebuild -version` and `xcodebuild -showsdks` establish which SDK is present.
+Build the portable artifact before embedding it. Apple documents the
+`xcrun safari-web-extension-packager` tool for checking resource compatibility
+with the installed Safari and Xcode version. [Apple packaging](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
+
+| File or path | Packaging work |
+|---|---|
+| `mobile/scout-ios/CodexifyScout.xcodeproj/project.pbxproj` | Add the iOS Safari Web Extension target and embed its `.appex` in the existing Scout application. |
+| `mobile/scout-ios/CodexifyScout.xcodeproj/xcshareddata/xcschemes/Codexify Scout.xcscheme` | Use the published Scout scheme to build and run the containing app with the embedded extension. |
+| `mobile/scout-ios/ScoutSafariExtension/Info.plist` and `mobile/scout-ios/ScoutSafariExtension/SafariWebExtensionHandler.swift` (proposed) | Use the Xcode Safari Web Extension template for the `com.apple.Safari.web-extension` extension point and handler. Keep the handler independent of Scout credentials. |
+| `mobile/scout-ios/ScoutSafariExtension/Resources/` (proposed) | Stage `manifest.json`, `sidepanel.html`, `assets/`, and `icons/` from `frontend/dist/safari-extension/` as extension bundle resources. Keep the manifest and popup HTML at the resource root. |
+
+Align with Scout's current deployment target (iOS 17.0) and device families
+(iPhone and iPad), and verify the Safari manifest version floor on test devices.
+Physical devices require development signing for Scout and the child extension
+bundle ID under the same Apple team. Run the Scout scheme, enable the extension
+in Safari, and verify the sheet, popover, and dismissal with the dispatch gate
+in place. This build has bundle and fixture proof. Native packaging, installation,
+and device proof are follow-up work. [Apple running and signing guide](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
 ## Load the unpacked extension
 

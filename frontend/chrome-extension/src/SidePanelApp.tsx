@@ -20,9 +20,9 @@ import {
   interpretGuardianThreadIntervention,
   type GuardianThreadIntervention,
 } from "../../src/features/chat/approvals/threadIntervention"
+import { browserConnectionBlockReason, browserOriginPermissionClient } from "./browserPlatform"
 import {
   buildOriginPermissionPattern,
-  chromeOriginPermissionClient,
   createConnectionProfile,
   createRemoteConnectionProfile,
   isRemoteSessionUsable,
@@ -102,6 +102,7 @@ function selectedThreadMetadata(
 }
 
 export interface SidePanelAppProps {
+  connectionBlockReason?: string | null
   storage?: ConnectionStorage
   permissionClient?: OriginPermissionClient
   apiFactory?: (
@@ -208,7 +209,7 @@ const CONNECTION_PRESENTATION: Record<ConnectionState, StatusPresentation> = {
   },
   permission_missing: {
     label: "Host access not granted",
-    detail: "Grant Chrome access to the configured server to continue.",
+    detail: "Grant the extension access to the configured server to continue.",
     tone: "danger",
   },
   invalid_endpoint: {
@@ -447,8 +448,9 @@ function PanelSheet({
 }
 
 export function SidePanelApp({
+  connectionBlockReason = browserConnectionBlockReason(),
   storage = chromeConnectionStorage,
-  permissionClient = chromeOriginPermissionClient,
+  permissionClient = browserOriginPermissionClient,
   apiFactory = createCodexifyExtensionApi,
   remoteLogin = loginRemoteSession,
   now = currentIsoTimestamp,
@@ -850,8 +852,10 @@ export function SidePanelApp({
   }, [loadIntervention, loadMessages, loadThreadPage, rememberSelectedThread])
 
   useEffect(() => {
+    if (connectionBlockReason) return
     const lifetime = new AbortController()
-    const unwatch = storage.watchInvalidation?.((connectionId) => {
+    let unwatch: (() => void) | undefined
+    const restoreAfterInvalidation = (connectionId: string): void => {
       if (profileRef.current?.connectionId !== connectionId ||
           ignoredInvalidationRef.current === connectionId) return
       transitionRef.current?.abort()
@@ -869,9 +873,10 @@ export function SidePanelApp({
       setConnectionAttempt(null)
       setBootState("loading")
       setRestoreVersion((version) => version + 1)
-    })
+    }
 
     const restore = async (): Promise<void> => {
+      unwatch = storage.watchInvalidation?.(restoreAfterInvalidation)
       const savedProfile = await storage.load()
       if (lifetime.signal.aborted) return
       profileRef.current = savedProfile
@@ -961,7 +966,7 @@ export function SidePanelApp({
       detachConnection()
     }
   }, [
-    apiFactory, detachConnection, hydrateChat, loadPreferences, loadProjects, now,
+    apiFactory, connectionBlockReason, detachConnection, hydrateChat, loadPreferences, loadProjects, now,
     permissionClient, recordConnectionFailure, resetChat, restoreVersion, storage,
   ])
 
@@ -1047,7 +1052,7 @@ export function SidePanelApp({
     try {
       setConnectionAttempt({
         label: "Permission requested",
-        detail: "Chrome is requesting access to the configured server.",
+        detail: "The extension is requesting access to the configured server.",
         tone: "attention",
       })
       granted = await permissionClient.request(pattern)
@@ -1565,6 +1570,17 @@ export function SidePanelApp({
       setSurfaceError(`${displayError(error)} The accepted completion was not replayed.`)
       setCompletionState("connection_lost")
     }
+  }
+
+  if (connectionBlockReason) {
+    return (
+      <main className="connection-screen">
+        <div className="brand-mark" aria-hidden="true">C</div>
+        <p className="eyebrow">Codexify Browser Companion</p>
+        <h1>Safari popup preview</h1>
+        <p className="muted-copy">{connectionBlockReason}</p>
+      </main>
+    )
   }
 
   if (bootState === "loading") {

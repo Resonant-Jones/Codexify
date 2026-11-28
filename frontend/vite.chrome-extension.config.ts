@@ -7,12 +7,10 @@ import { defineConfig } from "vitest/config"
 
 const frontendRoot = dirname(fileURLToPath(import.meta.url))
 const extensionRoot = resolve(frontendRoot, "chrome-extension")
-const outputRoot = resolve(frontendRoot, "dist/chrome-extension")
-const manifestPath = resolve(extensionRoot, "manifest.json")
 
-function emitChromeManifest(): Plugin {
+function emitExtensionAssets(manifest: string): Plugin {
   return {
-    name: "emit-chrome-extension-manifest",
+    name: "emit-extension-assets",
     apply: "build",
     buildStart() {
       for (const size of [16, 32, 48, 128]) {
@@ -26,51 +24,74 @@ function emitChromeManifest(): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
-        source: readFileSync(manifestPath, "utf8"),
+        source: readFileSync(resolve(extensionRoot, manifest), "utf8"),
       })
     },
   }
 }
 
-export default defineConfig({
-  root: extensionRoot,
-  publicDir: false,
-  plugins: [react(), emitChromeManifest()],
-  resolve: {
-    alias: {
-      react: resolve(frontendRoot, "src/node_modules/react"),
-      "react-dom": resolve(frontendRoot, "src/node_modules/react-dom"),
-      "@testing-library/react": resolve(
-        frontendRoot,
-        "src/node_modules/@testing-library/react",
-      ),
+function safariPopupHtml(): Plugin {
+  return {
+    name: "safari-popup-html",
+    transformIndexHtml(html) {
+      return html
+        .replace('<html lang="en">', '<html lang="en" data-browser-surface="popup">')
+        .replace('initial-scale=1.0"', 'initial-scale=1.0, viewport-fit=cover"')
+        .replace('name="color-scheme" content="dark"', 'name="color-scheme" content="light dark"')
+        .replace('href="/icons/', 'href="./icons/')
+        .replace("<title>Codexify Side Panel</title>", "<title>Codexify Browser Companion</title>")
     },
-    dedupe: ["react", "react-dom"],
-  },
-  build: {
-    outDir: outputRoot,
-    emptyOutDir: true,
-    sourcemap: false,
-    rollupOptions: {
-      input: {
-        sidepanel: resolve(extensionRoot, "sidepanel.html"),
-        "service-worker": resolve(extensionRoot, "service-worker.ts"),
+  }
+}
+
+export default defineConfig(({ mode }) => {
+  const safari = mode === "safari"
+  return {
+    root: extensionRoot,
+    base: safari ? "./" : "/",
+    publicDir: false,
+    plugins: [
+      react(),
+      emitExtensionAssets(safari ? "manifest.safari.json" : "manifest.json"),
+      ...(safari ? [safariPopupHtml()] : []),
+    ],
+    resolve: {
+      alias: {
+        react: resolve(frontendRoot, "src/node_modules/react"),
+        "react-dom": resolve(frontendRoot, "src/node_modules/react-dom"),
+        "@testing-library/react": resolve(
+          frontendRoot,
+          "src/node_modules/@testing-library/react",
+        ),
       },
-      output: {
-        entryFileNames: (chunk) =>
-          chunk.name === "service-worker"
-            ? "service-worker.js"
-            : "assets/[name]-[hash].js",
-        chunkFileNames: "assets/[name]-[hash].js",
-        assetFileNames: "assets/[name]-[hash][extname]",
+      dedupe: ["react", "react-dom"],
+    },
+    build: {
+      outDir: resolve(frontendRoot, safari ? "dist/safari-extension" : "dist/chrome-extension"),
+      ...(safari ? { target: "safari17.4" } : {}),
+      emptyOutDir: true,
+      sourcemap: false,
+      rollupOptions: {
+        input: {
+          sidepanel: resolve(extensionRoot, "sidepanel.html"),
+          ...(safari ? {} : { "service-worker": resolve(extensionRoot, "service-worker.ts") }),
+        },
+        output: {
+          entryFileNames: (chunk) =>
+            chunk.name === "service-worker"
+              ? "service-worker.js"
+              : "assets/[name]-[hash].js",
+          chunkFileNames: "assets/[name]-[hash].js",
+          assetFileNames: "assets/[name]-[hash][extname]",
+        },
       },
     },
-  },
-  test: {
-    globals: true,
-    environment: "jsdom",
-    setupFiles: resolve(frontendRoot, "src/test/setup.ts"),
-    css: true,
-    include: ["src/__tests__/**/*.{test,spec}.{ts,tsx}"],
-  },
+    test: {
+      globals: true,
+      environment: "jsdom",
+      setupFiles: resolve(frontendRoot, "src/test/setup.ts"),
+      css: true,
+      include: ["src/__tests__/**/*.{test,spec}.{ts,tsx}"],
+    },
+  }
 })

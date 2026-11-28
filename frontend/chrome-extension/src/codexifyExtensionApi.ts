@@ -2,9 +2,9 @@ import {
   parseConversationOriginSystem,
   type ConversationOriginSystem,
 } from "../../src/contracts/conversationOrigin"
+import { browserConnectionBlockReason, browserOriginPermissionClient } from "./browserPlatform"
 import {
   buildOriginPermissionPattern,
-  chromeOriginPermissionClient,
   createRemoteSessionCredential,
   isRemoteSessionUsable,
   validateAuthenticatedBackendUrl,
@@ -398,15 +398,21 @@ export function isTaskLifecycleEventCorrelated(
   )
 }
 
+function requireBrowserDispatch(): void {
+  const reason = browserConnectionBlockReason()
+  if (reason) throw new CodexifyApiError("request_failed", reason)
+}
+
 async function fetchAtEndpoint(
   endpoint: string,
   url: string,
   init: RequestInit,
   checkSession?: () => void,
 ): Promise<Response> {
+  requireBrowserDispatch()
   init.signal?.throwIfAborted()
-  if (!(await chromeOriginPermissionClient.contains(buildOriginPermissionPattern(endpoint)))) {
-    throw new CodexifyApiError("permission_missing", "Chrome host access is required for this server.")
+  if (!(await browserOriginPermissionClient.contains(buildOriginPermissionPattern(endpoint)))) {
+    throw new CodexifyApiError("permission_missing", "Browser host access is required for this server.")
   }
   init.signal?.throwIfAborted()
   checkSession?.()
@@ -733,6 +739,7 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
   }
 
   subscribeToTask(receipt: CompletionReceipt, callbacks: TaskLifecycleCallbacks): () => void {
+    requireBrowserDispatch()
     const url = this.resolveUrl(`/api/tasks/${encodeURIComponent(receipt.taskId)}/events`)
     const observation = new AbortController()
     const signal = AbortSignal.any([observation.signal, this.connection.signal])

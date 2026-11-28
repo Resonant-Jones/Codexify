@@ -48,3 +48,11 @@ declare namespace chrome {
     function remove(permissions: Permissions): Promise<boolean>
   }
 }
+
+declare var browser: {
+  storage?: {
+    local?: chrome.storage.StorageArea
+    session?: chrome.storage.StorageArea
+    onChanged?: typeof chrome.storage.onChanged
+  }
+} | undefined
