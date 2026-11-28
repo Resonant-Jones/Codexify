@@ -4,7 +4,7 @@ This file is the canonical short-form source of truth for Codexify's current ope
 
 ## Last updated
 
-2026-11-27
+2026-11-28
 
 ## Interpretation rule
 
@@ -16,13 +16,13 @@ Operational and release claims are tied to independently verified mainline or de
 
 `main` is in local-first Beta hardening with a separately gated Private Preview lane. The release gate remains `HOLD`.
 
-- The migration graph is a single Alembic head, `e4b7c2d9a601`, across 144 revision files. The source chain from the dated Preview checkpoint runs through `ab71d5ce9604` -> `c7e4a1b9d602` (accepted-chat account custody) -> `c13f0713a901` (GitHub Knowledge credentials) -> `d8a90bf32107` (Knowledge OAuth custody) -> `e723ba9046cd` (inactive inference budget ledger) -> `a64c358e2241` (logical OpenAI import sources and Project mapping) -> `e4b7c2d9a601` (accepted-chat source custody). The [Stage 1A proof](proofs/2026-11-27-accepted-chat-source-custody.md) records separate isolated and reconciled local evaluations.
+- The migration graph is a single Alembic head, `8db7efa11401`, across 145 revision files. The source chain from the dated Preview checkpoint runs through `ab71d5ce9604` -> `c7e4a1b9d602` (accepted-chat account custody) -> `c13f0713a901` (GitHub Knowledge credentials) -> `d8a90bf32107` (Knowledge OAuth custody) -> `e723ba9046cd` (inactive inference budget ledger) -> `a64c358e2241` (logical OpenAI import sources and Project mapping) -> `e4b7c2d9a601` (accepted-chat source custody) -> `8db7efa11401` (inactive Project memory policy persistence). The [Stage 1A proof](proofs/2026-11-27-accepted-chat-source-custody.md) records separate isolated and reconciled local evaluations.
 - **Dated mainline CI evidence.** The `push` run on `d1f5e677e` concluded `success` in 53m49s: `Backend Tests (Python 3.11)` (42m34s), `Frontend Quality` (3m56s), `alembic-config-sanity`, `Detect Changed Areas` and `Migration Contract (Container)` all passed. `Qualification Contracts`, `Architecture Contracts` and `Campaign Control Plane Dry Run` also passed at the same commit.
 - **The publish-commit flake now has two data points, and the previous audit's reading needs correcting.** Two publish commits have failed `Frontend Quality` in the same test file: `e9eb0cae8` (2026-11-17) on `uses the actual hook for stream cancellation and late-failure stop POST`, and `2bddad1136` (2026-11-19) on `blocks duplicate image submissions and releases the lock on provider failure` (`expected "vi.fn()" to be called once, but got 0 times`). **Each failed a different assertion**, and each was a docs-only commit whose frontend tree was byte-identical to a green parent run. That points to a timing-sensitive flake in one file, not a deterministic publish failure. **The previous audit's "the frontend code at this tip is unchanged from the red run" is now false** -- 31 frontend files changed since `e9eb0cae8`. The flake is not fixed.
 - **The generated qualification registry matches this source tree.** The Stage 1A reconciliation refreshed the projection after a branch CI failure on registry drift. The earlier refresh at `d1f5e677e` moved the changed-path counts from 64 to 67 for `supported-compose` and from 182 to 215 for `supported-compose-stock`. Those numbers describe that earlier audit. Each refresh is relative to the source paths covered by the qualification surfaces.
 - **No tracked qualification surface is `current` for this tree.** Both Compose surfaces retain earlier `PASS` receipts and are `stale`. The `onboarding-and-people` and `release-readiness-gates` surfaces remain `HOLD` on absent evidence. The generated registry records the exact changed-path counts. Regeneration produced no new qualification evidence.
 - The two startups are not interchangeable: the *stock* startup (`docker compose up` against the pre-baked image) and the *source-matched launcher* (`scripts/whooshd_docker_smoke_up.sh full --detach`) carry independent verdicts, each qualified only at its own frozen revision.
-- The dated Preview database checkpoint at `ab71d5ce9604` is **six migrations before this repository's source head**. A fresh measurement is required to establish the serving database revision. The checkpoint remains a recovery receipt for one database.
+- The dated Preview database checkpoint at `ab71d5ce9604` is **seven migrations before this repository's source head**. A fresh measurement is required to establish the serving database revision. The checkpoint remains a recovery receipt for one database.
 - Host capacity is no longer a constraint on paper (a 2026-11-05 measurement returned **GO**), but the host itself killed Docker Desktop under memory pressure on 2026-11-07. Two heavy Docker workloads must never run concurrently here.
 
 ## What changed recently
