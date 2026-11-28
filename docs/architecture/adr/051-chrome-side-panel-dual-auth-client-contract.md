@@ -254,3 +254,17 @@ supported beta and Chrome Web Store claims.
 - Add ADR-051 to the ADR index and architecture KB.
 - Update the Chrome side-panel architecture boundary and operator README.
 - Explicitly leave `00-current-state.md` unchanged.
+
+## Proposed amendment for private macOS Safari sessions (2026-11-28)
+
+**Pending explicit operator acceptance.** The accepted private Chrome decision above continues to govern. This proposal grants no current Safari dispatch authority.
+
+The proposed client is a separately built, manually installed macOS Safari toolbar popup for one explicitly selected operator-authorized private HTTPS origin. It would use canonical `POST /api/auth/login` and present only the resulting Guardian `account_session` as a Bearer credential under ADR-092. Passwords live only for the login request. Local API keys, hosted Preview, cookies, provider keys, native credential brokers and Scout session sharing are outside this decision. The Scout resource bundle retains its independent dispatch gate.
+
+Before login, require the approved desktop build, an explicit sign-in gesture, validated HTTPS, distinct trusted-context session storage and a user-granted backend host. Request the narrowest optional HTTPS pattern Safari supports for that host. Require independent scheme, hostname and effective port equality on every dispatch, including login, discovery URLs, preferences, interventions, cancellations, event reconnects and logout. Omit cookies and reject redirects. Permission denial or withdrawal precludes protected dispatch. No other-site grants, history access, page capture, tab control, background execution or browser automation are authorized.
+
+Bind the token to connection activation, exact origin, backend-resolved account and expiry in session storage alone. Missing custody, expired or revoked credentials, profile or account changes and permission loss invalidate the affected observations and client state. Reject late responses. Disconnect explicitly, attempt scoped logout when authorized, and clear scoped secrets and grants even if the endpoint is unreachable. No persistent or sync fallback, implicit renewal, replay, cancellation or hosted fallback is permitted.
+
+Guardian owns attempts and persisted messages. Dismissal detaches observation. Reopening reconciles the canonical thread and attempt. Before activation, demonstrate effective grants, single-host request and revocation, trusted session custody and profile isolation in Safari. Temporary-extension removal on quit cannot qualify installed-extension restart behavior. Require automated denial, destination, redirect, expiry and isolation tests plus a separate live disposable-account run showing one authored message, correlated acceptance and exactly one persisted assistant reply after dismissal. The private proof does not expand Beta support.
+
+[Qualification record and outstanding proof](../proofs/browser-companion/2026-11-28-macos-safari-private-session.md)
