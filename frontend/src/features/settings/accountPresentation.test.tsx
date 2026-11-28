@@ -153,6 +153,21 @@ describe("account appearance transport and lifecycle", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(original);
   });
 
+  it("requests the signed file URL rather than the API image-by-ID route", async () => {
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const source = new URL("/media/images/gallery.png?expires=123&sig=synthetic%2Bvalue#preview", window.location.href);
+    await state.wallpaperFromSource(source.href);
+    source.hash = "";
+    expect(mock.api.get).toHaveBeenCalledWith(source.href, expect.objectContaining({
+      responseType: "blob", headers: { Authorization: "Bearer owner-a" },
+    }));
+    expect(mock.api.put).toHaveBeenCalledTimes(1);
+    await state.wallpaperFromSource("https://foreign.example.invalid/media/images/gallery.png");
+    expect(mock.api.put).toHaveBeenCalledTimes(1);
+    expect(mock.api.get).not.toHaveBeenCalledWith(expect.stringContaining("foreign.example.invalid"), expect.anything());
+  });
+
   it("uploads bundled demo wallpaper without sending account credentials to static assets", async () => {
     const source = new Blob(["bundled PNG"], { type: "image/png" });
     const fetchImage = vi.fn().mockResolvedValue({ ok: true, blob: async () => source });
@@ -298,6 +313,35 @@ describe("explicit profile controls", () => {
     expect(accountPresentation.getSnapshot().greetingName).toBeNull();
     expect(screen.getByLabelText("Greeting name")).toHaveValue("Chosen");
   });
+  it("retries the visible edited greeting rather than reusing a failed submitted value", async () => {
+    await mount();
+    mock.api.patch.mockRejectedValueOnce(new Error("unavailable"));
+    const input = screen.getByLabelText("Greeting name");
+    fireEvent.change(input, { target: { value: "Old failed draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save greeting" }));
+    await screen.findByRole("alert");
+    fireEvent.change(input, { target: { value: "New visible draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry greeting" }));
+    await waitFor(() => expect(accountPresentation.getSnapshot().greetingName).toBe("New visible draft"));
+    expect(mock.api.patch.mock.calls.map((call) => call[1])).toEqual([
+      { greeting_name: "Old failed draft" }, { greeting_name: "New visible draft" },
+    ]);
+  });
+
+  it("keeps a failed clear visibly blank and retries the explicit null", async () => {
+    serverName = "Existing greeting";
+    await mount();
+    mock.api.patch.mockRejectedValueOnce(new Error("unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Use neutral greeting" }));
+    await screen.findByRole("alert");
+    expect(screen.getByLabelText("Greeting name")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Retry greeting" }));
+    await waitFor(() => expect(accountPresentation.getSnapshot().greetingName).toBeNull());
+    expect(mock.api.patch.mock.calls.map((call) => call[1])).toEqual([
+      { greeting_name: null }, { greeting_name: null },
+    ]);
+  });
+
   it("changes only the explicit workspace mode and preserves the account greeting", async () => {
     serverName = "Chosen"; await mount();
     fireEvent.click(screen.getByRole("checkbox", { name: /Keep this workspace/ }));

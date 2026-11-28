@@ -1,19 +1,23 @@
 """Explicit account greeting choices never inherit account identifiers."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from guardian.db.models import User, UserProfile
-from guardian.routes import scout_auth
+from guardian.routes import scout_auth, user_profile
 from tests.identity import test_scout_profile as profile_tests
 from tests.identity.test_scout_profile import FIRST, PATH, ROWS, SECOND
+from tests.migration import test_profile_main_history_merge as profile_merge_tests
 
 profile = profile_tests.profile
+disposable_profile_db = profile_merge_tests.database
 
 
 @pytest.fixture
@@ -259,3 +263,69 @@ def test_no_new_schema_is_an_explicit_unavailable_result(profile):
     response = profile.client.get(PATH, headers=profile.headers())
     assert response.status_code == 503
     assert response.json() == {"detail": "Profile unavailable"}
+
+
+
+@pytest.mark.parametrize("general_method", ["GET", "PATCH"])
+def test_concurrent_first_general_profile_and_scout_greeting(
+    profile, disposable_profile_db, monkeypatch, general_method
+):
+    url, engine = disposable_profile_db
+    profile_merge_tests.upgrade(monkeypatch, url, "head")
+    factory = sessionmaker(engine, autoflush=False)
+    with factory.begin() as session:
+        session.add(User(id=FIRST, username=FIRST, password_hash="synthetic", role="guest"))
+
+    db = SimpleNamespace(get_session=factory)
+    monkeypatch.setattr(scout_auth, "load_guardian_db_from_env", lambda: db)
+    monkeypatch.setattr(user_profile, "load_guardian_db_from_env", lambda: db)
+    profile.app.include_router(user_profile.router)
+    scout_headers = profile.headers()
+    general_headers = profile.headers()
+    general_headers["Authorization"] = "Bearer " + general_headers.pop(
+        "X-Guardian-Account-Session"
+    )
+    both_read_missing = Event()
+    first_reads = Barrier(2, action=both_read_missing.set, timeout=10)
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def overlap_first_creation(connection, cursor, statement, parameters, context, many):
+        # Each real transaction completes its first profile SELECT before
+        # either can insert. The barrier never intercepts a recovery re-read.
+        sql = " ".join(statement.upper().split())
+        if "FROM USER_PROFILES " in sql and not connection.info.get("first_profile_read"):
+            connection.info["first_profile_read"] = True
+            first_reads.wait()
+
+    general_body = (
+        {"json": {"display_name": "Separate Display"}}
+        if general_method == "PATCH"
+        else {}
+    )
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        greeting = workers.submit(
+            profile.client.patch,
+            PATH,
+            headers=scout_headers,
+            json={"greeting_name": "Explicit Greeting"},
+        )
+        general = workers.submit(
+            profile.client.request,
+            general_method,
+            "/api/user/profile",
+            headers=general_headers,
+            **general_body,
+        )
+        greeting_response = greeting.result(timeout=15)
+        general_response = general.result(timeout=15)
+
+    assert greeting_response.status_code == 200, greeting_response.text
+    assert general_response.status_code == 200, general_response.text
+    assert both_read_missing.is_set()
+    assert "greeting_name" not in general_response.json()["profile"]
+    with factory() as session:
+        saved = session.scalars(
+            select(UserProfile).where(UserProfile.user_id == FIRST)
+        ).one()
+        assert saved.greeting_name == "Explicit Greeting"
+        assert saved.display_name == ("Separate Display" if general_method == "PATCH" else None)

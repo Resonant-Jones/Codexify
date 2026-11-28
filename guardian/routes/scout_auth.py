@@ -51,6 +51,7 @@ from guardian.core.session_store import DEFAULT_SESSION_TTL_SECONDS, get_session
 from guardian.db.models import User, UserProfile
 from guardian.presentation_tokens import MAX_WALLPAPER_BYTES
 from guardian.services import account_presentation
+from guardian.services.profile_write import get_or_insert_profile
 
 SAFE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -149,9 +150,37 @@ def _profile_payload(greeting_name=None):
     }
 
 
+async def require_hosted_admission(request: Request) -> None:
+    if (
+        not is_private_preview()
+        or request.url.hostname != HOST
+        or request.url.port not in (None, 443)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Hosted Scout composition required",
+            headers=SAFE_HEADERS,
+        )
+    try:
+        if (
+            len(request.headers.getlist("Host")) != 1
+            or len(request.headers.getlist("Cf-Access-Jwt-Assertion")) != 1
+        ):
+            raise ValueError("Ambiguous hosted admission")
+        await run_in_threadpool(
+            verify_access_assertion, request.headers.get("Cf-Access-Jwt-Assertion", "")
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=401, detail="Hosted admission required", headers=SAFE_HEADERS
+        ) from None
+
+
 @router.get("/profile", include_in_schema=False)
 def read_scout_profile(
-    request: Request, scope: RequestUserScope = Depends(get_account_user_scope)
+    request: Request,
+    scope: RequestUserScope = Depends(get_account_user_scope),
+    _: None = Depends(require_hosted_admission),
 ) -> JSONResponse:
     """Read authored presentation; only an explicitly saved name is a greeting."""
     owner = _profile_owner(request, scope)
@@ -195,32 +224,6 @@ class ExchangeHandoff(BaseModel):
     code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", max_length=43)
     verifier: str = Field(pattern=r"^[A-Za-z0-9._~-]{43,128}$", max_length=128)
     model_config = ConfigDict(extra="forbid")
-
-
-async def require_hosted_admission(request: Request) -> None:
-    if (
-        not is_private_preview()
-        or request.url.hostname != HOST
-        or request.url.port not in (None, 443)
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Hosted Scout composition required",
-            headers=SAFE_HEADERS,
-        )
-    try:
-        if (
-            len(request.headers.getlist("Host")) != 1
-            or len(request.headers.getlist("Cf-Access-Jwt-Assertion")) != 1
-        ):
-            raise ValueError("Ambiguous hosted admission")
-        await run_in_threadpool(
-            verify_access_assertion, request.headers.get("Cf-Access-Jwt-Assertion", "")
-        )
-    except Exception:
-        raise HTTPException(
-            status_code=401, detail="Hosted admission required", headers=SAFE_HEADERS
-        ) from None
 
 
 async def require_native_qualification(request: Request):
@@ -272,22 +275,14 @@ def save_greeting_name(
         )
     try:
         with _profile_db().get_session() as session:
-            # Lock the canonical account to serialize first-profile creation.
-            user = session.scalar(
-                select(User.id).where(User.id == owner).with_for_update()
-            )
-            if user is None:
+            if session.get(User, owner) is None:
                 raise HTTPException(
                     status_code=404, detail="User unavailable", headers=SAFE_HEADERS
                 )
-            profile = session.scalar(
-                select(UserProfile).where(UserProfile.user_id == owner)
+            profile, _ = get_or_insert_profile(
+                session, owner, initial_greeting_name=body.greeting_name
             )
-            if profile is None:
-                profile = UserProfile(user_id=owner, greeting_name=body.greeting_name)
-                session.add(profile)
-            else:
-                profile.greeting_name = body.greeting_name
+            profile.greeting_name = body.greeting_name
             session.flush()
             payload = _profile_payload(profile.greeting_name)
             session.commit()

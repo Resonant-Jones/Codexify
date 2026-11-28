@@ -300,6 +300,48 @@ def test_hosted_profile_requires_qualified_ingress(profile, monkeypatch, failure
     assert not profile.db.sessions
 
 
+@pytest.mark.parametrize(
+    ("mode", "status"),
+    [
+        ("qualified", 200),
+        ("wrong-host", 400),
+        ("standalone", 400),
+        ("missing-access", 401),
+        ("invalid-access", 401),
+        ("duplicate-access", 401),
+    ],
+)
+def test_bearer_profile_read_requires_same_hosted_admission(
+    profile, monkeypatch, mode, status
+):
+    headers = profile.headers()
+    headers["Authorization"] = "Bearer " + headers.pop("X-Guardian-Account-Session")
+    if mode == "wrong-host":
+        headers["Host"] = "air.example.invalid"
+    elif mode == "standalone":
+        monkeypatch.setenv("GUARDIAN_EXPOSURE_MODE", "local_safe")
+    elif mode == "missing-access":
+        headers.pop("CF-Access-Jwt-Assertion")
+    elif mode == "invalid-access":
+
+        def reject(_):
+            raise ValueError("denied in synthetic assertion verifier")
+
+        monkeypatch.setattr(scout_auth, "verify_access_assertion", reject)
+    elif mode == "duplicate-access":
+        key = "CF-Access-Jwt-Assertion"
+        headers = [*headers.items(), (key, headers[key])]
+
+    response = profile.client.get(PATH, headers=headers)
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json() == {"greeting_name": "Resonant"}
+        assert len(profile.db.statements) == 1
+    else:
+        assert not profile.db.sessions
+        assert response.headers["Cache-Control"] == "no-store"
+
+
 @pytest.mark.parametrize("method", ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"])
 def test_profile_transport_rejects_other_methods(profile, method):
     assert not scout_account_transport.account_route(PATH, method)

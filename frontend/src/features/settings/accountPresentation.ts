@@ -85,7 +85,6 @@ export class AccountPresentationController {
   private listeners = new Set<() => void>();
   private token: string | null = null;
   private deviceLocal = false;
-  private greetingRetry: (() => void) | null = null;
   private wallpaperSequence = 0;
   private epoch = 0;
   private abort = new AbortController();
@@ -120,7 +119,7 @@ export class AccountPresentationController {
     if (this.matches(token, deviceLocal)) return;
     this.abort.abort(); this.abort = new AbortController();
     this.token = token; this.deviceLocal = deviceLocal; this.epoch += 1;
-    this.revokeWallpaper(); this.pending = {}; this.retryPatch = null; this.retryAction = null; this.greetingRetry = null; this.revision += 1;
+    this.revokeWallpaper(); this.pending = {}; this.retryPatch = null; this.retryAction = null; this.revision += 1;
     this.draining = false; this.writes = 0; this.confirmed = DEFAULT_APPEARANCE;
     this.state = {
       ...EMPTY, epoch: this.epoch,
@@ -159,7 +158,7 @@ export class AccountPresentationController {
         const { data } = await this.client.get<{ greeting_name: string | null }>(ROOT, config);
         if (isCurrent()) this.emit({
           greetingName: data.greeting_name?.trim() || null, greetingReady: true,
-          greetingError: this.greetingRetry ? this.state.greetingError : null,
+          greetingError: null,
         });
       } catch {
         if (isCurrent()) this.emit({ greetingReady: false, greetingError: "Account greeting is unavailable. Try again." });
@@ -235,14 +234,14 @@ export class AccountPresentationController {
   async saveGreeting(greetingName: string | null, expectedEpoch = this.epoch): Promise<boolean> {
     if (expectedEpoch !== this.epoch) return false;
     if (!this.token || !this.state.greetingReady) return false;
-    const epoch = this.epoch; this.revision += 1; this.greetingRetry = null; this.writes += 1; this.busy();
+    const epoch = this.epoch; this.revision += 1; this.writes += 1; this.busy();
     try {
       const response = await this.client.patch<{ greeting_name: string | null }>(ROOT, { greeting_name: greetingName }, { signal: this.abort.signal, headers: this.headers() });
       if (epoch !== this.epoch) return false;
       this.emit({ greetingName: response.data.greeting_name, greetingError: null });
       return true;
     } catch {
-      if (epoch === this.epoch) { this.greetingRetry = () => { void this.saveGreeting(greetingName, epoch); }; this.emit({ greetingError: "Couldn’t save your greeting name. Try again." }); }
+      if (epoch === this.epoch) { this.emit({ greetingError: "Couldn’t save your greeting name. Try again." }); }
       return false;
     } finally { if (epoch === this.epoch) { this.writes -= 1; this.busy(); } }
   }
@@ -321,17 +320,19 @@ export class AccountPresentationController {
       }
       // Never attach credentials to arbitrary image hosts or persist signed URLs.
       const apiOrigin = new URL(this.client.defaults.baseURL || "/", window.location.href).origin;
-      if (![window.location.origin, apiOrigin].includes(url.origin) || !/^\/(?:api\/)?media\//.test(url.pathname)) throw new Error("Unsupported image source");
-      const response = await this.client.get<Blob>(url.pathname + url.search, { responseType: "blob", signal: this.abort.signal, headers: this.headers() });
+      if (
+        !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        ![window.location.origin, apiOrigin].includes(url.origin) || !/^\/(?:api\/)?media\//.test(url.pathname)
+      ) throw new Error("Unsupported image source");
+      // An absolute URL keeps the signed FILE route separate from /api/media.
+      url.hash = "";
+      const response = await this.client.get<Blob>(url.href, { responseType: "blob", signal: this.abort.signal, headers: this.headers() });
       if (epoch === this.epoch) await this.uploadWallpaper(response.data);
     } catch { if (epoch === this.epoch) this.emit({ error: "Choose a wallpaper from your images or upload a file." }); }
   }
 
   retryGreeting(expectedEpoch = this.epoch) {
-    if (expectedEpoch !== this.epoch) return;
-    if (this.greetingRetry && this.state.greetingReady) {
-      const retry = this.greetingRetry; this.greetingRetry = null; retry();
-    } else void this.refresh();
+    if (expectedEpoch === this.epoch) void this.refresh();
   }
 
   retry(expectedEpoch = this.epoch) {

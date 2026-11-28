@@ -16,7 +16,7 @@ export default function AccountAppearancePanel() {
   async function save(name: string | null) {
     if (!profile.greetingReady || profile.saving) return;
     const epoch = profile.epoch;
-    if (await accountPresentation.saveGreeting(name, epoch)) {
+    if (await accountPresentation.saveGreeting(name?.trim() || null, epoch)) {
       setDraft((previous) => previous?.epoch === epoch ? null : previous);
     }
   }
@@ -33,9 +33,15 @@ export default function AccountAppearancePanel() {
       autoComplete="off" onChange={(e) => setDraft({ epoch: profile.epoch, value: e.target.value })} />
     <div className="flex gap-2">
       <Button type="button" disabled={!profile.greetingReady || profile.saving || !currentDraft} onClick={() => void save(value)}>Save greeting</Button>
-      <Button type="button" variant="ghost" disabled={!profile.greetingReady || profile.saving || (!profile.greetingName && !value)} onClick={() => void save(null)}>Use neutral greeting</Button>
+      <Button type="button" variant="ghost" disabled={!profile.greetingReady || profile.saving || (!profile.greetingName && !value)} onClick={() => {
+        setDraft({ epoch: profile.epoch, value: "" });
+        void save(null);
+      }}>Use neutral greeting</Button>
     </div>
-    {profile.greetingError && <div role="alert" className="text-sm">{profile.greetingError} <Button type="button" variant="ghost" onClick={() => accountPresentation.retryGreeting(profile.epoch)}>Retry greeting</Button></div>}
+    {profile.greetingError && <div role="alert" className="text-sm">{profile.greetingError} <Button type="button" variant="ghost" onClick={() => {
+      if (currentDraft && profile.greetingReady) void save(value);
+      else accountPresentation.retryGreeting(profile.epoch);
+    }}>Retry greeting</Button></div>}
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" checked={profile.workspaceUnique} disabled={!profile.ready || profile.saving}
         onChange={(e) => void accountPresentation.setWorkspaceUnique(e.target.checked, profile.epoch)} />
