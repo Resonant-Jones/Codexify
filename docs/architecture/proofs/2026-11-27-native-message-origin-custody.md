@@ -393,3 +393,175 @@ CI, executed container migration and backend smoke boot, independent
 implementation and security review, explicit security disposition, and
 human merge approval remain outstanding. Historical reads remain disabled.
 Stage 1C has not started. Gate O, the lifecycle gate and release remain HOLD.
+
+## 2026-11-28 — Live Hosted Room authority and bounded assistant persistence retry
+
+This isolated R1 correction applies to published PR #1107 revision
+`815550984d77247423210568a98cc235a1f7f4d4` on the evaluated mainline
+`3e97365f1005ff7ccc5df740732107bdbfa05ec8`. Runtime and test commit
+`2382f3abe840b0cb16d49f131722045feab0a314` addresses both findings from
+the independent review of the published head. Review and security clearance
+of this local revision remain open.
+
+### Authorization and terminal truth
+
+The production writer uses the existing Hosted Room validator with the ORM
+session that owns the assistant transaction. It locks the thread and exact
+attempt before final authorization. Shared row locks on the room, source,
+participants and applicable invitations protect the witnesses through the
+insert, binding and commit. The source invitation's expiry is checked again
+after acquiring the requester and actor locks. Only a fresh successful
+validation supplies participant attribution. Pre-generation validation and
+ordinary-chat custody retain their existing contracts.
+
+In the production enqueue/worker test, synchronization events held a generated
+reply after the provisional attempt released its locks. An independent
+PostgreSQL transaction closed the room or revoked the source invitation before
+the producer committed acknowledgement. Each case retained its specific
+Hosted Room failure code, produced zero assistants and zero successful bindings,
+and published no completion. In the valid control the thread received one
+assistant with the original response, resident participant, sender snapshot and
+NULL native custody. Each run invoked the synthetic provider once.
+
+A separate case committed the exact assistant and then injected loss of the
+caller's acknowledgement. The worker observed and projected the original durable
+ID. The terminal failure write could not overwrite it. No second assistant,
+contradictory failure event or second provider call occurred. This injected
+acknowledgement loss exercises worker reconciliation separately from the real
+blocked-COMMIT measurement below. Existing terminal-observation tests also
+cover an unavailable authoritative read.
+
+### Physical retry bounds
+
+The first persistence attempt uses the original terminal envelope. Following
+a matching provisional attempt, a single monotonic cutoff limits all retries
+to the earlier of two seconds from observation and five seconds before the
+original terminal deadline. Both physical adapters enter this cutoff before
+polling or cancellation I/O. Nested cutoffs take the minimum and unwind on
+exit. Redis retains the original task-owned client identity. PostgreSQL
+bounds its connection, native wait and transaction exit. Only the generated
+reply is retried. The five-second reserve applies at retry admission.
+
+| Physical operation | Configured child interval | Observed elapsed |
+| --- | ---: | ---: |
+| Raw PostgreSQL handshake held by local TCP peer | 250 ms | 251 ms |
+| ORM PostgreSQL handshake held by local TCP peer | 250 ms | 252 ms |
+| Established Redis cancellation probe with held response | 250 ms | 252 ms |
+| PostgreSQL COMMIT blocked by a deferred test constraint and independent advisory lock | 350 ms | 351 ms |
+
+These measurements come from isolated runs on PostgreSQL 17.6 and local TCP
+fixtures using Python 3.11.15. The connection and probe tests observed peer
+closure and tested a wider nested scope. All four measured cases checked
+that more than five seconds remained on the enclosing test deadline.
+Scheduling tolerances are encoded in the tests (650 ms for connection and
+cancellation tests, 800 ms for COMMIT). The commit test reads the exact
+attempt and assistant count before checking whether a failure write may win.
+
+### Local validation and integration boundary
+
+- The specified R1 selection passed 418 tests, with 81 warnings. The expanded
+  original Stage 1B selection passed 767 tests, with 103 warnings. Both had
+  zero failures, errors or skips. The selections overlap.
+- Qualification passed 42 tests with one warning. Architecture and evidence
+  passed 890 tests with one warning. Generated knowledge projections, the
+  26,153-path check, and whitespace checks passed.
+- The local migration graph retains 145 revisions and one head,
+  `f6d9b2c4a701` (parent `e4b7c2d9a601`). The regenerated registry records
+  76 changed paths for supported Compose and 251 for stock Compose. Both
+  retain stale freshness. Onboarding and People and Release Readiness Gates
+  retain HOLD.
+- Pinned Black and isort retain inherited whole-file differences. Comparison
+  with the published revision found zero new formatter differences. Those
+  two mutating hooks were omitted at commit. Pyupgrade, Flake8, mypy, Bandit,
+  secret detection and path validation passed. Ruff retained baseline
+  diagnostics with zero new findings.
+- A full backend attempt stopped at the DNS error-classification test with
+  4,673 passed, one failed, 17 skipped, 417 deselected, one expected
+  failure and 47 warnings. That test passed on its own module run. A
+  different startup timing assertion initially missed its bound under load.
+  The unchanged DNS module subsequently passed all 21 tests with three warnings.
+- A second broad attempt stopped at built-in help retrieval with 5,330
+  passed, one failed, 17 skipped, 417 deselected, one expected failure
+  and 136 warnings. The sentinel text matched, but the first result lacked
+  the expected source_tag. The unchanged golden test passed independently.
+  Both attempts exposed the migrated proof database as an application DSN.
+  Guardian CI supplies test and budget DSNs for its disposable service.
+  The final broad selection uses those two DSNs and a fresh database.
+  Two exploratory runs were interrupted to align revision or environment.
+- The final Guardian CI backend selection exited zero in 1,168.73 seconds
+  with 11,400 passed, 137 skipped, 417 deselected, 25 expected failures,
+  three unexpected passes, 994 warnings, zero failures and zero errors.
+  The skips comprised 73 agent-snapshot DSN, 24 disposable PostgreSQL
+  socket, 15 application PostgreSQL availability, ten ChromaDB, eight
+  account-import DSN, five readback DSN, one Recall-source socket and one
+  Torch prerequisite. Required R1 proofs executed separately with zero skips.
+
+### Scope and outstanding gates
+
+The fetched mainline advanced through PR #1108 to
+`f1368044e6e17b3acfb576651f54e8480ced2eb6`. Its migration
+`8db7efa11401` and this candidate's `f6d9b2c4a701` share parent
+`e4b7c2d9a601`. A prospective merge also conflicts in
+`guardian/core/pgdb.py`, `docs/architecture/00-current-state.md` and
+`docs/qualification/registry.json`. Current-main integration requires
+separate reconciliation. The stage remains held for authorization,
+fresh branch and merge-result CI, independent review and explicit
+security clearance. The release and lifecycle HOLDs continue.
+Historical reads remain disabled. Durable delivery and exclusive generation
+remain deferred.
+
+The incremental corrections relative to `815550984` affect these 12 paths.
+
+- docs/architecture/proofs/2026-11-27-native-message-origin-custody.md
+- docs/qualification/registry.json
+- guardian/core/chat_postgres_deadline.py
+- guardian/core/chat_redis_deadline.py
+- guardian/core/hosted_room_completion_context.py
+- guardian/core/pgdb.py
+- guardian/tests/workers/test_chat_worker_hosted_room_invocation.py
+- guardian/workers/chat_worker.py
+- tests/db/test_chat_postgres_connect_deadline.py
+- tests/db/test_chat_postgres_deadline.py
+- tests/queue/test_chat_redis_deadline.py
+- tests/workers/test_native_assistant_origin.py
+
+The cumulative candidate relative to evaluated mainline `3e97365f1`
+contains these 37 paths.
+
+- docs/architecture/00-current-state.md
+- docs/architecture/2026-11-05-native-message-origin-custody-decision.md
+- docs/architecture/account-export-restore-contract.md
+- docs/architecture/account-history-recall-contract.md
+- docs/architecture/adr/016-continuity-governance-surface-contract.md
+- docs/architecture/adr/adr-index.md
+- docs/architecture/proofs/2026-11-27-native-message-origin-custody.md
+- docs/qualification/registry.json
+- guardian/core/account_history_recall.py
+- guardian/core/chat_postgres_deadline.py
+- guardian/core/chat_redis_deadline.py
+- guardian/core/db.py
+- guardian/core/hosted_room_completion_context.py
+- guardian/core/message_origin_classification.py
+- guardian/core/pgdb.py
+- guardian/db/migrations/versions/f6d9b2c4a701_native_message_origin_custody.py
+- guardian/db/models.py
+- guardian/routes/chat.py
+- guardian/services/account_export.py
+- guardian/services/account_restore.py
+- guardian/tests/workers/test_chat_worker_hosted_room_invocation.py
+- guardian/workers/chat_worker.py
+- tests/core/test_account_history_recall.py
+- tests/core/test_message_origin_classification.py
+- tests/core/test_message_origin_custody.py
+- tests/db/test_chat_completion_attempt_migration.py
+- tests/db/test_chat_postgres_connect_deadline.py
+- tests/db/test_chat_postgres_deadline.py
+- tests/migration/test_native_message_origin_custody_postgres.py
+- tests/queue/test_chat_redis_deadline.py
+- tests/routes/test_chat_authored_turn.py
+- tests/routes/test_message_origin_custody.py
+- tests/services/test_account_openai_import_archive_roundtrip.py
+- tests/services/test_account_restore_message_origin.py
+- tests/test_chat_worker_turn_integrity.py
+- tests/workers/test_chat_worker_queue_deadline.py
+- tests/workers/test_native_assistant_origin.py
