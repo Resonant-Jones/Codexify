@@ -63,30 +63,73 @@ qualifying them. ADR-092 continues to govern account credential purpose. Its
 hosted Scout transport approval applies to the specific native Preview
 composition. [ADR-051](../../docs/architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md) · [ADR-092](../../docs/architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) · [Apple permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4 notes](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
 
-### Scout packaging handoff for AxisNode
+### Build and install with Scout
 
-Use the build revision on macOS with Git LFS objects materialized, workspace
-Node and pnpm dependencies, an active Xcode toolchain, and iOS SDK and simulator
-runtimes. The frontend package and Safari manifest are Git LFS objects.
-`xcodebuild -version` and `xcodebuild -showsdks` establish which SDK is present.
-Build the portable artifact before embedding it. Apple documents the
-`xcrun safari-web-extension-packager` tool for checking resource compatibility
-with the installed Safari and Xcode version. [Apple packaging](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
+The existing `Codexify Scout` scheme embeds `ScoutSafariExtension.appex` inside
+`Codexify Scout.app/PlugIns/`. The extension bundle identifier is
+`ai.resonantconstructs.codexify.scout.safari-extension`. Both targets support
+iPhone and iPad and keep iOS 17.0 as their native deployment target. Safari
+uses the manifest's separate 17.4 minimum when making the popup available.
+For a physical device, use development signing for both targets under the same
+Apple team. [Apple running and signing guide](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
-| File or path | Packaging work |
-|---|---|
-| `mobile/scout-ios/CodexifyScout.xcodeproj/project.pbxproj` | Add the iOS Safari Web Extension target and embed its `.appex` in the existing Scout application. |
-| `mobile/scout-ios/CodexifyScout.xcodeproj/xcshareddata/xcschemes/Codexify Scout.xcscheme` | Use the published Scout scheme to build and run the containing app with the embedded extension. |
-| `mobile/scout-ios/ScoutSafariExtension/Info.plist` and `mobile/scout-ios/ScoutSafariExtension/SafariWebExtensionHandler.swift` (proposed) | Use the Xcode Safari Web Extension template for the `com.apple.Safari.web-extension` extension point and handler. Keep the handler independent of Scout credentials. |
-| `mobile/scout-ios/ScoutSafariExtension/Resources/` (proposed) | Stage `manifest.json`, `sidepanel.html`, `assets/`, and `icons/` from `frontend/dist/safari-extension/` as extension bundle resources. Keep the manifest and popup HTML at the resource root. |
+On macOS, materialize the repository's Git LFS objects and restore the
+workspace's pnpm dependencies before starting Xcode. The frontend package,
+TypeScript configuration, manifest, and Scout images include LFS objects.
+From the repository root, build the Safari resources explicitly.
 
-Align with Scout's current deployment target (iOS 17.0) and device families
-(iPhone and iPad), and verify the Safari manifest version floor on test devices.
-Physical devices require development signing for Scout and the child extension
-bundle ID under the same Apple team. Run the Scout scheme, enable the extension
-in Safari, and verify the sheet, popover, and dismissal with the dispatch gate
-in place. This build has bundle and fixture proof. Native packaging, installation,
-and device proof are follow-up work. [Apple running and signing guide](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+```bash
+pnpm --dir frontend build:safari-extension
+xcodebuild -project mobile/scout-ios/CodexifyScout.xcodeproj -list
+xcrun simctl list devices available
+```
+
+The extension's Xcode build phase runs
+`mobile/scout-ios/scripts/stage-safari-extension.sh` with the system Python 3.
+It validates the generated manifest and referenced assets, then refreshes
+`manifest.json`, `sidepanel.html`, `assets/`, and `icons/` in the extension
+bundle. Rebuild the frontend after web source changes. To check staging
+independently, give the script a new output directory.
+
+```bash
+scout_stage_check=$(mktemp -d)
+mobile/scout-ios/scripts/stage-safari-extension.sh "$scout_stage_check/resources"
+diff -qr frontend/dist/safari-extension "$scout_stage_check/resources"
+```
+
+In Xcode, select `Codexify Scout` and an available iPhone or iPad running iOS
+17.4 or later. Run Scout once, then enable **Codexify Browser Companion** in
+Safari's Extensions menu and open its toolbar popup. The authorization notice
+is the expected packaged UI. The composer and thread drawer are exercised
+with isolated fixtures. The extension declares storage and blocks connections
+with `connect-src 'none'`. Its native handler completes requests without
+reading or returning a payload.
+
+### Native build evidence and runtime checks
+
+On AxisNode, Xcode 27.2 (27B52) and the iOS 27.2 Simulator SDK built the Scout
+scheme for `generic/platform=iOS Simulator` with signing disabled. The
+embedded extension had the expected bundle identifier and extension point,
+and all eight web resources matched the prebuild byte for byte. An incremental
+build removed a deliberately stale asset. The full Scout suite passed 179
+tests through SwiftPM on macOS, and both browser builds and all 121 extension
+tests passed. The Chrome manifest matched its source byte for byte.
+
+AxisNode had the Simulator SDK and no installed Simulator runtimes. The
+connected iPad already had Scout installed and its installation was preserved.
+Safari discovery, enablement, sheet and popover presentation, appearance,
+safe-area and keyboard behavior, and storage lifecycle remain unverified on
+iOS.
+
+For a device or simulator check, use Safari Web Inspector on the popup.
+Inspect `browser.storage.local` and `browser.storage.session`, including
+`get`, `set`, `remove`, and the session area's
+`setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })`. Put a short non-secret
+marker under a temporary session key, dismiss and reopen the popup, read the
+marker, then remove it. Record which calls are available and whether the value
+survives dismissal. If the trusted session area is unavailable, end the probe
+there. Live Safari sign-in requires the separate ADR-051 approval described
+above. [Apple Web Inspector guidance](https://developer.apple.com/documentation/safariservices/troubleshooting-your-safari-web-extension)
 
 ## Load the unpacked extension
 
