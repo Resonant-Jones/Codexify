@@ -4,10 +4,27 @@
 
 | Gate | Status | Evidence |
 |---|---|---|
-| 1. Native authority | BLOCKED | Operator observed the corrected popup and an all-websites browsing-history warning. Safari Settings grants, popup API readback, single-host grant/revoke, session lifecycle and cross-profile isolation remain unverified. The host command process reported no Accessibility or screen-capture access. |
+| 1. Native authority | BLOCKED | Operator-assisted native storage and single-host fixture checks passed as detailed below. The installed Companion's effective grants under the reported warning and the ordered disable/re-enable observation remain open. |
 | 2. Amendment | PASS | The operator explicitly accepted the proposal at `ee77541be011996a3946b692b3a48da34e4124d8` on 2026-11-28, subject to its native qualification gates. Scout retains its independent dispatch restriction and release posture remains HOLD. |
 | 3. Desktop build activation | NOT RUN | No desktop-private target or output was created. Chrome and Scout retain their existing manifests and CSP. |
 | 4. Persisted conversation | NOT RUN | No login, chat submission, accepted attempt, dismissal recovery, cross-client ID comparison or disconnect was exercised. |
+
+## Operator-assisted native Safari results
+
+Evidence received after ADR acceptance at `d99bbe0e22249724cb3ab476db3fbc75f202cb85`. The operator executed the probes in Safari. The available evidence is the operator's report; a raw console transcript and screenshots did not accompany it.
+
+| Observation | Status | Result |
+|---|---|---|
+| Documented non-secret storage probe | PASS | Operator reports all four values true. The documented procedure checks distinct session custody, requests trusted-context access, and checks marker readback and absence from local storage. |
+| Popup dismissal and profile isolation | PASS | The session marker survived dismissal and reopening. It was absent in the second Safari profile tested. |
+| Explicit session removal | PASS | The operator removed the marker successfully. |
+| Single-host permission fixture | PASS | Grant, readback, revocation and explicit denial succeeded. Unrelated-host access remained false throughout. |
+| Installed Companion permission reconciliation | BLOCKED | The fixture has its own extension identity. The actual installed Companion's resource identity, Settings choices and popup permission inventory are still needed to interpret its browsing-history warning. |
+| Disable/re-enable | BLOCKED | The sequence relative to explicit marker removal was not established. Capture a fresh marker immediately before disabling, and read it after re-enabling before any cleanup or rewrite. |
+| Port-specific grant semantics | NOT RUN | The host fixture does not establish isolation between ports. Exact normalized scheme, host and port checks at application dispatch remain mandatory. |
+| Relaunch | NOT RUN | No controlled relaunch observation was supplied. Temporary installation removal cannot demonstrate permanent-install session cleanup. |
+
+Record only the Companion's permission names, number of effective origins and whether unrestricted access is enabled in the test profile. Use Show in Finder and the popup's loaded asset names to identify the installed bundle. If the grant inventory conflicts with Settings, keep the discrepancy open. If the marker survives disable/re-enable, record retention explicitly and require an effective reauthorization boundary before handling credentials.
 
 ## Authority evidence
 
@@ -15,7 +32,7 @@ The prior native WebKit reader reported storage only, zero requested host patter
 
 Apple documents user choices for site access, and Safari 18.4 fixed extension-page CORS to respect granted per-site permissions. Neither the Settings warning nor static manifest inspection determines the effective grants on this installation. The cause of the warning remains unresolved. Keep unrestricted access off. [Safari permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
 
-## Operator-assisted proof
+## Native probe procedure
 
 1. Use a dedicated test profile on a blank tab. Capture the extension's exact warning and website-access choices with personal sites redacted. In the popup inspector compare the reported origins and permissions from `await browser.permissions.getAll()` with Settings. Record only test-origin grants and whether unrelated grants exist. Do not inspect browsing history.
 2. In that extension context run the snippet below with a fresh, non-secret marker name for this run. It checks that the session area is distinct, that trusted-only access can be set, and that the marker is absent from local storage. Record booleans or errors only.
@@ -55,3 +72,5 @@ git diff --check
 ```
 
 PASS for ancestry, all 121 extension tests, both existing builds, both manifest comparisons, fresh Scout staging and the diff check. Chrome retains its side panel, storage and optional host declarations with the default MV3 CSP. The Scout artifact retains its gated popup. The proposed desktop build and its CSP inspection await Gate 1. No TypeScript-wide check was run.
+
+At the evidence update, the 121 extension tests, both existing builds, manifest comparisons, fresh Scout staging comparison and diff check passed again. Gate 2 remains accepted. No desktop activation or authenticated proof was exercised.
