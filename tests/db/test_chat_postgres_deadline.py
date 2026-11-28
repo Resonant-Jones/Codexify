@@ -16,6 +16,7 @@ from guardian.core.chatlog_postgres import PostgresChatLogDB
 from guardian.core.db import (
     create_chat_completion_attempt,
     get_chat_completion_attempt_by_task_id,
+    mark_chat_completion_attempt_accepted,
     record_chat_completion_attempt_terminal_event,
 )
 from guardian.tasks.chat_deadline import (
@@ -58,6 +59,7 @@ def database(disposable_database):
             thread_id=thread,
             turn_id="proof-turn",
         )
+        mark_chat_completion_attempt_accepted(repo, backend_task_id="proof-task")
         # Warm the ORM pool outside any task; the same connection must later
         # inherit a deadline, then retain ordinary limits outside that scope.
         with repo._sa_session() as session:
@@ -204,6 +206,7 @@ def test_real_row_lock_cannot_write_after_terminal_deadline(
             thread_id=thread,
             turn_id="control-turn",
         )
+        mark_chat_completion_attempt_accepted(fresh, backend_task_id="control-task")
         control_deadline = build_accepted_chat_task_deadline(datetime.now(timezone.utc))
         with bounds.accepted_postgres_query_scope(control_deadline):
             bounds.use_postgres_terminal_budget()

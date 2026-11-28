@@ -199,6 +199,7 @@ def _seed(
     messages: list[tuple[str, str, str]] | None = None,
     project_description: str | None = None,
     message_meta: list[dict] | None = None,
+    message_custody: list[str | None] | None = None,
 ):
     """Create one account, Project, thread, and message set.
 
@@ -242,6 +243,14 @@ def _seed(
         metas = message_meta or []
         for index, (role, content, occurred_at) in enumerate(messages or []):
             stored_meta = metas[index] if index < len(metas) else dict(NATIVE_ASSERTION)
+            custody = None
+            if message_custody is not None:
+                custody = message_custody[index]
+            elif index >= len(metas):
+                custody = {
+                    "user": "native_user_v1",
+                    "assistant": "native_assistant_attempt_v1",
+                }.get(role)
             session.add(
                 ChatMessage(
                     thread_id=thread_id,
@@ -251,6 +260,7 @@ def _seed(
                     event_at=datetime.fromisoformat(occurred_at),
                     kind="chat",
                     extra_meta=dict(stored_meta),
+                    native_origin_custody=custody,
                 )
             )
         session.commit()
@@ -418,6 +428,8 @@ def test_recall_never_returns_another_accounts_messages(session_factory):
             user_id=ACCOUNT_B,
             role="user",
             content="account b secret history",
+            extra_meta=dict(NATIVE_ASSERTION),
+            native_origin_custody="native_user_v1",
             event_at=datetime(2025, 5, 2, 10, 0, tzinfo=timezone.utc),
             kind="chat",
         )
@@ -625,6 +637,7 @@ def test_mixed_origin_thread_exposes_only_its_native_members(session_factory):
             {},
             {**NATIVE_ASSERTION, **IMPORTED_META},
         ],
+        message_custody=["native_user_v1", None, None, None],
     )
 
     with session_factory() as session:
@@ -699,6 +712,7 @@ def test_the_coverage_receipt_stays_content_free(session_factory):
             ),
         ],
         message_meta=[dict(NATIVE_ASSERTION), dict(IMPORTED_META)],
+        message_custody=["native_user_v1", None],
     )
 
     with session_factory() as session:

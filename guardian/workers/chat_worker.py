@@ -71,6 +71,7 @@ from guardian.core.db import (
     observe_chat_completion_attempt_terminal,
     record_chat_completion_attempt_success,
     record_chat_completion_attempt_terminal_event,
+    reject_native_origin_custody_claim,
 )
 from guardian.core.hosted_room_completion_context import (
     ValidatedHostedRoomCompletionContext,
@@ -299,6 +300,7 @@ def _persist_turn_id_metadata(*, thread_id: int, message_id: int, turn_id: str) 
 def _persist_message_extra_meta(
     *, thread_id: int, message_id: int, payload: dict[str, Any]
 ) -> bool:
+    reject_native_origin_custody_claim(payload)
     chatlog_db = getattr(dependencies, "chatlog_db", None)
     if chatlog_db is None:
         return False
@@ -309,13 +311,7 @@ def _persist_message_extra_meta(
 
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            """
-            UPDATE chat_messages
-            SET extra_meta = COALESCE(extra_meta, '{}'::jsonb) || %s::jsonb
-            WHERE thread_id = %s
-              AND id = %s
-            RETURNING id
-            """,
+            MERGE_MESSAGE_METADATA_SQL,
             (json.dumps(payload or {}), thread_id, message_id),
         )
         row = cur.fetchone()
@@ -493,13 +489,20 @@ def _record_chat_completion_attempt_link(
     task: ChatCompletionTask, assistant_message_id: int
 ) -> bool:
     try:
+        repo = dependencies.chatlog_db
+        # On the canonical writer a duplicate lookup may verify only an
+        # existing binding. Turn metadata or a cache hit cannot create one.
+        atomic_persist = getattr(
+            type(repo), "create_assistant_message_for_completion_attempt", None
+        )
         recorded = record_chat_completion_attempt_success(
-            dependencies.chatlog_db,
+            repo,
             request_id=task.request_id,
             backend_task_id=task.task_id,
             thread_id=task.thread_id,
             turn_id=_extract_turn_id(task),
             assistant_message_id=assistant_message_id,
+            require_existing_binding=callable(atomic_persist),
         )
         if not recorded:
             logger.warning(
@@ -2528,6 +2531,7 @@ def _run_chat_completion_task_compat(
             message_id, completion_attempt_linked = atomic_persist(
                 thread_id=task.thread_id,
                 content=assistant_text,
+                user_id=task.user_id,
                 request_id=task.request_id,
                 backend_task_id=task.task_id,
                 turn_id=_extract_turn_id(task),

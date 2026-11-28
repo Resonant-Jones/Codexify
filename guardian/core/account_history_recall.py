@@ -54,7 +54,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from guardian.core.dependencies import RequestUserScope
@@ -91,7 +90,7 @@ MODEL_EXPOSED_ORIGIN_SYSTEM = "codexify"
 IMPORTED_ORIGIN_SYSTEMS = ("openai", "anthropic")
 
 # Internal evidence rows are not conversation content.
-_EXCLUDED_MESSAGE_KINDS = ("fact_evidence",)
+_EXCLUDED_MESSAGE_KINDS = ("fact_evidence", "coding_result")
 
 SCOPE_PROJECT = "project"
 
@@ -513,22 +512,22 @@ def _select_message_candidates(
     if not thread_ids:
         return []
     pattern = f"%{_escape_like(query)}%"
-    statement = (
-        select(
-            ChatMessage.id.label("message_id"),
-            ChatMessage.thread_id.label("thread_id"),
-            ChatMessage.user_id.label("user_id"),
-            ChatMessage.role.label("role"),
-            ChatMessage.extra_meta.label("extra_meta"),
-            ChatMessage.event_at.label("event_at"),
-            ChatMessage.created_at.label("created_at"),
-        )
-        .where(
-            ChatMessage.thread_id.in_(list(thread_ids)),
-            ChatMessage.user_id == account,
-            ChatMessage.kind.notin_(list(_EXCLUDED_MESSAGE_KINDS)),
-            ChatMessage.content.ilike(pattern, escape="\\"),
-        )
+    statement = select(
+        ChatMessage.id.label("message_id"),
+        ChatMessage.thread_id.label("thread_id"),
+        ChatMessage.user_id.label("user_id"),
+        ChatMessage.role.label("role"),
+        ChatMessage.extra_meta.label("extra_meta"),
+        ChatMessage.native_origin_custody.label("native_origin_custody"),
+        ChatMessage.event_at.label("event_at"),
+        ChatMessage.created_at.label("created_at"),
+    ).where(
+        ChatMessage.thread_id.in_(list(thread_ids)),
+        ChatMessage.user_id == account,
+        ChatMessage.kind.notin_(list(_EXCLUDED_MESSAGE_KINDS)),
+        ChatMessage.hosted_room_participant_id.is_(None),
+        ChatMessage.sender_display_name_snapshot.is_(None),
+        ChatMessage.content.ilike(pattern, escape="\\"),
     )
     if start_at is not None:
         statement = statement.where(ChatMessage.event_at >= start_at)
@@ -554,90 +553,71 @@ def _select_message_excerpts(
 
     if not message_ids:
         return {}
-    statement = (
-        select(
-            ChatMessage.id.label("message_id"),
-            func.substr(ChatMessage.content, 1, MAX_EXCERPT_CHARACTERS).label(
-                "excerpt"
-            ),
-            func.length(ChatMessage.content).label("content_length"),
-        )
-        .where(
-            ChatMessage.id.in_(list(message_ids)),
-            ChatMessage.user_id == account,
-            ChatMessage.kind.notin_(list(_EXCLUDED_MESSAGE_KINDS)),
-        )
+    statement = select(
+        ChatMessage.id.label("message_id"),
+        func.substr(ChatMessage.content, 1, MAX_EXCERPT_CHARACTERS).label("excerpt"),
+        func.length(ChatMessage.content).label("content_length"),
+    ).where(
+        ChatMessage.id.in_(list(message_ids)),
+        ChatMessage.user_id == account,
+        ChatMessage.kind.notin_(list(_EXCLUDED_MESSAGE_KINDS)),
+        ChatMessage.hosted_room_participant_id.is_(None),
+        ChatMessage.sender_display_name_snapshot.is_(None),
     )
     rows = session.execute(statement).mappings().all()
     return {int(row["message_id"]): row for row in rows}
 
 
-def _select_trusted_assistant_witness_ids(
+def _select_assistant_witnesses(
     session: Session,
     *,
     candidates: Sequence[Mapping[str, Any]],
-) -> set[int]:
-    """Return the message ids ADR-016's exact-message witness independently proves.
-
-    ADR-016's narrower witness is a persisted, server-owned accepted completion
-    attempt that names *this exact* message, in *this same* thread, with a
-    non-null ``accepted_at`` and no failure or cancellation terminal event.
-    The account is never taken from the attempt: it comes from the canonical
-    thread and message ownership already enforced for the candidate.
-
-    The attempt row carries no origin information of its own; it only proves
-    that the trusted backend durably created this exact message through the
-    canonical assistant-completion writer. It therefore applies to assistant
-    records only, and never transfers to another message of the same turn.
-
-    The witness is an *additional* proof source, never the primary one. If the
-    attempt lineage cannot be read, the witness proves nothing and the
-    candidate stays ``unknown``: a read that cannot establish proof must never
-    expose more, only less.
-    """
-
-    assistant_candidates = [
-        row
+) -> dict[int, bool]:
+    """Verify canonical accepted assistant bindings and retain contradictions."""
+    assistant_candidates = {
+        int(row["message_id"]): row
         for row in candidates
-        if str(row.get("role") or "") == "assistant"
-    ]
-    if not assistant_candidates:
-        return set()
-    thread_by_message = {
-        int(row["message_id"]): int(row["thread_id"])
-        for row in assistant_candidates
+        if row.get("role") == "assistant"
     }
+    if not assistant_candidates:
+        return {}
+
+    attempt = ChatCompletionAttempt
     statement = (
         select(
-            ChatCompletionAttempt.completed_message_id,
-            ChatCompletionAttempt.thread_id,
+            attempt.completed_message_id.label("message_id"),
+            func.count().label("bindings"),
+            func.min(attempt.thread_id).label("thread_id"),
+            func.min(attempt.request_id).label("request_id"),
+            func.min(attempt.backend_task_id).label("backend_task_id"),
+            func.min(attempt.turn_id).label("turn_id"),
+            func.min(attempt.accepted_at).label("accepted_at"),
+            func.min(attempt.accepted_account_id).label("account_id"),
+            func.min(attempt.terminal_event_type).label("terminal_event_type"),
         )
-        .where(
-            ChatCompletionAttempt.completed_message_id.in_(
-                list(thread_by_message)
-            ),
-            ChatCompletionAttempt.accepted_at.is_not(None),
-            ChatCompletionAttempt.terminal_event_type.is_(None),
-        )
+        .where(attempt.completed_message_id.in_(assistant_candidates))
+        .group_by(attempt.completed_message_id)
     )
-    try:
-        rows = session.execute(statement).all()
-    except SQLAlchemyError:
-        logger.warning(
-            "[chat.history] assistant origin witness unavailable; "
-            "assistant candidates remain unproven"
+    # Read every binding in the aggregate. Filtering to successful attempts
+    # first would hide conflicting bindings for the same canonical message.
+    witnesses: dict[int, bool] = {}
+    for binding in session.execute(statement).mappings():
+        message_id = int(binding["message_id"])
+        source = assistant_candidates[message_id]
+        witnesses[message_id] = (
+            binding["bindings"] == 1
+            and binding["thread_id"] == source["thread_id"]
+            and binding["account_id"] in (None, source["user_id"])
+            and binding["accepted_at"] is not None
+            and binding["terminal_event_type"] is None
+            and all(
+                isinstance(binding[key], str)
+                and bool(binding[key])
+                and binding[key] == binding[key].strip()
+                for key in ("request_id", "backend_task_id", "turn_id")
+            )
         )
-        return set()
-    proven: set[int] = set()
-    for completed_message_id, thread_id in rows:
-        if completed_message_id is None:
-            continue
-        message_id = int(completed_message_id)
-        expected_thread = thread_by_message.get(message_id)
-        if expected_thread is None or int(thread_id) != expected_thread:
-            continue
-        proven.add(message_id)
-    return proven
+    return witnesses
 
 
 # ---------------------------------------------------------------------------
@@ -732,7 +712,7 @@ def search_account_history(
             start_at=start_at,
             end_at=end_at,
         )
-        witness_ids = _select_trusted_assistant_witness_ids(
+        assistant_witnesses = _select_assistant_witnesses(
             session, candidates=candidates
         )
     except AccountHistoryRecallError:
@@ -758,10 +738,17 @@ def search_account_history(
             raise AccountHistoryRecallAccessDenied(
                 "Selected history is unavailable."
             )
-        origin = classify_message_origin(
-            row.get("extra_meta"),
-            trusted_native_witness=int(row.get("message_id") or 0) in witness_ids,
-        )
+        witness = assistant_witnesses.get(int(row["message_id"]))
+        custody = row.get("native_origin_custody")
+        if witness is False and custody is not None:
+            origin = MessageOrigin(label=LABEL_CONFLICTING)
+        else:
+            origin = classify_message_origin(
+                row.get("extra_meta"),
+                native_origin_custody=custody,
+                role=row.get("role"),
+                trusted_native_witness=witness is True,
+            )
         if origin.label == LABEL_NATIVE:
             native_candidates.append((row, origin))
             continue

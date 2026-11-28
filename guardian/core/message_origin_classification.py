@@ -7,8 +7,8 @@ conflicting with respect to source origin?
 Governing decisions
 -------------------
 - ADR-016 (authoritative chat message origin clarification): positive native
-  proof is a message-associated origin assertion assigned by the trusted
-  canonical backend at the creation of that native interaction, or ADR-016's
+  proof is same-row custody from guarded creation paired with a coherent
+  origin assertion, or ADR-016's
   narrower exact-message trusted assistant-completion witness. A native thread,
   an absent import marker, a role, an owner, a storage location, or a recall
   grant is never proof.
@@ -24,10 +24,11 @@ The trust decision is the *write authority*, not the JSON. The reserved
 ``extra_meta.message_origin`` member can only be written by the trusted
 creation seam (``guardian/core/db.py``): every untrusted write path strips it,
 the ordinary-chat route refuses it, and the generic restore refuses an archive
-that carries it. This module therefore reads the persisted member as the
-durable record of a creation-bound assertion. It never re-derives authority
-from the shape of the JSON alone, it never writes anything, and it never
-infers an origin from a message's content.
+that carries it. The historical reader verifies the persisted discriminator
+and its paired assertion. An assertion on a legacy row with NULL custody can
+still support ordinary-chat compatibility, but its JSON shape supplies no
+positive historical origin proof. Classification is read-only and ignores
+message content.
 
 Labels
 ------
@@ -40,11 +41,14 @@ enter the canonical protocol-token registry and are never persisted.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Mapping
 
 from guardian.core.db import (
     IMPORT_LINEAGE_METADATA_KEYS,
+    NATIVE_ASSISTANT_ORIGIN_CUSTODY,
     NATIVE_ORIGIN_SYSTEM,
+    NATIVE_USER_ORIGIN_CUSTODY,
     RESERVED_MESSAGE_ORIGIN_KEY,
     RESERVED_MESSAGE_ORIGIN_VERSION,
 )
@@ -119,11 +123,18 @@ def _native_assertion_state(extra_meta: Mapping[str, Any]) -> str:
     assertion = extra_meta.get(RESERVED_MESSAGE_ORIGIN_KEY)
     if not isinstance(assertion, Mapping):
         return "invalid"
-    if assertion.get("version") != RESERVED_MESSAGE_ORIGIN_VERSION:
+    version = assertion.get("version")
+    if type(version) not in (int, float) or version != RESERVED_MESSAGE_ORIGIN_VERSION:
         return "invalid"
-    if str(assertion.get("origin_system") or "") != NATIVE_ORIGIN_SYSTEM:
+    if assertion.get("origin_system") != NATIVE_ORIGIN_SYSTEM:
         return "invalid"
-    if not str(assertion.get("asserted_at") or "").strip():
+    asserted_at = assertion.get("asserted_at")
+    if not isinstance(asserted_at, str):
+        return "invalid"
+    try:
+        if datetime.fromisoformat(asserted_at).utcoffset() is None:
+            return "invalid"
+    except ValueError:
         return "invalid"
     return "valid"
 
@@ -147,9 +158,21 @@ def _import_evidence_state(
     return positive, lineage, auxiliary
 
 
+def has_ordinary_native_origin_assertion(extra_meta: Mapping[str, Any]) -> bool:
+    """Recognize the legacy native assertion for ordinary authored-turn checks."""
+    origin_metadata = {
+        key: value for key, value in extra_meta.items() if key != "embedding_status"
+    }
+    return _native_assertion_state(origin_metadata) == "valid" and not any(
+        _import_evidence_state(origin_metadata)
+    )
+
+
 def classify_message_origin(
     extra_meta: Any,
     *,
+    native_origin_custody: str | None = None,
+    role: str | None = None,
     trusted_native_witness: bool = False,
 ) -> MessageOrigin:
     """Classify one message's source origin from its persisted evidence.
@@ -198,12 +221,24 @@ def classify_message_origin(
     if assertion_state == "invalid":
         return MessageOrigin(label=LABEL_UNKNOWN)
 
-    native_evidence = assertion_state == "valid" or trusted_native_witness
+    same_row_witness = False
+    if native_origin_custody is not None:
+        same_row_witness = (native_origin_custody, role) in (
+            (NATIVE_USER_ORIGIN_CUSTODY, "user"),
+            (NATIVE_ASSISTANT_ORIGIN_CUSTODY, "assistant"),
+        )
+        if not same_row_witness or assertion_state != "valid":
+            return MessageOrigin(label=LABEL_UNKNOWN)
+    exact_assistant_witness = trusted_native_witness and role == "assistant"
 
-    if native_evidence:
-        if has_import_evidence:
-            return MessageOrigin(label=LABEL_CONFLICTING)
-        if auxiliary_import:
+    if has_import_evidence and (
+        assertion_state == "valid" or same_row_witness or exact_assistant_witness
+    ):
+        return MessageOrigin(label=LABEL_CONFLICTING)
+    if same_row_witness or exact_assistant_witness:
+        # Only a durable same-row witness resolves the ordinary embedding field.
+        # Other partial import indicators still withhold native eligibility.
+        if auxiliary_import and (not same_row_witness or "era" in metadata):
             return MessageOrigin(label=LABEL_UNKNOWN)
         return MessageOrigin(label=LABEL_NATIVE, origin_system=NATIVE_ORIGIN_SYSTEM)
 

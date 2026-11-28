@@ -204,6 +204,7 @@ def test_assistant_and_attempt_success_link_commit_atomically(disposable_databas
         thread_id=thread_id,
         turn_id="atomic-turn",
     )
+    mark_chat_completion_attempt_accepted(repo, backend_task_id="atomic-task")
     with engine.begin() as connection:
         connection.execute(
             sa.text(
@@ -619,14 +620,14 @@ def test_assistant_and_orphan_serialize_on_the_same_attempt(recovery_database, m
     rival_repo = PgDB(repo.dsn)
     locked, release, rival_started = Event(), Event(), Event()
     if winner == "assistant":
-        original = repo.create_message
+        original = repo._insert_message
 
         def pause_assistant(*args, **kwargs):
             locked.set()
             assert release.wait(10)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(repo, "create_message", pause_assistant)
+        monkeypatch.setattr(repo, "_insert_message", pause_assistant)
         def first():
             return repo.create_assistant_message_for_completion_attempt(**identity, content="winner")
 

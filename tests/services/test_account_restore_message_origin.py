@@ -15,6 +15,7 @@ authentic manifest digests.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -444,8 +445,49 @@ def test_every_shape_of_native_claim_fails_closed(
     assert excinfo.value.code == "native_origin_claim_untrusted"
 
 
+def _replace_exported_custody(archive: bytes, claim: Any) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    manifest = json.loads(files["manifest.json"])
+    path = "entities/chat_messages.json"
+    rows = json.loads(files[path])
+    rows[0]["native_origin_custody"] = claim
+    body = files[path] = json.dumps(rows).encode()
+    digest = {"size_bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    manifest["integrity"]["files"][path] = digest
+    manifest["integrity"]["payload_files"][path] = digest
+    files["manifest.json"] = json.dumps(manifest).encode()
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as changed:
+        for name, data in files.items():
+            changed.writestr(name, data)
+    return result.getvalue()
+
+
+@pytest.mark.parametrize("claim", ["native_user_v77", False, {}, []])
+def test_generic_restore_refuses_invalid_custody_claim(
+    source_url, target_url, tmp_path, monkeypatch, claim
+):
+    _seed_account(source_url)
+    _seed_account(target_url)
+    _clear_messages(source_url)
+    _clear_target(target_url)
+    _seed_message(source_url, message_id=1, extra_meta={})
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version="account-export.v10"
+    )
+    refused = _replace_exported_custody(archive, claim)
+
+    with pytest.raises(AccountRestoreValidationError) as excinfo:
+        _restore(target_url, refused)
+
+    assert excinfo.value.code == "native_origin_claim_untrusted"
+    assert _target_rows(target_url)["messages"] == []
+
+
+@pytest.mark.parametrize("claim", ["assertion", "custody"])
 def test_the_refusal_applies_to_every_supported_archive_version(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, claim
 ):
     """Every archive version that carries chat_messages is covered.
 
@@ -465,7 +507,11 @@ def test_the_refusal_applies_to_every_supported_archive_version(
         _seed_message(
             source_url,
             message_id=1,
-            extra_meta={"message_origin": LEGITIMATE_SHAPED_CLAIM},
+            extra_meta=(
+                {"message_origin": LEGITIMATE_SHAPED_CLAIM}
+                if claim == "assertion"
+                else {}
+            ),
         )
 
         archive = _export_archive(
@@ -480,6 +526,9 @@ def test_the_refusal_applies_to_every_supported_archive_version(
         )
         if schema_version in ("account-export.v1", "account-export.v2"):
             archive = _legacy_archive_bytes(archive, schema_version)
+
+        if claim == "custody":
+            archive = _replace_exported_custody(archive, "native_user_v1")
 
         with pytest.raises(AccountRestoreValidationError) as excinfo:
             _restore(target_url, archive)

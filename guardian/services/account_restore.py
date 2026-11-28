@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
-from guardian.core.db import RESERVED_MESSAGE_ORIGIN_KEY
+from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD, RESERVED_MESSAGE_ORIGIN_KEY
 from guardian.extensions.tokens import (
     EXTENSION_INSTALL_BINDING_SCOPES,
     EXTENSION_INSTALL_BINDING_STATUSES,
@@ -27,6 +27,8 @@ from guardian.services.account_export import (  # noqa: E402
     EXPORT_KIND,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+    OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
     OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
     PAYLOAD_FAMILIES,
     PAYLOAD_ORDER,
@@ -82,7 +84,7 @@ SUPPORTED_SCHEMA_VERSIONS = {
     REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION,
-    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+    *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
 }
 
 # Restore order is dependency-safe for the current schema. It differs from the
@@ -147,7 +149,7 @@ def _empty_blob_coverage() -> dict[str, Any]:
 
 
 def _restore_order_for_schema(schema_version: str | None) -> tuple[str, ...]:
-    if schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+    if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         return OPENAI_IMPORT_RESTORE_ORDER
     if schema_version == MANIFEST_SCHEMA_VERSION:
         return RESTORE_ORDER
@@ -420,7 +422,10 @@ def _carries_reserved_origin_member(extra_meta: Any) -> bool:
     ordinary payload content and are never read as an origin assertion.
     """
     if isinstance(extra_meta, dict):
-        return RESERVED_MESSAGE_ORIGIN_KEY in extra_meta
+        return (
+            RESERVED_MESSAGE_ORIGIN_KEY in extra_meta
+            or extra_meta.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
+        )
     if isinstance(extra_meta, str):
         # Some archives serialize the JSONB column as a JSON string.
         text = extra_meta.strip()
@@ -434,7 +439,7 @@ def _carries_reserved_origin_member(extra_meta: Any) -> bool:
             # fails closed rather than admitting a claim.
             return False
         if isinstance(decoded, dict):
-            return RESERVED_MESSAGE_ORIGIN_KEY in decoded
+            return _carries_reserved_origin_member(decoded)
     return False
 
 
@@ -705,7 +710,7 @@ class AccountRestoreService:
                     payload_rows=payload_rows,
                 )
 
-                if schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+                if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
                     try:
                         _validate_openai_import_archive(payload_rows, user_id=manifest_user_id)
                     except (ValueError, TypeError, KeyError) as exc:
@@ -805,11 +810,13 @@ class AccountRestoreService:
         version, because every supported version carries ``chat_messages``.
         """
         for index, row in enumerate(payload_rows.get("chat_messages", [])):
-            if not _carries_reserved_origin_member(row.get("extra_meta")):
+            if row.get(
+                NATIVE_ORIGIN_CUSTODY_FIELD
+            ) is None and not _carries_reserved_origin_member(row.get("extra_meta")):
                 continue
             raise self._validation_error(
                 "native_origin_claim_untrusted",
-                "Archive messages may not carry a native-origin assertion",
+                "Archive messages may not carry native origin custody or an assertion",
                 manifest=manifest,
                 details={
                     "family": "chat_messages",
@@ -1741,7 +1748,7 @@ class AccountRestoreService:
                 )
             if manifest.get("schema_version") not in (
                 MANIFEST_SCHEMA_VERSION,
-                OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+                *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
             ):
                 row["active_profile_revision"] = None
             elif "active_profile_revision" not in row:
@@ -2072,7 +2079,7 @@ class AccountRestoreService:
             REVISION_MANIFEST_SCHEMA_VERSION,
             REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
             LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
-            OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+            *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
         ):
             ordered_rows.update(
                 {
@@ -2090,7 +2097,7 @@ class AccountRestoreService:
             )
 
         openai_import_archive = (
-            parsed.schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+            parsed.schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS
         )
         if openai_import_archive:
             for family in ("openai_import_sources", "openai_import_project_groups"):
@@ -2134,7 +2141,7 @@ class AccountRestoreService:
                     if parsed.schema_version in (
                         STAGED_MANIFEST_SCHEMA_VERSION,
                         REVISION_MANIFEST_SCHEMA_VERSION,
-                        OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+                        *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
                     ):
                         self._restore_unified_memory(
                             parsed=parsed,
@@ -2763,6 +2770,9 @@ RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
     OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
 }
