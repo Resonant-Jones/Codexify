@@ -441,6 +441,54 @@ describe("ChatBubble", () => {
     expect(screen.getByText('const arrow = "$\\rightarrow$";')).toBeInTheDocument();
   });
 
+  it("hides only private-use OpenAI file citation tokens in assistant prose", () => {
+    const artifact = "\uE200filecite\uE202turn1file0\uE202L53-L60\uE201";
+    const singleLine = "\uE200filecite\uE202turn2file3\uE202L9\uE201";
+    const fileOnly = "\uE200filecite\uE202turn2file2\uE201";
+    const grouped = "\uE200filecite\uE202turn3file1\uE202L8-L10\uE202turn4file0\uE201";
+    const unclosed = "\uE200filecite\uE202turn1file0\uE202L53-L60";
+    const otherMarker = "\uE200cite\uE202turn1search0\uE201";
+    const { container } = render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-file-citation",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: [
+            "Interactive HTML, rather than static graphics." + artifact + singleLine,
+            "Keep [the source link](https://example.org/guide), filecite turn1file0 L53-L60, " + unclosed + " and " + otherMarker,
+            "The feature is available. " + fileOnly,
+            "See the audit" + grouped + ".",
+            'Literal code: `' + artifact + '`',
+            "```txt\n" + artifact + "\n```",
+          ].join("\n\n"),
+          createdAt: Date.now(),
+        }}
+      />
+    );
+    const paragraphs = Array.from(container.querySelectorAll(".prose p"));
+    expect(paragraphs[0]?.textContent).toBe("Interactive HTML, rather than static graphics.");
+    expect(paragraphs[2]).toHaveTextContent(/^The feature is available\.$/);
+    expect(paragraphs[3]).toHaveTextContent(/^See the audit\.$/);
+    expect(paragraphs[1]?.textContent).toContain(unclosed);
+    expect(paragraphs[1]?.textContent).toContain(otherMarker);
+    expect(paragraphs[1]?.textContent).toContain("filecite turn1file0 L53-L60");
+    expect(screen.getByRole("link", { name: "the source link" })).toHaveAttribute("href", "https://example.org/guide");
+    expect(screen.getAllByText(artifact, { selector: "code" })).toHaveLength(2);
+  });
+
+  it("leaves citation tokens in user-authored text untouched", () => {
+    const content = "Quoted literal: \uE200filecite\uE202turn1file0\uE202L53-L60\uE201";
+    render(
+      <ChatBubble
+        isGuardian={false}
+        message={{ id: "msg-user-file-citation", authorId: "me", authorName: "You", content, createdAt: Date.now() }}
+      />
+    );
+    expect(screen.getByText(content)).toBeInTheDocument();
+  });
+
   it("renders user multiline code as plaintext without copy affordances", () => {
     const pastedCode = "function demo() {\n  const total = 1;\n  return total;\n}";
 
