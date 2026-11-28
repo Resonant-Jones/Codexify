@@ -5,7 +5,7 @@
 | Gate | Status | Evidence |
 |---|---|---|
 | 1. Native authority | BLOCKED | Operator observed the corrected popup and an all-websites browsing-history warning. Safari Settings grants, popup API readback, single-host grant/revoke, session lifecycle and cross-profile isolation remain unverified. The host command process reported no Accessibility or screen-capture access. |
-| 2. Amendment | BLOCKED | A proposed amendment is present in ADR-051. Explicit operator acceptance is outstanding. |
+| 2. Amendment | PASS | The operator explicitly accepted the proposal at `ee77541be011996a3946b692b3a48da34e4124d8` on 2026-11-28, subject to its native qualification gates. Scout retains its independent dispatch restriction and release posture remains HOLD. |
 | 3. Desktop build activation | NOT RUN | No desktop-private target or output was created. Chrome and Scout retain their existing manifests and CSP. |
 | 4. Persisted conversation | NOT RUN | No login, chat submission, accepted attempt, dismissal recovery, cross-client ID comparison or disconnect was exercised. |
 
@@ -54,4 +54,4 @@ diff -qr frontend/dist/safari-extension "$scout_tmp/resources"
 git diff --check
 ```
 
-PASS for ancestry, all 121 extension tests, both existing builds, both manifest comparisons, fresh Scout staging and the diff check. Chrome retains its side panel, storage and optional host declarations with the default MV3 CSP. The Scout artifact retains its gated popup. The proposed desktop build and its CSP inspection await Gates 1 and 2. No TypeScript-wide check was run.
+PASS for ancestry, all 121 extension tests, both existing builds, both manifest comparisons, fresh Scout staging and the diff check. Chrome retains its side panel, storage and optional host declarations with the default MV3 CSP. The Scout artifact retains its gated popup. The proposed desktop build and its CSP inspection await Gate 1. No TypeScript-wide check was run.

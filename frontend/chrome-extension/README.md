@@ -50,13 +50,12 @@ server, connection, account, and expiry binding. Passwords remain request-local.
 Safari 17.4 is the build's declared minimum because the shared transport uses
 `AbortSignal.any()`. [WebKit 16.4](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/#session-storage) · [WebKit 17.1](https://webkit.org/blog/14735/webkit-features-in-safari-17-1/#safari-extensions-updates) · [WebKit 17.4](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/)
 
-ADR-051 needs an approved amendment explicitly authorizing Safari as a private
-remote-session client before live dispatch can be enabled. The first scope is a
-user-selected private HTTPS endpoint using a provisioned Guardian account and
-the existing account Bearer transport. The amendment should specify optional
-server-host permission, exact destination enforcement at dispatch, trusted
-session-only token custody, and permission denial, popup dismissal, reopen,
-expiry, and disconnect proof. Apple's Safari 18.4 notes describe how a granted
+On 2026-11-28 the operator accepted ADR-051's amendment for a separate
+private macOS Safari client using a user-selected private HTTPS origin and
+a Guardian account Bearer session. Desktop activation requires native proof
+of single-host permission and revocation, trusted session custody, lifecycle
+behavior and profile isolation. The Scout build remains gated.
+Apple's Safari 18.4 notes describe how a granted
 per-site permission affects extension-page cross-origin requests. Verify that
 grant and the authenticated path on the selected device versions before
 qualifying them. ADR-092 continues to govern account credential purpose. Its
@@ -128,8 +127,7 @@ Inspect `browser.storage.local` and `browser.storage.session`, including
 marker under a temporary session key, dismiss and reopen the popup, read the
 marker, then remove it. Record which calls are available and whether the value
 survives dismissal. If the trusted session area is unavailable, end the probe
-there. Live Safari sign-in requires the separate ADR-051 approval described
-above. [Apple Web Inspector guidance](https://developer.apple.com/documentation/safariservices/troubleshooting-your-safari-web-extension)
+there. The Scout artifact continues to block live sign-in. [Apple Web Inspector guidance](https://developer.apple.com/documentation/safariservices/troubleshooting-your-safari-web-extension)
 
 ## Load the unpacked extension
 

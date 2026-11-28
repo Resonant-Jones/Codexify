@@ -15,7 +15,7 @@ tags:
 ## Status
 
 Accepted for this bounded private-client implementation. Resonant Jones explicitly
-authorized local API-key and Tailscale remote-session support on 2026-07-21.
+authorized local API-key and Tailscale remote-session support on 2026-07-21. The 2026-11-28 amendment covers a separately built private macOS Safari client subject to the native qualification gates below.
 
 ## Date
 
@@ -255,11 +255,11 @@ supported beta and Chrome Web Store claims.
 - Update the Chrome side-panel architecture boundary and operator README.
 - Explicitly leave `00-current-state.md` unchanged.
 
-## Proposed amendment for private macOS Safari sessions (2026-11-28)
+## Accepted amendment for private macOS Safari sessions (2026-11-28)
 
-**Pending explicit operator acceptance.** The accepted private Chrome decision above continues to govern. This proposal grants no current Safari dispatch authority.
+**Accepted by the operator on 2026-11-28** within the scope proposed at `ee77541be011996a3946b692b3a48da34e4124d8`. Activation requires the native permission and credential qualification described below. Release posture remains HOLD.
 
-The proposed client is a separately built, manually installed macOS Safari toolbar popup for one explicitly selected operator-authorized private HTTPS origin. It would use canonical `POST /api/auth/login` and present only the resulting Guardian `account_session` as a Bearer credential under ADR-092. Passwords live only for the login request. Local API keys, hosted Preview, cookies, provider keys, native credential brokers and Scout session sharing are outside this decision. The Scout resource bundle retains its independent dispatch gate.
+The authorized client is a separately built, manually installed macOS Safari toolbar popup for one explicitly selected operator-authorized private HTTPS origin. It must use canonical `POST /api/auth/login` and present only the resulting Guardian `account_session` as a Bearer credential under ADR-092. Passwords live only for the login request. Local API keys, hosted Preview, cookies, provider keys, native credential brokers and Scout session sharing are outside this decision. The Scout resource bundle retains its independent dispatch gate.
 
 Before login, require the approved desktop build, an explicit sign-in gesture, validated HTTPS, distinct trusted-context session storage and a user-granted backend host. Request the narrowest optional HTTPS pattern Safari supports for that host. Require independent scheme, hostname and effective port equality on every dispatch, including login, discovery URLs, preferences, interventions, cancellations, event reconnects and logout. Omit cookies and reject redirects. Permission denial or withdrawal precludes protected dispatch. No other-site grants, history access, page capture, tab control, background execution or browser automation are authorized.
 

@@ -234,6 +234,10 @@ transport authorization also requires reconciliation in
 Page observation requires its own ADR-051 amendment and reconciliation in
 `docs/architecture/browser-authority-and-context-boundary-contract.md`.
 
+## Private macOS Safari client
+
+The operator accepted the desktop-only amendment to ADR-051 on 2026-11-28. The architecture permits a separate, manually installed build for a selected private HTTPS origin. Effective single-host grants and trusted session custody require native Safari qualification before activation. The Scout build continues to block dispatch. [Qualification receipt](./proofs/browser-companion/2026-11-28-macos-safari-private-session.md)
+
 ## Design and parity references
 
 | Reference | Source and revision |
