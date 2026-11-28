@@ -345,3 +345,51 @@ establish security clearance or release qualification.
   import URL, five readback URL, one Recall source socket, ten chromadb and
   one torch prerequisites. The required Stage 1B PostgreSQL proofs had
   zero skips in the focused run.
+
+## 2026-11-28 — Stage 1B local mainline reconciliation
+
+Merge `adbea0cfe2fa41b94501548c3969700efada663d` joins the corrected
+candidate `c63ef7629655dddbd7718f6979d4505eb9bbe597` (first parent)
+and verified main `3e97365f1005ff7ccc5df740732107bdbfa05ec8`
+(second parent). The published PR #1107 revision at reconciliation was
+`11b1413d19f722712575f59f0b80f342588da341`.
+
+The merge inherits PR #1103's external assistant Markdown image safeguard
+in ChatBubble.tsx, ChatBubble.test.tsx and mediaUrl.ts. The full frontend
+tree and the inherited conversation-minimap handoff document match main.
+The guardian and tests directory trees match the evaluated first parent
+byte for byte, including the migration. The candidate retains the same
+31 paths relative to main as its pre-merge inventory. Task-owned changes
+in this reconciliation cover the generated qualification registry and
+this proof receipt.
+
+The registry was the sole merge conflict. The canonical generator read
+an unreferenced two-parent projection commit built from the combined
+index. Comparing hydrated JSON from both parents with the generated result
+showed changes only in the rubric-scoped path counts.
+
+| Qualification surface | Corrected candidate | Main | Combined |
+| --- | ---: | ---: | ---: |
+| Supported Compose | 73 | 72 | 73 |
+| Supported Compose stock | 245 | 244 | 247 |
+
+Both Compose receipts retain their historical PASS and stale freshness.
+Onboarding and People and Release Readiness Gates retain HOLD. Receipts,
+rubrics and tested revisions are unchanged.
+
+With Python 3.11.15, the prospective checkout and actual merge commit
+each passed 42 qualification tests and 890 architecture and evidence
+tests with zero skips or failures. Pytest emitted its existing asyncio
+fixture-loop deprecation warning. The canonical registry check passed
+at the prospective tip and merge commit. Generated knowledge artifacts,
+tracked paths (26,153), and staged and unstaged whitespace checks passed.
+Alembic reports 145 revisions and one head, `f6d9b2c4a701`, with
+parent `e4b7c2d9a601`. The earlier 11,408 passing backend tests apply
+to the evaluated runtime tree. This reconciliation ran the documentation
+and qualification suites.
+
+Publication requires separate authorization. Fresh branch and merge-result
+CI, executed container migration and backend smoke boot, independent
+implementation and security review, explicit security disposition, and
+human merge approval remain outstanding. Historical reads remain disabled.
+Stage 1C has not started. Gate O, the lifecycle gate and release remain HOLD.
