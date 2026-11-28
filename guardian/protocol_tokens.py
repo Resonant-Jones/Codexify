@@ -410,6 +410,22 @@ class PersonaSubjectLifecycle(str, Enum):
     RETIRED = "retired"
 
 
+class ProjectMemoryPolicyMode(str, Enum):
+    GLOBAL = "global"
+    PROJECT_ONLY = "project_only"
+
+
+PROJECT_MEMORY_POLICY_VERSION = 1
+
+
+class ProjectMemoryPolicyErrorCode(str, Enum):
+    INVALID = "project_memory_policy_invalid"
+    UNAVAILABLE = "project_memory_policy_unavailable"
+    PROJECT_NOT_FOUND = "project_memory_policy_project_not_found"
+    PROJECT_ARCHIVED = "project_memory_policy_project_archived"
+    REVISION_CONFLICT = "project_memory_policy_revision_conflict"
+
+
 class MemorySemanticSpecies(str, Enum):
     """Canonical semantic species of a canonical memory envelope record.
 

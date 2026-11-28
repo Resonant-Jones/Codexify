@@ -84,12 +84,14 @@ from guardian.protocol_tokens import (
     GUARDIAN_DELEGATION_INTENT_STATUSES,
     GUARDIAN_DELEGATION_INTERACTION_MODES,
     GUARDIAN_DELEGATION_VISIBILITY_STATUSES,
+    PROJECT_MEMORY_POLICY_VERSION,
     AccountImportStatus,
     DelegationJobStatus,
     EmbeddingLifecycleStatus,
     MemoryPersonaLinkKind,
     MemorySemanticSpecies,
     PersonaSubjectLifecycle,
+    ProjectMemoryPolicyMode,
 )
 from guardian.threadspace.membership_tokens import (
     INVITATION_STATES,
@@ -1058,6 +1060,17 @@ class Project(Base):
         String(16), nullable=False, default="light", server_default="light"
     )
     system_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # All-null policy fields preserve unresolved pre-feature ownership.
+    memory_policy_mode: Mapped[str | None] = mapped_column(
+        String(32), server_default=ProjectMemoryPolicyMode.GLOBAL.value
+    )
+    memory_policy_version: Mapped[int | None] = mapped_column(
+        Integer, server_default=text(str(PROJECT_MEMORY_POLICY_VERSION))
+    )
+    memory_policy_revision: Mapped[int | None] = mapped_column(
+        BigInteger, server_default=text("1")
+    )
+    memory_policy_last_strict_revision: Mapped[int | None] = mapped_column(BigInteger)
     archived_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True
     )
@@ -1081,6 +1094,21 @@ class Project(Base):
         CheckConstraint(
             "system_role IS NULL OR system_role IN ('general','imports')",
             name="projects_system_role_check",
+        ),
+        CheckConstraint(
+            "(memory_policy_mode IS NULL AND memory_policy_version IS NULL "
+            "AND memory_policy_revision IS NULL AND memory_policy_last_strict_revision IS NULL) OR "
+            "(memory_policy_mode IS NOT NULL AND memory_policy_version IS NOT NULL "
+            "AND memory_policy_version >= 1 AND memory_policy_revision IS NOT NULL "
+            "AND ((memory_policy_last_strict_revision IS NULL AND memory_policy_revision = 1 "
+            f"AND memory_policy_mode = '{ProjectMemoryPolicyMode.GLOBAL.value}') "
+            "OR (memory_policy_last_strict_revision IS NOT NULL "
+            "AND memory_policy_last_strict_revision >= 2 AND "
+            f"((memory_policy_mode = '{ProjectMemoryPolicyMode.GLOBAL.value}' "
+            "AND memory_policy_last_strict_revision < memory_policy_revision) OR "
+            f"(memory_policy_mode = '{ProjectMemoryPolicyMode.PROJECT_ONLY.value}' "
+            "AND memory_policy_last_strict_revision = memory_policy_revision)))))",
+            name="projects_memory_policy_check",
         ),
         UniqueConstraint(
             "id",
