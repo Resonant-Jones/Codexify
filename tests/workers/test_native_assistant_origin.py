@@ -892,8 +892,61 @@ def native_worker(repo, monkeypatch):
     return worker, published, generate
 
 
+def _hosted_invocation(repo):
+    from guardian.tasks.types import HostedRoomInvocationMetadata
+
+    with psycopg.connect(repo.url) as conn:
+        conn.execute(
+            """
+            INSERT INTO hosted_rooms(id, owner_account_id, backing_thread_id, title, slug)
+            VALUES ('room', %s, 10, 'Room', 'room')""",
+            (ACCOUNT,),
+        )
+        conn.execute(
+            """
+            INSERT INTO hosted_room_invites(id, room_id, intended_display_name, token_hash, status, accepted_at)
+            VALUES ('invite', 'room', 'Guest', %s, 'accepted', now())""",
+            ("0" * 64,),
+        )
+        conn.execute("""
+            INSERT INTO hosted_room_participants(id, room_id, display_name, kind, role, invitation_id)
+            VALUES ('guest', 'room', 'Guest', 'human', 'member', 'invite')""")
+        conn.execute(
+            """
+            INSERT INTO hosted_room_participants(id, room_id, display_name, kind, role, actor_source, actor_ref)
+            VALUES ('actor', 'room', 'Guardian', 'agent', 'agent', 'resident', 'guardian')"""
+        )
+        source = conn.execute(
+            """
+            INSERT INTO chat_messages(thread_id, user_id, role, content, hosted_room_participant_id,
+                                      sender_display_name_snapshot)
+            VALUES (10, %s, 'user', 'test invocation', 'guest', 'Guest') RETURNING id""",
+            (ACCOUNT,),
+        ).fetchone()[0]
+    return HostedRoomInvocationMetadata(
+        room_id="room",
+        source_message_id=source,
+        actor_participant_id="actor",
+        actor_source="resident",
+        actor_ref="guardian",
+        requester_authority="guest",
+        requester_participant_id="guest",
+    )
+
+
 @pytest.mark.parametrize(
-    "outcome", ["ack", "missing", "cancelled", "expired", "terminal"]
+    "outcome",
+    [
+        "ack",
+        "missing",
+        "cancelled",
+        "expired",
+        "terminal",
+        "room_valid",
+        "room_closed",
+        "invite_revoked",
+        "commit_unconfirmed",
+    ],
 )
 def test_producer_acknowledgement_and_worker_persistence_order(
     repo, native_worker, monkeypatch, outcome
@@ -930,6 +983,8 @@ def test_producer_acknowledgement_and_worker_persistence_order(
     monkeypatch.setattr(
         service, "renew_turn_lock", lambda _thread, lock, **kwargs: lock
     )
+    if outcome in {"room_valid", "room_closed", "invite_revoked"}:
+        task.hosted_room_invocation = _hosted_invocation(repo)
     pending = Event()
     waiting = Event()
     finish_poll = Event()
@@ -942,7 +997,11 @@ def test_producer_acknowledgement_and_worker_persistence_order(
     def persist(**kwargs):
         writes.append(kwargs)
         try:
-            return original_write(**kwargs)
+            persisted = original_write(**kwargs)
+            if outcome == "commit_unconfirmed":
+                # Commit on the real server; lose the caller's observation.
+                raise psycopg.OperationalError("synthetic lost commit acknowledgement")
+            return persisted
         except AssistantAcceptancePending:
             pending.set()
             raise
@@ -964,7 +1023,7 @@ def test_producer_acknowledgement_and_worker_persistence_order(
         ),
     )
 
-    if outcome != "ack":
+    if outcome in {"missing", "cancelled", "expired", "terminal"}:
 
         def omit_acknowledgement(*_args, **_kwargs):
             raise RuntimeError("synthetic producer acknowledgement failure")
@@ -986,6 +1045,16 @@ def test_producer_acknowledgement_and_worker_persistence_order(
             assert provisional["accepted_at"] is None
             assert provisional["completed_message_id"] is None
             assert _assistant_count(repo) == 0
+            if outcome in {"room_closed", "invite_revoked"}:
+                with psycopg.connect(repo.url) as other:
+                    if outcome == "room_closed":
+                        other.execute(
+                            "UPDATE hosted_rooms SET status='closed', closed_at=now() WHERE id='room'"
+                        )
+                    else:
+                        other.execute(
+                            "UPDATE hosted_room_invites SET status='revoked', revoked_at=now() WHERE id='invite'"
+                        )
 
         executing = None
         monkeypatch.setattr(service, "enqueue", deliver)
@@ -1023,12 +1092,46 @@ def test_producer_acknowledgement_and_worker_persistence_order(
         == snapshot
     )
     attempt = _attempt_row(repo, task.task_id)
-    if outcome == "ack":
+    if outcome in {"room_closed", "invite_revoked"}:
+        assert attempt["accepted_at"] is not None
+        assert attempt["terminal_event_type"] == "task.failed"
+        assert attempt["completed_message_id"] is None and _assistant_count(repo) == 0
+        expected = (
+            "hosted_room_inactive"
+            if outcome == "room_closed"
+            else "hosted_room_source_message_invalid"
+        )
+        assert any(
+            event == "task.failed" and payload.get("failure_code") == expected
+            for event, payload in published
+        )
+        assert all(event != "task.completed" for event, _ in published)
+    elif outcome in {"room_valid", "commit_unconfirmed"}:
+        bound = attempt["completed_message_id"]
+        assert bound is not None and attempt["terminal_event_type"] is None
+        assert _assistant_count(repo) == 1
+        with psycopg.connect(repo.url) as conn:
+            row = conn.execute(
+                "SELECT content, hosted_room_participant_id, sender_display_name_snapshot, native_origin_custody FROM chat_messages WHERE id=%s",
+                (bound,),
+            ).fetchone()
+        attribution = (
+            ("actor", "Guardian", None)
+            if outcome == "room_valid"
+            else (None, None, "native_assistant_attempt_v1")
+        )
+        assert row == ("the original generated response", *attribution)
+        assert any(
+            event == "task.completed" and payload["message_id"] == bound
+            for event, payload in published
+        )
+        assert all(event != "task.failed" for event, _ in published)
+    elif outcome == "ack":
         assert attempt["accepted_at"] is not None
         assert attempt["terminal_event_type"] is None
         bound = attempt["completed_message_id"]
         assert len(writes) == 2
-        assert writes[1].pop("acknowledgement_retry_until") > 0
+        assert writes[1].pop("require_existing_attempt") is True
         assert writes[0] == writes[1]
         assert _assistant_count(repo) == 1
         with psycopg.connect(repo.url) as conn:

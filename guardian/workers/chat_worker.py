@@ -47,11 +47,13 @@ from guardian.core.chat_completion_service import (
 from guardian.core.chat_postgres_deadline import (
     accepted_child_deadline_bounds,
     accepted_postgres_query_scope,
+    postgres_assistant_retry_cutoff,
     postgres_operation_scope,
     use_postgres_terminal_budget,
 )
 from guardian.core.chat_redis_deadline import (
     accepted_redis_scope,
+    redis_assistant_retry_cutoff,
     use_redis_terminal_budget,
 )
 from guardian.core.chat_thinking_effort import validate_effort
@@ -78,6 +80,7 @@ from guardian.core.db import (
     reject_native_origin_custody_claim,
 )
 from guardian.core.hosted_room_completion_context import (
+    HostedRoomCompletionValidationError,
     ValidatedHostedRoomCompletionContext,
     validate_hosted_room_completion_context,
 )
@@ -1852,22 +1855,28 @@ def _persist_assistant_after_acceptance(
             time.monotonic() + _ASSISTANT_ACK_WAIT_SECONDS,
             terminal_end - _ASSISTANT_ACK_CLEANUP_RESERVE_SECONDS,
         )
-        while True:
-            check_cancelled()
-            now = time.monotonic()
-            if now >= terminal_end:
-                raise AcceptedChatTaskDeadlineExceeded(attempted=True)
-            if now >= retry_end:
-                raise
-            # The writer rolled back and released its locks before raising.
-            time.sleep(min(_ASSISTANT_ACK_POLL_SECONDS, retry_end - now))
-            check_cancelled()
-            if time.monotonic() >= retry_end:
-                continue
-            try:
-                return persist(acknowledgement_retry_until=retry_end)
-            except AssistantAcceptancePending:
-                continue
+        with (
+            postgres_assistant_retry_cutoff(retry_end),
+            redis_assistant_retry_cutoff(retry_end),
+        ):
+            while True:
+                now = time.monotonic()
+                if now >= terminal_end:
+                    raise AcceptedChatTaskDeadlineExceeded(attempted=True)
+                if now >= retry_end:
+                    raise
+                check_cancelled()
+                remaining = retry_end - time.monotonic()
+                if remaining <= 0:
+                    continue
+                time.sleep(min(_ASSISTANT_ACK_POLL_SECONDS, remaining))
+                if time.monotonic() >= retry_end:
+                    continue
+                check_cancelled()
+                try:
+                    return persist(require_existing_attempt=True)
+                except AssistantAcceptancePending:
+                    continue
 
 
 def _run_chat_completion_task_compat(
@@ -2522,12 +2531,6 @@ def _run_chat_completion_task_compat(
 
     use_postgres_terminal_budget()
     use_redis_terminal_budget()
-    if hosted_room_context is not None:
-        hosted_room_context = validate_hosted_room_completion_context(
-            dependencies.chatlog_db,
-            task,
-        )
-
     tool_loop_observability = _tool_loop_observability_payload(
         result=result,
         task=task,
@@ -2595,15 +2598,8 @@ def _run_chat_completion_task_compat(
                     request_id=task.request_id,
                     backend_task_id=task.task_id,
                     turn_id=_extract_turn_id(task),
-                    hosted_room_participant_id=(
-                        hosted_room_context.actor_participant_id
-                        if hosted_room_context is not None
-                        else None
-                    ),
-                    sender_display_name_snapshot=(
-                        hosted_room_context.sender_display_name_snapshot
-                        if hosted_room_context is not None
-                        else None
+                    **(
+                        {"hosted_task": task} if hosted_room_context is not None else {}
                     ),
                     extra_meta=atomic_completion_meta,
                 ),
@@ -2623,6 +2619,9 @@ def _run_chat_completion_task_compat(
                 assistant_text,
             )
         else:
+            hosted_room_context = validate_hosted_room_completion_context(
+                dependencies.chatlog_db, task
+            )
             message_id = dependencies.chatlog_db.create_message(
                 task.thread_id,
                 "assistant",
@@ -2633,7 +2632,7 @@ def _run_chat_completion_task_compat(
                 ),
             )
             result["_durable_completion_linked"] = False
-    except ChatTaskCancelled:
+    except (ChatTaskCancelled, HostedRoomCompletionValidationError):
         raise
     except Exception as exc:
         persistence_meta = {

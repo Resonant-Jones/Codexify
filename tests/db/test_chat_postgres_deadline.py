@@ -443,3 +443,63 @@ def test_successful_generation_persistence_deadline_keeps_canonical_truth(monkey
     provider.assert_called_once()
     fallback.assert_not_called()
     assert not bounds.accepted_postgres_queries_active()
+
+
+@pytest.mark.integration
+def test_assistant_retry_bounds_native_commit_and_restores_cleanup(database):
+    repo, observer, thread, _, _ = database
+    # A deferred constraint trigger runs during COMMIT after the insert and
+    # binding statements. The second connection holds its advisory lock.
+    observer.execute("""
+        CREATE FUNCTION hold_test_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(71271); RETURN NEW; END $$""")
+    observer.execute(
+        """
+        CREATE CONSTRAINT TRIGGER hold_test_commit AFTER INSERT ON chat_messages
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_test_commit()"""
+    )
+    observer.execute("SELECT pg_advisory_lock(71271)")
+    try:
+        with bounds.accepted_postgres_query_scope(_terminal_snapshot(8)):
+            start = time.monotonic()
+            with (
+                pytest.raises(
+                    (
+                        bounds.PostgresOperationTimeout,
+                        psycopg.errors.QueryCanceled,
+                        psycopg.errors.LockNotAvailable,
+                    )
+                ),
+                bounds.postgres_assistant_retry_cutoff(start + 0.35),
+            ):
+                repo.create_assistant_message_for_completion_attempt(
+                    thread_id=thread,
+                    request_id="proof-request",
+                    backend_task_id="proof-task",
+                    turn_id="proof-turn",
+                    content="held commit",
+                    require_existing_attempt=True,
+                )
+            elapsed = time.monotonic() - start
+            assert 0.30 < elapsed < 0.80
+            assert bounds._budget.get().remaining() > 5
+            print("held PostgreSQL commit seconds", elapsed)
+    finally:
+        observer.execute("SELECT pg_advisory_unlock(71271)")
+    # A timeout alone cannot tell us which side won. Read the exact attempt
+    # and its assistant together, then run the guarded terminal write.
+    attempt = get_chat_completion_attempt_by_task_id(repo, "proof-task")
+    durable = attempt["completed_message_id"]
+    count = observer.execute(
+        "SELECT count(*) FROM chat_messages WHERE thread_id=%s AND role='assistant'",
+        (thread,),
+    ).fetchone()[0]
+    assert count == int(durable is not None)
+    assert record_chat_completion_attempt_terminal_event(
+        repo,
+        request_id="proof-request",
+        backend_task_id="proof-task",
+        thread_id=thread,
+        turn_id="proof-turn",
+        event_type="task.failed",
+    ) is (durable is None)

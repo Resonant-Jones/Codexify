@@ -19,7 +19,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from time import monotonic
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 import psycopg
@@ -44,6 +43,9 @@ from guardian.core.db import (
     resolve_authored_chat_turn,
     strip_reserved_origin,
 )
+from guardian.core.hosted_room_completion_context import (
+    validate_hosted_room_completion_context,
+)
 from guardian.db.models import (
     EventOutbox,
     InferenceModelOverride,
@@ -52,6 +54,7 @@ from guardian.db.models import (
     PersonalFactRevision,
 )
 from guardian.services.openai_account_import import AccountImportError
+from guardian.tasks.types import ChatCompletionTask
 
 from .chat_db import ChatDB, validate_message_provenance
 from .chat_postgres_deadline import (
@@ -130,6 +133,7 @@ class _BorrowedConversationConnection:
         return False
 
     def cursor(self, *args, **kwargs):
+        kwargs.setdefault("row_factory", dict_row)
         return self._connection.cursor(*args, **kwargs)
 
     def commit(self):
@@ -1903,6 +1907,25 @@ class PgDB(ChatDB):
             )
             return cur.fetchone() is not None
 
+    @contextmanager
+    def _assistant_transaction(self, hosted_task):
+        if hosted_task is None:
+            with self.conversation_transaction():
+                yield None
+            return
+
+        if self._conversation_connection.get() is not None:
+            raise RuntimeError("Nested assistant transactions are not supported")
+        # ORM authority reads and the raw message/binding writes share one
+        # backend transaction. The session owns commit and rollback.
+        with self._sa_session() as session:
+            connection = session.connection().connection.driver_connection
+            token = self._conversation_connection.set(connection)
+            try:
+                yield session
+            finally:
+                self._conversation_connection.reset(token)
+
     def create_assistant_message_for_completion_attempt(
         self,
         *,
@@ -1915,7 +1938,8 @@ class PgDB(ChatDB):
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
-        acknowledgement_retry_until: float | None = None,
+        require_existing_attempt: bool = False,
+        hosted_task: ChatCompletionTask | None = None,
     ) -> tuple[int, bool]:
         """Persist a successful assistant and bind it to its attempt atomically.
 
@@ -1943,24 +1967,13 @@ class PgDB(ChatDB):
             for value in (request_id, backend_task_id, turn_id)
         ):
             raise ValueError("Completion task identity is incomplete")
-        with self.conversation_transaction():
-            if acknowledgement_retry_until is not None:
-                # Shorten lock and statement waits on retries while preserving
-                # the enclosing accepted-task resource limits.
-                milliseconds = int((acknowledgement_retry_until - monotonic()) * 1000)
-                if milliseconds < 1:
-                    raise TimeoutError("Assistant acceptance retry window elapsed")
-                with self._connect() as conn, conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT set_config(name,
-                            LEAST(COALESCE(NULLIF(setting::bigint, 0), %s), %s)::text,
-                            true)
-                        FROM pg_settings
-                        WHERE name IN ('statement_timeout', 'lock_timeout')
-                        """,
-                        (milliseconds, milliseconds),
-                    )
+        if hosted_task is not None and (
+            hosted_task.thread_id,
+            hosted_task.task_id,
+            hosted_task.request_id,
+        ) != (thread_id, backend_task_id, request_id):
+            raise ValueError("Hosted Room invocation does not match the completion")
+        with self._assistant_transaction(hosted_task) as session:
             owner = self._lock_message_thread_owner(thread_id)
             if user_id is not None and user_id != owner:
                 raise ValueError("Completion account does not own the canonical thread")
@@ -1996,6 +2009,10 @@ class PgDB(ChatDB):
                         "Completion attempt already has a failure or cancellation outcome"
                     )
                 if attempt["accepted_at"] is None:
+                    if hosted_task is not None:
+                        validate_hosted_room_completion_context(
+                            self, hosted_task, persistence_session=session
+                        )
                     raise AssistantAcceptancePending(
                         "Completion attempt lacks durable acceptance"
                     )
@@ -2030,13 +2047,14 @@ class PgDB(ChatDB):
                     user_id=owner,
                 ):
                     raise ValueError("Another accepted attempt completed this turn")
-            if acknowledgement_retry_until is not None:
-                if monotonic() >= acknowledgement_retry_until:
-                    raise TimeoutError("Assistant acceptance retry window elapsed")
-                if attempt is None:
-                    raise ValueError(
-                        "Assistant acceptance retry lost its durable attempt"
-                    )
+            if require_existing_attempt and attempt is None:
+                raise ValueError("Assistant acceptance retry lost its durable attempt")
+            if hosted_task is not None:
+                context = validate_hosted_room_completion_context(
+                    self, hosted_task, persistence_session=session
+                )
+                hosted_room_participant_id = context.actor_participant_id
+                sender_display_name_snapshot = context.sender_display_name_snapshot
             # The attempt exists, its identity matches, and it carries no
             # failure or cancellation outcome, so this transaction is about to
             # establish the exact attempt-to-message binding. That binding is
