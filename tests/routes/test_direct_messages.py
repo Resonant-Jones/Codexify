@@ -12,6 +12,7 @@ import importlib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -21,7 +22,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from guardian.core.config import Settings
-from guardian.core.dependencies import RequestUserScope
+from guardian.core import dependencies
+from guardian.core.dependencies import (
+    RequestUserScope,
+    get_request_user_scope,
+    require_api_key,
+)
 from guardian.core.supported_profile import load_supported_profile
 from guardian.db.models import (
     Base,
@@ -182,11 +188,15 @@ def _seed_project_origins(engine):
         )
 
 
-def _make_client(engine, user_id: str | None = "user-a@example.com"):
+def _make_client(
+    engine,
+    user_id: str | None = "user-a@example.com",
+    *,
+    bypass_api_key: bool = True,
+):
     """Build a minimal app hosting the DM router with auth overridden."""
     app = FastAPI()
     app.include_router(dm_router)
-    from guardian.core.dependencies import get_request_user_scope
 
     def _override_scope():
         if user_id is None:
@@ -199,6 +209,8 @@ def _make_client(engine, user_id: str | None = "user-a@example.com"):
         )
 
     app.dependency_overrides[get_request_user_scope] = _override_scope
+    if bypass_api_key:
+        app.dependency_overrides[require_api_key] = lambda: "test-api-key"
     return TestClient(app)
 
 
@@ -750,6 +762,55 @@ def _started_conversation(seeded):
         json={},
     ).json()["conversation"]
     return client_a, client_b, profile_a, profile_b, conversation
+
+
+def test_local_direct_message_routes_require_configured_api_key(
+    seeded, monkeypatch
+):
+    _, _, _, _, conversation = _started_conversation(seeded)
+    conversation_id = conversation["conversation_id"]
+    messages_url = f"/api/direct-messages/conversations/{conversation_id}/messages"
+
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "local")
+    monkeypatch.setenv("GUARDIAN_EXPOSURE_MODE", "local_safe")
+    monkeypatch.setattr(
+        dependencies,
+        "get_settings",
+        lambda: SimpleNamespace(
+            GUARDIAN_API_KEY="test-api-key",
+            GUARDIAN_API_KEYS=None,
+        ),
+    )
+    client = _make_client(seeded, bypass_api_key=False)
+
+    for method, path, payload in (
+        ("get", "/api/direct-messages/conversations", None),
+        ("get", messages_url, None),
+        ("post", messages_url, {"body": "blocked"}),
+    ):
+        response = client.request(method, path, json=payload)
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Missing API key"
+
+    invalid = client.get(
+        "/api/direct-messages/conversations",
+        headers={"X-API-Key": "wrong-api-key"},
+    )
+    assert invalid.status_code == 401
+    assert invalid.json()["detail"] == "Invalid API key"
+
+    headers = {"X-API-Key": "test-api-key"}
+    listing = client.get("/api/direct-messages/conversations", headers=headers)
+    assert listing.status_code == 200
+
+    sent = client.post(messages_url, headers=headers, json={"body": "authorized"})
+    assert sent.status_code == 200
+
+    readback = client.get(messages_url, headers=headers)
+    assert readback.status_code == 200
+    assert [
+        message["content"]["body"] for message in readback.json()["messages"]
+    ] == ["authorized"]
 
 
 def test_durable_send_reply_and_readback(seeded):
