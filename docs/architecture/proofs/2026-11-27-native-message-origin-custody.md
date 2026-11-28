@@ -219,3 +219,129 @@ Gate O and release HOLD remain in effect.
 - `docs/architecture/adr/adr-index.md`
 - `docs/architecture/proofs/2026-11-27-native-message-origin-custody.md`
 - `docs/qualification/registry.json`
+
+## Integration correction · 2026-11-28
+
+`CX-RECALL-01B-CORRECT-01` evaluates the published PR #1107 revision
+`11b1413d19f722712575f59f0b80f342588da341` and preserves its two
+commits plus the earlier local follow-through `ba58dc50246893a964394306312e1864002bc191`.
+The runtime and test correction is `378cf828f895c9d7c09bf4a30179c4688403786c`.
+The evaluated mainline `3111b0c4d6846f1bcedcd2e600223856e789949f`
+is one unrelated documentation commit beyond the Stage 1A baseline
+`b3e18a0305c37877a1726e20e36f05e9772e63e9`.
+
+Published branch run `46147303248` and merge-result run `46147295401`
+failed backend validation and skipped the container migration jobs.
+The reported Hosted Room provenance-insert failure reproduced on the
+published revision. The managed security scan could not assess the linked
+worktree. Its diagnostic was “Review changes requires a non-bare Git
+worktree with a resolvable HEAD.” Both GitHub P1 threads are still open
+against the published revision.
+
+### Corrected boundaries
+
+- **Producer acknowledgement.** Publishing a queue delivery before
+  acknowledging it in PostgreSQL predates Stage 1B. The Stage 1A/Stage 1B
+  comparison confirmed that Stage 1B newly discarded a generated reply
+  when its atomic writer met a provisional attempt. The writer now surfaces
+  an internal pending disposition after rolling back. The worker retries
+  only that write with the original generated response. Polls are 50 ms
+  apart for up to two seconds, matching the default producer transport
+  operation bound. Retry admission stops five seconds before the original
+  terminal end. Each retry limits its PostgreSQL statement and lock waits
+  and inherits the original accepted-task resource envelope. A retry checks
+  cancellation, exact attempt identity, ownership, durable acknowledgement
+  and terminal truth. The producer owns acknowledgement.
+- **Duplicate handling.** Both worker checks project an existing exact
+  durable outcome, discard advisory-only hints when the original work
+  envelope permits execution, and fail the current attempt on a conflicting
+  durable completion. The atomic writer checks for another binding on
+  the same turn under the thread lock. A post-write lookup is diagnostic
+  and the durable assistant ID drives terminal events, cache, metadata,
+  evaluation, graph candidates and audio. Legacy attempts without a frozen
+  deadline keep the guarded refusal for an unverifiable hint.
+- **Single-user and Hosted Room compatibility.** A verified local request
+  uses the configured canonical owner in both ordinary routes, including
+  actual creation of a new thread through create-on-send. The writer
+  still verifies the thread owner under lock. The Hosted Room persistence
+  suite verifies both provenance values in the initial insert, the single
+  transaction, absence of a compensating update, and existing call shapes.
+  Hosted Room writes retain NULL native custody.
+- **Archive correctness.** The v10 manifest and restore admission share
+  one origin-claim check. Prohibited claims report unsupported restore
+  with the evidence preserved, including legacy assertion JSON with NULL
+  custody and a present reserved member with JSON null. Unproven and
+  imported v10 controls keep their existing generic restore eligibility.
+- **Final excerpt read.** This correction supersedes the earlier local
+  repeatable-read approach described above. The PostgreSQL content-bearing
+  statement compares the current canonical message, account, Project and
+  thread, origin discriminator and stored metadata, and exact assistant
+  witness set against the screened evidence. It forwards no excerpt for a
+  mismatched row. The reader reports canonical history unavailable when
+  screened evidence has changed. Existing query, time and result bounds
+  still apply.
+
+### Proof boundary
+
+Disposable PostgreSQL transactions and synchronization barriers placed
+the worker's first persistence attempt before the producer's real
+acknowledgement. The provisional attempt had no assistant, success binding or
+custody. The original response persisted once after acknowledgement, with
+one provider call and an unchanged deadline. The comparison also covered
+absent acknowledgement, cancellation, elapsed retry budget, concurrent
+terminalization, wrong attempt identity and replay of an existing binding.
+The cancellation input and elapsed scheduling time were controlled by the
+test harness. PostgreSQL persisted the resulting attempt outcomes.
+
+Independent database connections changed canonical evidence between screening
+and the content-bearing query. Replacement of a deleted ID with an unproven
+row, witness loss, a contradictory binding, conflicting import lineage,
+thread eligibility change and Project ownership change were all excluded
+from the raw excerpt result. Unchanged native and legacy-assistant controls
+were returned. The migration still has one head, `f6d9b2c4a701`, with
+parent `e4b7c2d9a601` and 145 revisions. Legacy NULL and downgrade refusal
+remain covered. The known psycopg 3 string-ID limitation remains.
+
+The correction adds no ADR decision. ADR-016 still governs native origin
+and ADR-087 still governs the original attempt deadline and terminal
+authority. Accepted content revision, Stage 1E recovery, Stage 1C, live
+qualification and any enablement of ordinary-chat historical reads remain
+outside this evidence. Gate O and the separate lifecycle HOLD remain in
+effect. Fresh branch and merge-result CI, executed container migration and
+backend smoke boot, independent review, and explicit security findings
+disposition are publication follow-through. Local evidence does not
+establish security clearance or release qualification.
+
+### Local validation
+
+- The combined correction and original Stage 1B selections passed 721 tests
+  with 101 warnings, zero failures, errors or skips. All 24 PostgreSQL
+  migration cases and all 35 assistant custody cases ran. The Hosted Room
+  persistence file passed all 26 tests. The selection also includes Stage 1A
+  compatibility and historical-tool non-advertisement assertions.
+- Architecture and evidence packets passed 890 tests. Qualification passed
+  42 tests. Both selections reported zero failures, errors and skips and
+  emitted the pytest-asyncio fixture-loop-scope deprecation warning.
+- Alembic head and revision-count verification, changed local links,
+  generated knowledge artifacts, registry freshness, tracked paths and
+  whitespace checks passed. Registry regeneration produced identical bytes
+  and retained every verdict.
+- Pinned Black 26.5.1, isort 5.12.0 and pyupgrade 3.4.0 still report
+  whole-file differences that are present on the baseline. The comparison
+  found no new formatter differences or Ruff findings. Those three
+  formatter hooks were omitted for the runtime commit. Flake8, mypy,
+  Bandit, secret detection and the tracked-path commit hook passed.
+- The backend selection initially stopped when the stripped environment hid
+  Docker, then stopped when the isolated Docker configuration lacked the
+  Compose plugin. Adding the installed Docker binary to the test PATH and
+  registering Compose in the temporary configuration resolved both issues.
+  The 268-test operations selection passed with 14 warnings and four
+  deselections using that configuration.
+- The full Guardian CI backend selection (`tests -m "not integration" -k
+  "not cli"`, with `--maxfail=1`) exited zero. It reported 11,408 passed,
+  122 skipped, 416 deselected, 25 expected failures, three unexpected
+  passes, 994 warnings, zero failures and zero errors. The 122 skips were
+  73 agent snapshot URL, 24 explicit PostgreSQL socket, eight account
+  import URL, five readback URL, one Recall source socket, ten chromadb and
+  one torch prerequisites. The required Stage 1B PostgreSQL proofs had
+  zero skips in the focused run.

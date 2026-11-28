@@ -170,8 +170,12 @@ preserved.
 
 The witness is descriptive archive data. Across every supported version,
 generic restore refuses any non-null custody or reserved `message_origin`
-claim before entity writes. The low-level writer also refuses a collision
-with a witnessed destination row. Unproven and imported records may still
+claim before entity writes. The v10 manifest uses the same claim check to
+report `restore_mode: unsupported` and `restore_supported: false`. This
+includes a reserved member with a JSON null value, a legacy assertion with
+NULL custody, serialized metadata that contains a prohibited claim, and
+non-null metadata custody lookalikes. The export retains the actual evidence.
+The low-level writer also refuses a collision with a witnessed destination row. Unproven and imported records may still
 restore under their existing rules. Cross-installation custody transfer
 remains outside the generic restore contract. [Stage 1B proof](proofs/2026-11-27-native-message-origin-custody.md)
 

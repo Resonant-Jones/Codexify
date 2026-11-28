@@ -416,8 +416,12 @@ they do not establish independently readable custody for every legacy user row.
 ADR-016's [accepted November 5 amendment](adr/016-continuity-governance-surface-contract.md#accepted-durable-custody-amendment-2026-11-05)
 defines the nullable same-row discriminator. The Stage 1B candidate projects
 it on the exact authorized candidate row, checks the protected assertion and
-runs the exact accepted-assistant lookup before loading any excerpt. Legacy
-JSON by itself remains unproven. An independently verified legacy assistant
+runs the exact accepted-assistant lookup before loading any excerpt. The
+content-bearing PostgreSQL statement reads current committed rows. It returns
+an excerpt only if the screened message, Project and thread evidence and the
+exact assistant binding set still agree in that statement. If the screened
+evidence changed, the search reports canonical history unavailable.
+Legacy JSON by itself remains unproven. An independently verified legacy assistant
 binding may establish that assistant's origin. Ordinary embedding lifecycle
 metadata is compatible with a coherent same-row witness. Actual or partial
 import lineage remains subject to existing exclusions, including `era`.
@@ -840,8 +844,9 @@ native writers, the canonical candidate and excerpt reads, and account archive
 admission were exercised against disposable PostgreSQL. The reader checks the
 account and exact assistant message/thread association, durable acceptance,
 nonempty request/task/turn identity, successful binding and inconsistent
-multiple bindings. It fails closed if the witness read fails. The
-[Stage 1B receipt](proofs/2026-11-27-native-message-origin-custody.md) bounds
+multiple bindings. An unavailable witness read or a change in the screened
+evidence before final excerpt selection makes canonical history unavailable.
+The [Stage 1B receipt](proofs/2026-11-27-native-message-origin-custody.md) bounds
 that proof. Archive v10 preserves the discriminator as data. Generic restore
 refuses non-null custody and reserved assertion claims before writes.
 Cross-installation proof-preserving restoration remains separately governed
@@ -1530,7 +1535,7 @@ mainline classification work from remaining custody and runtime limitations:
 | --- | --- |
 | #1 — PostgreSQL `get_session` mismatch | **Open.** Not repaired. The data-access boundary is exercised against SQLite here, not PostgreSQL. |
 | #2 — Missing ordinary-chat advertisement forwarding | **Open.** Deliberately not repaired. The ordinary-chat path resolves the grant but does not forward it, so the command stays invisible to the model there. |
-| #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence before the excerpt read, preserves the origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
+| #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence. The content-bearing PostgreSQL statement requires that same evidence, including the current binding set and Project/thread scope. The reader preserves origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
 | #5 — 500-thread coverage truncation | **Open.** Not repaired. |
 
