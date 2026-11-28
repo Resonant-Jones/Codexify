@@ -32,6 +32,14 @@ The prior native WebKit reader reported storage only, zero requested host patter
 
 Apple documents user choices for site access, and Safari 18.4 fixed extension-page CORS to respect granted per-site permissions. Neither the Settings warning nor static manifest inspection determines the effective grants on this installation. The cause of the warning remains unresolved. Keep unrestricted access off. [Safari permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
 
+## Direct Safari access on AxisNode
+
+At `dd94424de5ac75cb62caa87abdc058677a4c6b7b`, Safari 27.2 was running in the local Aqua login session. Selecting Safari through AxisNode’s native computer-use connector returned `Sky Computer Use native pipe startup failed`, including after a clean connector-session reset. A second check used the system Accessibility API directly. Asking for attribute names on the Safari application element returned `kAXErrorAPIDisabled` (−25211) before any window or tab contents were read. Both Accessibility trust and screen-capture preflight returned false for the command process, launched by the signed `dev.codexify` host.
+
+These observations establish a host-side blocker. They provide no new evidence about the Companion’s website permissions or session invalidation. No toggle sequence was started. The outstanding observations require access to the dedicated test profile. The operator can authorize the signed AxisNode host through macOS Accessibility for supervised direct inspection; the two operator-assisted observations below remain available if preferred.
+
+The continuation reran all 121 extension tests, both existing builds and the Scout staging comparison successfully. Each emitted manifest matched its source. Desktop-private activation and canonical conversation readback remain pending Gate 1.
+
 ## Native probe procedure
 
 1. Use a dedicated test profile on a blank tab. Capture the extension's exact warning and website-access choices with personal sites redacted. In the popup inspector compare the reported origins and permissions from `await browser.permissions.getAll()` with Settings. Record only test-origin grants and whether unrelated grants exist. Do not inspect browsing history.
