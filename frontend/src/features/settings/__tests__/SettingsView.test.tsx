@@ -520,6 +520,17 @@ describe("SettingsView", () => {
     expect(screen.getByText("Feed Layout")).toBeInTheDocument();
   });
 
+  test("keeps local appearance controls active without showing account sync controls", () => {
+    setAccountAppearanceFixture({ deviceLocal: true, ready: true, greetingReady: false });
+    render(<SettingsView {...createSettingsViewProps()} />);
+
+    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /choose image/i })).toBeEnabled();
+    expect(screen.getByTestId("material-controls-section")).toBeEnabled();
+    expect(screen.queryByLabelText("Greeting name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Keep this workspace/ })).not.toBeInTheDocument();
+  });
+
   test("retains card treatment on Imprint and other non-Appearance tabs", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();

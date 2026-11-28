@@ -20,7 +20,7 @@ export function registerWallpaperWriter(writer: (src: string | null, epoch?: num
   wallpaperWriter = writer;
 }
 
-/** Explicit wallpaper actions use the active account, never browser authority. */
+/** The registered controller selects either explicit device-local or account-owned appearance. */
 export function setWallpaperPreference(src: string | null, epoch?: number): boolean {
   const normalized = src === null ? null : normalizeWallpaperAssetUrl(src);
   if ((src !== null && !normalized) || !wallpaperWriter) return false;

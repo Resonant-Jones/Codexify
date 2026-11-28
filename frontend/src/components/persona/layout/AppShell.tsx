@@ -1096,10 +1096,10 @@ export default function AppShell({
     if (!accountAppearance.error) return;
     const epoch = accountAppearance.epoch;
     window.dispatchEvent(new CustomEvent("cfy:toast", { detail: {
-      message: accountAppearance.error, actionLabel: "Retry",
+      message: accountAppearance.error, actionLabel: accountAppearance.deviceLocal ? undefined : "Retry",
       onAction: () => { if (accountPresentation.getSnapshot().epoch === epoch) accountPresentation.retry(); },
     } }));
-  }, [accountAppearance.error, accountAppearance.epoch]);
+  }, [accountAppearance.deviceLocal, accountAppearance.error, accountAppearance.epoch]);
   const mode = accountAppearance.settings.theme_mode;
   const setMode = useCallback((value: ThemeMode) => accountPresentation.update({ theme_mode: value }, accountAppearance.epoch), [accountAppearance.epoch]);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
@@ -1281,7 +1281,7 @@ export default function AppShell({
      ───────────────────────────────────────────────────────────────────────────── */
   const [guardianName, setGuardianName] = useState<string>(() => (typeof window === "undefined" ? "Guardian" : localStorage.getItem("cfy.assistantName") || "Guardian"));
   const userName = accountAppearance.greetingName ?? "";
-  const setUserName = useCallback((value: string) => { void accountPresentation.saveGreeting(value); }, []);
+  const setUserName = useCallback((value: string) => { void accountPresentation.saveGreeting(value, accountAppearance.epoch); }, [accountAppearance.epoch]);
   const [role, setRole] = useState<string>(() => (typeof window === "undefined" ? "" : localStorage.getItem("cfy.role") || ""));
   const [notes, setNotes] = useState<string>(() => (typeof window === "undefined" ? "" : localStorage.getItem("cfy.notes") || ""));
   useEffect(() => { if (typeof window !== "undefined") localStorage.setItem("cfy.assistantName", guardianName); }, [guardianName]);
@@ -1479,7 +1479,10 @@ export default function AppShell({
     };
   }, []);
   const wallpaper = accountAppearance.wallpaperSrc;
-  const selectedWallpaperMedia = useRenderableMediaSrc(wallpaper);
+  const localWallpaperMedia = useRenderableMediaSrc(accountAppearance.deviceLocal ? wallpaper : null);
+  const renderableWallpaper = accountAppearance.deviceLocal && wallpaper
+    ? localWallpaperMedia.src || null
+    : wallpaper;
 
   /* ─────────────────────────────────────────────────────────────────────────────
      📄 SECTION: Document and Gallery State
@@ -2059,7 +2062,7 @@ export default function AppShell({
     return { background: `linear-gradient(to bottom, ${start}, ${end})` } as React.CSSProperties;
   })();
   const backgroundStyle: React.CSSProperties = (() => {
-    if (!wallpaper || !selectedWallpaperMedia.src) return bgStyleNoWallpaper;
+    if (!wallpaper || !renderableWallpaper) return bgStyleNoWallpaper;
     // Overlay gradient with alpha to bias the scene per theme
     const clamp = (n: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n));
     const f = clamp(fade);
@@ -2076,7 +2079,7 @@ export default function AppShell({
       end = `rgba(255,255,255,${(d * 0.25).toFixed(3)})`;
     }
     return {
-      backgroundImage: `linear-gradient(135deg, ${start}, ${end}), url(${selectedWallpaperMedia.src})`,
+      backgroundImage: `linear-gradient(135deg, ${start}, ${end}), url(${renderableWallpaper})`,
       backgroundSize: "cover",
       backgroundPosition: "center",
       backgroundRepeat: "no-repeat",
@@ -2097,7 +2100,7 @@ export default function AppShell({
      ──────────────────────────────────────────────────────────────────────────── */
   const wallpaperWash = useMemo(() => {
     const clamp = (n: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n));
-    if (!wallpaper || !selectedWallpaperMedia.src) {
+    if (!wallpaper || !renderableWallpaper) {
       // No wallpaper: the gradient wash below is the entire backdrop.
       return {
         color: { r: 255, g: 255, b: 255 } as const,
@@ -2117,7 +2120,7 @@ export default function AppShell({
           startAlpha: clamp(fade) * 0.5,
           endAlpha: clamp(depth) * 0.25,
         };
-  }, [wallpaper, selectedWallpaperMedia.src, resolved, fade, depth]);
+  }, [wallpaper, renderableWallpaper, resolved, fade, depth]);
 
   const wallpaperUnderlay = useMemo(() => {
     // The vertical gradient the shell paints for this element family when no
@@ -2140,7 +2143,7 @@ export default function AppShell({
   }, [baseColor, fade, depth]);
 
   const topChromeContrast = useBackdropLuminance({
-    src: selectedWallpaperMedia.src || null,
+    src: renderableWallpaper,
     elementRef: shellSurfaceRef,
     regionRef: utilityClusterRef,
     wash: wallpaperWash,

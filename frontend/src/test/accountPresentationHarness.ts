@@ -12,6 +12,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
 const listeners = new Set<() => void>();
 const initial = (): AccountAppearanceState => ({
   epoch: 1, ready: true, saving: false, error: null, greetingName: null,
+  deviceLocal: false, greetingReady: true, greetingError: null,
   settings: { ...DEFAULT_APPEARANCE }, workspaceUnique: false, wallpaperSrc: null,
 });
 let state = initial();
@@ -41,6 +42,7 @@ export const accountPresentation = {
     setAccountAppearanceFixture({ wallpaperSrc: src ? "blob:account-wallpaper" : null });
   },
   retry: () => {},
+  retryGreeting: () => {},
 };
 registerWallpaperWriter(accountPresentation.wallpaperFromSource);
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

@@ -1,7 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
+
 import api from "@/lib/api";
 import { useAuthState } from "@/lib/authState";
-import { registerWallpaperWriter } from "@/lib/wallpaperPreference";
+import { getRuntimeConfigSync } from "@/lib/runtimeConfig";
+import { normalizeWallpaperAssetUrl, registerWallpaperWriter, WALLPAPER_STORAGE_KEY } from "@/lib/wallpaperPreference";
+import { GLASS_TREATMENT_STORAGE_KEY, isGlassTreatment } from "@/theme/glassTreatment";
 
 export type Appearance = {
   theme_mode: "system" | "light" | "dark";
@@ -20,15 +23,50 @@ export const DEFAULT_APPEARANCE: Appearance = {
 type Presentation = { settings: Appearance; workspace_unique: boolean; wallpaper_url: string | null };
 export type AccountAppearanceState = {
   epoch: number; ready: boolean; saving: boolean; error: string | null;
-  greetingName: string | null; settings: Appearance; workspaceUnique: boolean;
+  greetingName: string | null; greetingReady: boolean; greetingError: string | null;
+  deviceLocal: boolean; settings: Appearance; workspaceUnique: boolean;
   wallpaperSrc: string | null;
 };
 const EMPTY: AccountAppearanceState = {
   epoch: 0, ready: false, saving: false, error: null, greetingName: null,
+  greetingReady: false, greetingError: null, deviceLocal: false,
   settings: DEFAULT_APPEARANCE, workspaceUnique: false, wallpaperSrc: null,
 };
 const ROOT = "/api/auth/scout/profile";
 const PRESENTATION = ROOT + "/presentation";
+
+// This namespace is device appearance, never a source for an account profile.
+const DEVICE_KEYS: Record<keyof Appearance, string> = {
+  theme_mode: "cfy.themeMode", base_color: "cfy.baseColor", background_depth: "cfy.depth",
+  background_fade: "cfy.fade", surface_depth: "cfy.surfaceDepth", surface_warmth: "cfy.surfaceWarmth",
+  glass_treatment: GLASS_TREATMENT_STORAGE_KEY,
+};
+
+function readDeviceAppearance() {
+  const settings = { ...DEFAULT_APPEARANCE };
+  let wallpaperSrc: string | null = null;
+  try {
+    const theme = localStorage.getItem(DEVICE_KEYS.theme_mode);
+    if (theme === "light" || theme === "dark") settings.theme_mode = theme;
+    const color = localStorage.getItem(DEVICE_KEYS.base_color);
+    if (color && /^#[0-9a-f]{6}$/i.test(color)) settings.base_color = color;
+    const glass = localStorage.getItem(DEVICE_KEYS.glass_treatment);
+    if (isGlassTreatment(glass)) settings.glass_treatment = glass;
+    const numeric = (key: "background_depth" | "background_fade" | "surface_depth" | "surface_warmth", min: number, max: number) => {
+      const raw = localStorage.getItem(DEVICE_KEYS[key]);
+      if (raw === null || !raw.trim()) return;
+      const value = Number(raw);
+      if (Number.isFinite(value)) settings[key] = Math.max(min, Math.min(max, max === 1 ? value : Math.round(value)));
+    };
+    numeric("background_depth", 0, 1);
+    numeric("background_fade", 0, 1);
+    numeric("surface_depth", 0, 100);
+    numeric("surface_warmth", -100, 100);
+    wallpaperSrc = normalizeWallpaperAssetUrl(localStorage.getItem(WALLPAPER_STORAGE_KEY));
+  } catch { /* Defaults remain usable if browser storage is unavailable. */ }
+  return { settings, wallpaperSrc };
+}
+
 
 let transientWorkspace: string | undefined;
 export function presentationWorkspaceId(): string {
@@ -46,6 +84,9 @@ export class AccountPresentationController {
   private state: AccountAppearanceState = EMPTY;
   private listeners = new Set<() => void>();
   private token: string | null = null;
+  private deviceLocal = false;
+  private greetingRetry: (() => void) | null = null;
+  private wallpaperSequence = 0;
   private epoch = 0;
   private abort = new AbortController();
   private workspace = "";
@@ -62,7 +103,7 @@ export class AccountPresentationController {
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
-  matches = (token: string | null) => this.token === token;
+  matches = (token: string | null, deviceLocal = false) => this.token === token && this.deviceLocal === deviceLocal;
   private emit(patch: Partial<AccountAppearanceState>) {
     this.state = { ...this.state, ...patch };
     this.listeners.forEach((listener) => listener());
@@ -70,54 +111,100 @@ export class AccountPresentationController {
   private headers() { return { Authorization: `Bearer ${this.token}` }; }
   private busy() { this.emit({ saving: this.writes > 0 || this.draining }); }
   private revokeWallpaper() {
-    if (this.state.wallpaperSrc) URL.revokeObjectURL(this.state.wallpaperSrc);
+    if (this.state.wallpaperSrc?.startsWith("blob:")) URL.revokeObjectURL(this.state.wallpaperSrc);
     this.wallpaperPath = null;
   }
 
-  connect(token: string | null) {
-    if (token === this.token) return;
+  connect(token: string | null, deviceLocal = false) {
+    deviceLocal = !token && deviceLocal;
+    if (this.matches(token, deviceLocal)) return;
     this.abort.abort(); this.abort = new AbortController();
-    this.token = token; this.epoch += 1;
-    this.revokeWallpaper(); this.pending = {}; this.retryPatch = null; this.retryAction = null; this.revision += 1;
+    this.token = token; this.deviceLocal = deviceLocal; this.epoch += 1;
+    this.revokeWallpaper(); this.pending = {}; this.retryPatch = null; this.retryAction = null; this.greetingRetry = null; this.revision += 1;
     this.draining = false; this.writes = 0; this.confirmed = DEFAULT_APPEARANCE;
-    this.state = { ...EMPTY, epoch: this.epoch };
+    this.state = {
+      ...EMPTY, epoch: this.epoch,
+      ...(deviceLocal ? { ...readDeviceAppearance(), deviceLocal: true, ready: true } : {}),
+    };
     this.listeners.forEach((listener) => listener());
     if (token) { this.workspace = this.makeWorkspace(); void this.refresh(); }
   }
 
-  private async adopt(data: Presentation, epoch: number, revision?: number) {
-    if (epoch !== this.epoch || (revision !== undefined && revision !== this.revision)) return;
+  private async adopt(data: Presentation, epoch: number, stillCurrent = () => true) {
+    if (epoch !== this.epoch || !stillCurrent()) return;
+    const sequence = ++this.wallpaperSequence;
+    const path = data.wallpaper_url;
+    let newBlob: Blob | null = null;
+    if (path && path !== this.wallpaperPath) {
+      const response = await this.client.get<Blob>(path, { responseType: "blob", signal: this.abort.signal, headers: this.headers() });
+      if (epoch !== this.epoch || !stillCurrent() || sequence !== this.wallpaperSequence) return;
+      newBlob = response.data;
+    }
+    if (path !== this.wallpaperPath) {
+      this.revokeWallpaper();
+      this.wallpaperPath = path;
+      this.emit({ wallpaperSrc: newBlob ? URL.createObjectURL(newBlob) : null });
+    }
     this.confirmed = { ...DEFAULT_APPEARANCE, ...data.settings };
     this.emit({ settings: { ...this.confirmed, ...this.pending }, workspaceUnique: data.workspace_unique });
-    if (data.wallpaper_url === this.wallpaperPath) return;
-    this.revokeWallpaper(); this.emit({ wallpaperSrc: null });
-    if (data.wallpaper_url) {
-      const response = await this.client.get<Blob>(data.wallpaper_url, { responseType: "blob", signal: this.abort.signal, headers: this.headers() });
-      if (epoch !== this.epoch || (revision !== undefined && revision !== this.revision)) return;
-      this.wallpaperPath = data.wallpaper_url;
-      this.emit({ wallpaperSrc: URL.createObjectURL(response.data) });
-    }
   }
 
   async refresh() {
     if (!this.token || this.draining || this.writes) return;
     const epoch = this.epoch, revision = this.revision, sequence = ++this.refreshSequence;
+    const isCurrent = () => epoch === this.epoch && revision === this.revision && sequence === this.refreshSequence;
+    const config = { signal: this.abort.signal, headers: this.headers() };
+    const greeting = async () => {
+      try {
+        const { data } = await this.client.get<{ greeting_name: string | null }>(ROOT, config);
+        if (isCurrent()) this.emit({
+          greetingName: data.greeting_name?.trim() || null, greetingReady: true,
+          greetingError: this.greetingRetry ? this.state.greetingError : null,
+        });
+      } catch {
+        if (isCurrent()) this.emit({ greetingReady: false, greetingError: "Account greeting is unavailable. Try again." });
+      }
+    };
+    const presentation = async () => {
+      try {
+        const { data } = await this.client.get<Presentation>(PRESENTATION, { ...config, params: { workspace_id: this.workspace } });
+        if (!isCurrent()) return;
+        await this.adopt(data, epoch, isCurrent);
+        if (isCurrent()) this.emit({ ready: true, error: this.retryPatch || this.retryAction ? this.state.error : null });
+      } catch {
+        if (isCurrent()) this.emit({ ready: false, error: "Account appearance sync is unavailable. Try again." });
+      }
+    };
+    await Promise.all([greeting(), presentation()]);
+  }
+
+  refreshDeviceAppearance() {
+    if (this.deviceLocal) this.emit(readDeviceAppearance());
+  }
+
+  private saveDeviceWallpaper(src: string | null) {
+    let error = null;
     try {
-      const [name, presentation] = await Promise.all([
-        this.client.get<{ greeting_name: string | null }>(ROOT, { signal: this.abort.signal, headers: this.headers() }),
-        this.client.get<Presentation>(PRESENTATION, { params: { workspace_id: this.workspace }, signal: this.abort.signal, headers: this.headers() }),
-      ]);
-      if (epoch !== this.epoch || revision !== this.revision || sequence !== this.refreshSequence) return;
-      await this.adopt(presentation.data, epoch, revision);
-      if (epoch === this.epoch && revision === this.revision && sequence === this.refreshSequence) this.emit({ ready: true, greetingName: name.data.greeting_name?.trim() || null, error: this.retryPatch ? this.state.error : null });
-    } catch {
-      if (epoch === this.epoch && revision === this.revision && sequence === this.refreshSequence) this.emit({ error: "Couldn’t load account appearance. Try again." });
-    }
+      if (src === null) localStorage.removeItem(WALLPAPER_STORAGE_KEY);
+      else localStorage.setItem(WALLPAPER_STORAGE_KEY, src);
+    } catch { error = "Couldn’t save wallpaper on this device."; }
+    this.emit({ wallpaperSrc: src, error });
   }
 
   update(settings: Partial<Appearance>, expectedEpoch = this.epoch) {
     if (expectedEpoch !== this.epoch) return;
-    if (!this.state.ready || !this.token) return;
+    if (!this.state.ready) return;
+    if (this.deviceLocal) {
+      let error = null;
+      try {
+        for (const [key, value] of Object.entries(settings)) {
+          localStorage.setItem(DEVICE_KEYS[key as keyof Appearance], String(value));
+        }
+      } catch { error = "Couldn’t save appearance on this device."; }
+      this.emit({ settings: { ...this.state.settings, ...settings }, error });
+      return;
+    }
+    if (!this.token) return;
     this.revision += 1; this.retryAction = null;
     this.pending = { ...this.pending, ...settings }; this.retryPatch = null;
     this.emit({ settings: { ...this.state.settings, ...settings }, error: null });
@@ -147,15 +234,15 @@ export class AccountPresentationController {
 
   async saveGreeting(greetingName: string | null, expectedEpoch = this.epoch): Promise<boolean> {
     if (expectedEpoch !== this.epoch) return false;
-    if (!this.token || !this.state.ready) return false;
-    const epoch = this.epoch; this.revision += 1; this.retryAction = null; this.writes += 1; this.busy();
+    if (!this.token || !this.state.greetingReady) return false;
+    const epoch = this.epoch; this.revision += 1; this.greetingRetry = null; this.writes += 1; this.busy();
     try {
       const response = await this.client.patch<{ greeting_name: string | null }>(ROOT, { greeting_name: greetingName }, { signal: this.abort.signal, headers: this.headers() });
       if (epoch !== this.epoch) return false;
-      this.emit({ greetingName: response.data.greeting_name, error: null });
+      this.emit({ greetingName: response.data.greeting_name, greetingError: null });
       return true;
     } catch {
-      if (epoch === this.epoch) { this.retryAction = () => { void this.saveGreeting(greetingName, epoch); }; this.emit({ error: "Couldn’t save your greeting name. Try again." }); }
+      if (epoch === this.epoch) { this.greetingRetry = () => { void this.saveGreeting(greetingName, epoch); }; this.emit({ greetingError: "Couldn’t save your greeting name. Try again." }); }
       return false;
     } finally { if (epoch === this.epoch) { this.writes -= 1; this.busy(); } }
   }
@@ -174,7 +261,30 @@ export class AccountPresentationController {
 
   async uploadWallpaper(blob: Blob | null, expectedEpoch = this.epoch) {
     if (expectedEpoch !== this.epoch) return;
-    if (!this.token || !this.state.ready || this.state.saving) return;
+    if (!this.state.ready || this.state.saving) return;
+    if (this.deviceLocal) {
+      if (!blob) { this.saveDeviceWallpaper(null); return; }
+      if (!/^image\//i.test(blob.type) || blob.size > 5 * 1024 * 1024) {
+        this.emit({ error: "Choose an image up to 5 MB." });
+        return;
+      }
+      this.emit({ saving: true });
+      try {
+        const src = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject();
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (this.epoch === expectedEpoch && this.deviceLocal) this.saveDeviceWallpaper(src);
+      } catch {
+        if (this.epoch === expectedEpoch) this.emit({ error: "Couldn’t read the selected wallpaper." });
+      } finally {
+        if (this.epoch === expectedEpoch) this.emit({ saving: false });
+      }
+      return;
+    }
+    if (!this.token) return;
     if (blob && blob.size > 5 * 1024 * 1024) { this.emit({ error: "Choose an image up to 5 MB." }); return; }
     const epoch = this.epoch; this.revision += 1; this.retryAction = null; this.writes += 1; this.busy();
     try {
@@ -190,6 +300,12 @@ export class AccountPresentationController {
   async wallpaperFromSource(src: string | null, expectedEpoch = this.epoch) {
     if (expectedEpoch !== this.epoch) return;
     if (src === null) return this.uploadWallpaper(null, expectedEpoch);
+    if (this.deviceLocal) {
+      if (this.state.saving) return;
+      const normalized = normalizeWallpaperAssetUrl(src);
+      if (normalized) this.saveDeviceWallpaper(normalized);
+      return;
+    }
     if (!this.token || !this.state.ready) return;
     const epoch = this.epoch;
     try {
@@ -211,7 +327,16 @@ export class AccountPresentationController {
     } catch { if (epoch === this.epoch) this.emit({ error: "Choose a wallpaper from your images or upload a file." }); }
   }
 
-  retry() {
+  retryGreeting(expectedEpoch = this.epoch) {
+    if (expectedEpoch !== this.epoch) return;
+    if (this.greetingRetry && this.state.greetingReady) {
+      const retry = this.greetingRetry; this.greetingRetry = null; retry();
+    } else void this.refresh();
+  }
+
+  retry(expectedEpoch = this.epoch) {
+    if (expectedEpoch !== this.epoch) return;
+    if (!this.state.ready) { void this.refresh(); return; }
     if (this.retryPatch) { const patch = this.retryPatch; this.retryPatch = null; this.update(patch); }
     else if (this.retryAction) { const retry = this.retryAction; this.retryAction = null; retry(); }
     else void this.refresh();
@@ -221,22 +346,36 @@ export class AccountPresentationController {
 export const accountPresentation = new AccountPresentationController();
 registerWallpaperWriter((src, epoch) => { void accountPresentation.wallpaperFromSource(src, epoch); });
 
-export function useAccountPresentation() {
+function usePresentationAuthority() {
   const auth = useAuthState();
+  const signedIn = auth.ready && auth.status === "authenticated";
+  const token = signedIn ? auth.token ?? null : null;
+  // Auth state reaches authenticated without a bearer only via local API-key
+  // authority. Do not infer a mode from hostname or failed account requests.
+  const deviceLocal = signedIn && !token && getRuntimeConfigSync().authMode === "local";
+  return { token, deviceLocal };
+}
+
+export function useAccountPresentation() {
+  const { token, deviceLocal } = usePresentationAuthority();
   const state = useSyncExternalStore(accountPresentation.subscribe, accountPresentation.getSnapshot, () => EMPTY);
-  const token = auth.ready && auth.status === "authenticated" ? auth.token ?? null : null;
-  return accountPresentation.matches(token) ? state : EMPTY;
+  return accountPresentation.matches(token, deviceLocal) ? state : EMPTY;
 }
 
 export function useAccountPresentationSession() {
-  const auth = useAuthState();
-  const token = auth.ready && auth.status === "authenticated" ? auth.token ?? null : null;
-  useEffect(() => { accountPresentation.connect(token); }, [token]);
+  const { token, deviceLocal } = usePresentationAuthority();
+  useEffect(() => { accountPresentation.connect(token, deviceLocal); }, [token, deviceLocal]);
   useEffect(() => {
     const refresh = () => { if (document.visibilityState !== "hidden") void accountPresentation.refresh(); };
+    const refreshDevice = (event: StorageEvent) => {
+      if (event.key === null || event.key === WALLPAPER_STORAGE_KEY || Object.values(DEVICE_KEYS).some((key) => key === event.key)) {
+        accountPresentation.refreshDeviceAppearance();
+      }
+    };
+    window.addEventListener("storage", refreshDevice);
     window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
     const interval = window.setInterval(refresh, 30000);
-    return () => { window.clearInterval(interval); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+    return () => { window.clearInterval(interval); window.removeEventListener("storage", refreshDevice); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
   }, []);
   return useAccountPresentation();
 }

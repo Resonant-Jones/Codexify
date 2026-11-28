@@ -1,14 +1,22 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useLayoutEffect } from "react";
 
 const mock = vi.hoisted(() => ({
   api: { get: vi.fn(), patch: vi.fn(), put: vi.fn(), defaults: { baseURL: "/api" } },
-  auth: { ready: true, status: "authenticated", token: "account-a" },
+  auth: { ready: true, status: "authenticated", token: "account-a" as string | undefined },
+  authMode: "remote" as "remote" | "local",
 }));
 vi.mock("@/lib/api", () => ({ default: mock.api }));
 vi.mock("@/lib/authState", () => ({ useAuthState: () => mock.auth }));
+vi.mock("@/lib/runtimeConfig", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/runtimeConfig")>();
+  return { ...actual, getRuntimeConfigSync: () => ({ ...actual.getRuntimeConfigSync(), authMode: mock.authMode }) };
+});
 
-import { AccountPresentationController, accountPresentation, DEFAULT_APPEARANCE } from "./accountPresentation";
+import { setWallpaperPreference } from "@/lib/wallpaperPreference";
+
+import { AccountPresentationController, accountPresentation, DEFAULT_APPEARANCE, useAccountPresentationSession } from "./accountPresentation";
 import AccountAppearancePanel from "./components/AccountAppearancePanel";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
@@ -28,7 +36,7 @@ function defer<T>() {
 
 beforeEach(() => {
   cleanup(); accountPresentation.connect(null); vi.clearAllMocks(); localStorage.clear();
-  mock.auth.token = "account-a"; mock.auth.status = "authenticated";
+  mock.auth.token = "account-a"; mock.auth.status = "authenticated"; mock.authMode = "remote";
   serverName = null; settings = { ...DEFAULT_APPEARANCE }; unique = false; wallpaper = null;
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:account-wallpaper") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
@@ -45,6 +53,106 @@ beforeEach(() => {
 afterEach(() => { cleanup(); accountPresentation.connect(null); vi.unstubAllGlobals(); });
 
 describe("account appearance transport and lifecycle", () => {
+  it("preserves device appearance and gallery selection across reload only in authenticated local mode without a bearer", async () => {
+    mock.authMode = "local"; mock.auth.token = undefined;
+    localStorage.setItem("cfy.themeMode", "dark");
+    localStorage.setItem("cfy.userName", "Browser nickname");
+    localStorage.setItem("cfy.wallpaper", "data:image/png;base64,bG9jYWw=");
+    const view = renderHook(useAccountPresentationSession);
+    await waitFor(() => expect(view.result.current.deviceLocal).toBe(true));
+    expect(view.result.current).toMatchObject({ ready: true, greetingReady: false, greetingName: null, wallpaperSrc: "data:image/png;base64,bG9jYWw=" });
+    expect(view.result.current.settings.theme_mode).toBe("dark");
+    await act(async () => {
+      await accountPresentation.uploadWallpaper(new Blob(["selected"], { type: "image/png" }), view.result.current.epoch);
+    });
+    expect(localStorage.getItem("cfy.wallpaper")).toMatch(/^data:image\/png;base64,/);
+    act(() => {
+      accountPresentation.update({ theme_mode: "light", surface_depth: 73 }, view.result.current.epoch);
+      expect(setWallpaperPreference("/peekaboo-demo/device.png", view.result.current.epoch)).toBe(true);
+    });
+    expect(localStorage.getItem("cfy.themeMode")).toBe("light");
+    expect(localStorage.getItem("cfy.surfaceDepth")).toBe("73");
+    expect(localStorage.getItem("cfy.wallpaper")).toBe("/peekaboo-demo/device.png");
+    expect(await accountPresentation.saveGreeting("Not an account greeting")).toBe(false);
+    expect(mock.api.get).not.toHaveBeenCalled();
+    expect(mock.api.patch).not.toHaveBeenCalled();
+    expect(mock.api.put).not.toHaveBeenCalled();
+    view.unmount();
+    act(() => accountPresentation.connect(null));
+    const reloaded = renderHook(useAccountPresentationSession);
+    expect(reloaded.result.current).toMatchObject({
+      deviceLocal: true, settings: { theme_mode: "light", surface_depth: 73 }, wallpaperSrc: "/peekaboo-demo/device.png", greetingName: null,
+    });
+  });
+
+  it("does not reveal device preferences on remote logout or enable device mode with a bearer", async () => {
+    localStorage.setItem("cfy.themeMode", "dark");
+    localStorage.setItem("cfy.wallpaper", "/peekaboo-demo/device.png");
+    mock.authMode = "local";
+    const view = renderHook(useAccountPresentationSession);
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    expect(view.result.current).toMatchObject({ deviceLocal: false, settings: { theme_mode: "system" }, wallpaperSrc: null });
+    act(() => {
+      mock.authMode = "remote"; mock.auth.token = undefined; mock.auth.status = "unauthenticated";
+      view.rerender();
+    });
+    expect(view.result.current).toMatchObject({ deviceLocal: false, ready: false, settings: { theme_mode: "system" }, wallpaperSrc: null });
+    expect(localStorage.getItem("cfy.wallpaper")).toBe("/peekaboo-demo/device.png");
+  });
+
+  it("does not promote delayed device wallpaper or callbacks after account sign-in", async () => {
+    const state = controller();
+    state.connect(null, true);
+    const epoch = state.getSnapshot().epoch;
+    const localUpload = state.uploadWallpaper(new Blob(["device"], { type: "image/png" }), epoch);
+    state.connect("owner-a");
+    await localUpload;
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    state.update({ theme_mode: "dark" }, epoch);
+    await state.wallpaperFromSource("/peekaboo-demo/device.png", epoch);
+    expect(state.getSnapshot()).toMatchObject({ deviceLocal: false, wallpaperSrc: null, settings: { theme_mode: "system" } });
+    expect(localStorage.getItem("cfy.wallpaper")).toBeNull();
+    expect(mock.api.patch).not.toHaveBeenCalled();
+    expect(mock.api.put).not.toHaveBeenCalled();
+  });
+
+  it("keeps the canonical greeting available when appearance ingress refuses the request", async () => {
+    localStorage.setItem("cfy.wallpaper", "/peekaboo-demo/device.png");
+    mock.api.get.mockImplementation(async (path: string) => {
+      if (path === ROOT) return { data: { greeting_name: "Canonical name" } };
+      throw Object.assign(new Error("Hosted Scout composition required"), { response: { status: 400 } });
+    });
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().error).toContain("appearance sync is unavailable"));
+    expect(state.getSnapshot()).toMatchObject({ greetingName: "Canonical name", greetingReady: true, ready: false, deviceLocal: false, wallpaperSrc: null });
+    mock.api.patch.mockRejectedValueOnce(new Error("Hosted Scout composition required"));
+    expect(await state.saveGreeting("No new write authority")).toBe(false);
+    expect(state.getSnapshot().greetingName).toBe("Canonical name");
+    expect(localStorage.getItem("cfy.wallpaper")).toBe("/peekaboo-demo/device.png");
+  });
+
+  it("preserves the same-account confirmed appearance through transient wallpaper read loss and retries without local writes", async () => {
+    settings.theme_mode = "dark";
+    wallpaper = "/api/auth/scout/profile/presentation/wallpaper?v=original";
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const original = state.getSnapshot().wallpaperSrc;
+    const get = mock.api.get.getMockImplementation()!;
+    wallpaper = "/api/auth/scout/profile/presentation/wallpaper?v=changed";
+    mock.api.get.mockImplementation(async (path: string) => {
+      if (path.includes("wallpaper")) throw new Error("temporarily offline");
+      return get(path);
+    });
+    await state.refresh();
+    expect(state.getSnapshot()).toMatchObject({ ready: false, greetingReady: true, settings: { theme_mode: "dark" }, wallpaperSrc: original });
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    expect(localStorage.getItem("cfy.wallpaper")).toBeNull();
+    mock.api.get.mockImplementation(get);
+    state.retry();
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(original);
+  });
+
   it("uploads bundled demo wallpaper without sending account credentials to static assets", async () => {
     const source = new Blob(["bundled PNG"], { type: "image/png" });
     const fetchImage = vi.fn().mockResolvedValue({ ok: true, blob: async () => source });
@@ -197,10 +305,30 @@ describe("explicit profile controls", () => {
     expect(mock.api.patch.mock.calls[0][1]).toEqual({ workspace_id: expect.any(String), workspace_unique: true });
     expect(accountPresentation.getSnapshot().greetingName).toBe("Chosen");
   });
-  it("clears unsaved former-account drafts on account change", async () => {
-    const view = await mount(); fireEvent.change(screen.getByLabelText("Greeting name"), { target: { value: "Unsent private draft" } });
-    act(() => { mock.auth.token = "account-b"; accountPresentation.connect("account-b"); });
-    view.rerender(<AccountAppearancePanel />);
+  it("never renders or submits a former-account draft, including before effects run", async () => {
+    const firstPaint = vi.fn();
+    function Probe({ switched }: { switched: boolean }) {
+      useLayoutEffect(() => {
+        if (!switched) return;
+        const input = screen.getByLabelText<HTMLInputElement>("Greeting name");
+        const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save greeting" });
+        firstPaint(input.value, input.disabled, save.disabled);
+        save.click();
+      }, [switched]);
+      return <AccountAppearancePanel />;
+    }
+    act(() => accountPresentation.connect("account-a"));
+    const view = render(<Probe switched={false} />);
+    await waitFor(() => expect(screen.getByLabelText("Greeting name")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Greeting name"), { target: { value: "Unsent private draft" } });
+    expect(screen.getByRole("button", { name: "Save greeting" })).toBeEnabled();
+    mock.auth.token = "account-b";
+    view.rerender(<Probe switched />);
+    expect(firstPaint).toHaveBeenCalledWith("", true, true);
+    expect(mock.api.patch).not.toHaveBeenCalled();
+    act(() => accountPresentation.connect("account-b"));
+    await waitFor(() => expect(screen.getByLabelText("Greeting name")).toBeEnabled());
     expect(screen.getByLabelText("Greeting name")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Save greeting" })).toBeDisabled();
   });
 });
