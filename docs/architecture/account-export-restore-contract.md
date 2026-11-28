@@ -157,12 +157,24 @@ the original canonical Project owner, so the canonical restore continues to
 refuse them explicitly. Historical repair requires a separately authorized
 compatibility policy.
 
-**Native-origin-bearing archives.** The trusted-custody refusal from ADR-016
-still applies to the corrected default archive: a default export that contains
-a genuine `extra_meta.message_origin` assertion remains ineligible for the
-generic restore. The export correction does not strip, reinterpret, or reissue
-that assertion, and it does not relax restore admission. Proof-preserving
-native-origin export custody remains a deferred requirement.
+### Native message origin custody (account-export.v10)
+
+The Stage 1B candidate adds `account-export.v10`. It retains the v9 entity
+families, logical OpenAI sources, Project bindings and lifecycle fields. The
+canonical account-scoped export tests for positive custody and reads the
+stored `chat_messages.native_origin_custody` field in the same snapshot. It
+automatically uses v10 when positive custody exists. Explicit v3 through v9
+requests fail if the older format would omit a positive witness. With no
+positive custody, existing v3 through v9 selection and representations are
+preserved.
+
+The witness is descriptive archive data. Across every supported version,
+generic restore refuses any non-null custody or reserved `message_origin`
+claim before entity writes. The low-level writer also refuses a collision
+with a witnessed destination row. Unproven and imported records may still
+restore under their existing rules. Cross-installation custody transfer
+remains outside the generic restore contract. [Stage 1B proof](proofs/2026-11-27-native-message-origin-custody.md)
+
 
 ### UMS canonical schema versions (UMS-04 → UMS-05C10A-P)
 

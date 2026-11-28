@@ -4,9 +4,8 @@ Status: initial Project-scoped search implemented. GOV-01 and GOV-02 Revision 2 
 Scope: one bounded, read-only, account-scoped historical conversation retrieval
 capability for Guardian.
 
-Durable native-message custody: **architecture accepted 2026-11-05 under
-ADR-016; schema, guarded writers, custody-aware reader integration and
-PostgreSQL proof unimplemented**.
+Durable native-message custody: **accepted under ADR-016 on 2026-11-05;
+implemented in the Stage 1B candidate with disposable PostgreSQL proof**.
 See [section 3.14](#314-accepted-durable-native-message-custody-2026-11-05).
 
 The numbered sections document the initial implementation and its limits.
@@ -394,7 +393,7 @@ authority. The [documentation-only message fixtures](fixtures/history-message-pr
 separate persisted evidence, trusted write custody, origin classification, and
 conditional model-visible recall eligibility.
 
-**Current truth at mainline `5b12b46f9`:** per-message classification and
+**Historical baseline at mainline `5b12b46f9`:** per-message classification and
 exclusion are implemented by `guardian/core/message_origin_classification.py`
 and `guardian/core/account_history_recall.py`. `_select_message_candidates`
 loads bounded, account/thread-scoped provenance candidates without excerpts;
@@ -415,13 +414,17 @@ Write-side guards and native stamping are implemented under sections 3.10–3.13
 they do not establish independently readable custody for every legacy user row.
 
 ADR-016's [accepted November 5 amendment](adr/016-continuity-governance-surface-contract.md#accepted-durable-custody-amendment-2026-11-05)
-requires a nullable same-row discriminator to close that remaining proof gap.
-The column, migration, guarded custody writers/admission and custody-aware
-extension of the existing classifier remain unimplemented. Matching legacy JSON
-must not be retrospectively promoted; existing exact trusted assistant witnesses
-retain their separately accepted meaning. Classification/exclusion code and its
-tests are not PostgreSQL or runtime qualification of the new mechanism, nor do
-they establish current-tip live recall qualification.
+defines the nullable same-row discriminator. The Stage 1B candidate projects
+it on the exact authorized candidate row, checks the protected assertion and
+runs the exact accepted-assistant lookup before loading any excerpt. Legacy
+JSON by itself remains unproven. An independently verified legacy assistant
+binding may establish that assistant's origin. Ordinary embedding lifecycle
+metadata is compatible with a coherent same-row witness. Actual or partial
+import lineage remains subject to existing exclusions, including `era`.
+The reader counts imported, unknown and conflicting candidates without
+including their content. The [local proof](proofs/2026-11-27-native-message-origin-custody.md)
+covers this data path on disposable PostgreSQL.
+
 
 ### 3.10 Message-origin metadata custody (2026-11-01)
 
@@ -695,15 +698,14 @@ fallback path is not refactored into a new persistence system.
   it. That witness was not implemented by this stamping slice; main now reads
   it through `_select_trusted_assistant_witness_ids`.
 - Generic upload admission now refuses reserved assertion JSON under section
-  3.13. Admission for the newly accepted custody column is still unimplemented;
-  it must refuse untrusted non-null claims. Cross-installation proof-preserving
-  custody transfer remains separately governed and unimplemented.
+  3.13. Stage 1B extends refusal to any non-null custody claim.
+  Cross-installation proof-preserving custody transfer remains separately
+  governed and unimplemented.
 
 **Evidence limit of this original assistant-stamping slice.** It establishes
 creation evidence for new accepted native assistant completions. Main later
 implemented classification, exclusion, source labels and content-free message
-counts. Those existing reads do not implement the newly accepted custody column
-or prove ordinary-user creation authority; section 3.9 records that remaining gap.
+counts. Section 3.14 records the separate Stage 1B custody implementation.
 
 **Ordinary history advertisement stays inactive.** The history command is
 advertised only when a request-scoped `HistoryRecallGrant` is present.
@@ -735,8 +737,8 @@ cross-installation proof-preserving restoration remains separately governed
 and unimplemented.
 
 **The behavior.** `AccountRestoreService._parse_and_validate_archive` detects
-the reserved member on every `chat_messages` payload row and refuses the
-archive with `native_origin_claim_untrusted`, before the restore transaction
+the reserved assertion or a non-null custody claim on any `chat_messages`
+payload row and refuses the archive with `native_origin_claim_untrusted`, before the restore transaction
 begins writing any entity family.
 
 | Condition | Result |
@@ -783,19 +785,17 @@ version (`account-export.v3`) omits the explicit `projects.user_id` that the
 canonical restore requires, so it is not restorable on its own terms. The
 restorable versions (`account-export.v4` and later) carry that ownership
 column, and the refusal above is asserted for every version the restore
-accepts, from `account-export.v1` through `account-export.v8`.
+accepts, from `account-export.v1` through `account-export.v10` in the candidate.
 
 **Scope of the assistant witness.** Account export and restore do not carry
 canonical completion-attempt rows, so an archive cannot inject the attempt
 lineage ADR-016's narrower historical assistant witness depends on. The restore
 also never overwrites an existing canonical row: an archive row that conflicts
-with persisted state fails closed rather than replacing it. The residual case
-is that a restored message may reuse a canonical message id that a deleted
-completion attempt still names. A message id matching an existing completion id
-is not proof of shared origin. The existing assistant-witness reader checks
-exact message/thread linkage and accepted, nonfailed attempt state; that is not
-proof-preserving cross-installation restore or ID remapping. Custody-aware
-admission and restore-collision proof remain required by the accepted amendment.
+with persisted state fails closed rather than replacing it. Canonical message deletion clears its completion binding through the existing
+foreign key. Restoring a row at that ID cannot inherit the cleared binding.
+The worker also requires an existing binding to confirm a duplicate on the
+atomic path. Neither guard qualifies cross-installation custody transfer
+or ID remapping.
 
 **Evidence limit of this original restore-refusal slice.** It prevents one
 untrusted way of manufacturing native-origin evidence. Classification,
@@ -835,16 +835,19 @@ Authentication, Project/thread access, content/kind restrictions, request-scoped
 grants and bounded execution remain independent requirements. Historical
 evidence gains no instruction authority.
 
-**The accepted custody mechanism remains unimplemented:** no custody column,
-migration, guarded custody writer/admission, custody-aware reader integration or
-PostgreSQL/live proof is supplied by acceptance. Existing classification,
-exclusion counters and accepted assistant-witness reads remain implemented;
-acceptance does not replace or qualify them.
-Generic restore must refuse untrusted custody claims; it cannot preserve trusted
-custody across installations or ID remapping. That future proof-preserving path
-remains separately governed and unimplemented. Existing JSON-assertion refusal
-is implemented; new-column admission guards still require implementation.
-Release remains HOLD, and migration work requires separate authorization.
+**Stage 1B implementation status.** Migration `f6d9b2c4a701`, the guarded
+native writers, the canonical candidate and excerpt reads, and account archive
+admission were exercised against disposable PostgreSQL. The reader checks the
+account and exact assistant message/thread association, durable acceptance,
+nonempty request/task/turn identity, successful binding and inconsistent
+multiple bindings. It fails closed if the witness read fails. The
+[Stage 1B receipt](proofs/2026-11-27-native-message-origin-custody.md) bounds
+that proof. Archive v10 preserves the discriminator as data. Generic restore
+refuses non-null custody and reserved assertion claims before writes.
+Cross-installation proof-preserving restoration remains separately governed
+and unimplemented. Stage 1B adds no Recall grant, model advertisement,
+deployment or release qualification.
+
 
 ## 4. Surfaces
 
@@ -1527,20 +1530,16 @@ mainline classification work from remaining custody and runtime limitations:
 | --- | --- |
 | #1 — PostgreSQL `get_session` mismatch | **Open.** Not repaired. The data-access boundary is exercised against SQLite here, not PostgreSQL. |
 | #2 — Missing ordinary-chat advertisement forwarding | **Open.** Deliberately not repaired. The ordinary-chat path resolves the grant but does not forward it, so the command stays invisible to the model there. |
-| #3 — Message-level imported provenance filtering | **Classification/exclusion implemented; durable custody still pending.** Main implements per-message origin classification, exclusions, content-free message counts and existing exact accepted assistant-witness reads. It relies on protected persisted assertions and cannot distinguish identical serialized claims with different creation histories. ADR-016's accepted same-row column, constraints, guarded custody writers/admission, custody-aware reader integration and PostgreSQL/runtime proof remain unimplemented. Thread checks and grants cannot supply missing custody. |
+| #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence before the excerpt read, preserves the origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
 | #5 — 500-thread coverage truncation | **Open.** Not repaired. |
 
-Dependency-ordered follow-on work: separately authorize the accepted #3
-same-row custody migration, exclusive native writers, mutation/import/restore
-guards and custody-aware integration into the existing classifier, with
-disposable PostgreSQL proof. Preserve existing content-free coverage receipts.
-Other writer coverage and cross-installation proof-preserving restore remain
-separately bounded; unsupported writers stay
-unproven, and generic untrusted restore remains refused. Then address #1
-PostgreSQL session compatibility, #5 coverage/truncation and #2 ordinary-chat
-advertisement before any separately qualified activation. Acceptance starts
-none of that work automatically.
+Remaining work includes #1 PostgreSQL route session compatibility, #5
+deterministic coverage and #2 ordinary-chat advertisement. The Stage 1B proof
+exercises canonical reads directly on disposable PostgreSQL, without
+qualifying the route or shared worker. Unsupported producers remain unproven,
+and proof-preserving cross-installation restore needs its own authorization.
+
 
 **Known documentation drift.** The `implementationStatus` string in
 `docs/architecture/fixtures/history-recall-intent.v1.json` still says that no
@@ -1552,14 +1551,11 @@ behavioral source of truth for the expectations and was deliberately left
 unmodified by this change, so the stale status line is reported here rather
 than corrected in place.
 
-The November 5 ADR-016 amendment distinguishes existing JSON stamping from the
-unimplemented durable custody mechanism. The `implementationStatus` string in
-`docs/architecture/fixtures/history-message-provenance.v1.json` still describes
-native stamping as unimplemented. Stamping is partially implemented, and
-per-message filtering and content-free counts are now implemented. The new
-custody column, its guarded writers and proof-preserving restore remain
-unimplemented. Those documentation-only fixture status strings are unchanged and do not override the accepted amendment or
-constitute runtime proof.
+The status string in `docs/architecture/fixtures/history-message-provenance.v1.json`
+predates durable custody. The Stage 1B proof uses that fixture unchanged.
+Its cases govern expected provenance behavior. The receipt records what was
+actually executed.
+
 
 **Runtime limitations of this slice:**
 
