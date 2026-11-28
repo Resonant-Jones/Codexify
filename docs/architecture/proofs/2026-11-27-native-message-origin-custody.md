@@ -112,6 +112,75 @@ owner identity, and original-looking IDs grant no creation authority.
 authority for origin. ADRs 005, 081, 084 and 112 continue to govern account,
 Project, memory and accepted-work execution boundaries.
 
+## PR #1107 local corrections
+
+This follow-through starts from published HEAD
+`11b1413d19f722712575f59f0b80f342588da341` and stays within the same Stage 1B
+file boundary. The published branch and its CI receipts remain pinned to
+that revision.
+
+- The generic PostgreSQL insert again supplies a SQL string with bound
+  values. The Hosted Room test continues to check both provenance fields in
+  the initial insert and a single transaction.
+- PostgreSQL schema creation installs the same assertion check as Alembic
+  through PostgreSQL-only DDL. SQLite metadata clones retain the portable role
+  check and no longer inherit PostgreSQL assertion syntax. Ordinary ORM
+  reads leave custody unloaded and the history query selects it explicitly.
+- The authenticated static-key path can mint local native-user custody only
+  for the configured single-user principal using the verified HTTP credential.
+  A header override, a direct legacy call without a request, and an unbound
+  remote scope cannot supply that authority. Explicit authenticated accounts
+  still use their canonical account IDs. Unbound writer calls keep their
+  existing call shape. PostgreSQL authored-turn selection keeps the same
+  JSONB lineage predicates when SQLite test metadata has been cloned or
+  temporarily adapted.
+- A rejected advisory duplicate binding preserves the exact-binding guard.
+  It uses the existing worker failure path for a durably acknowledged
+  attempt. The guarded terminal write rechecks acknowledgement under the
+  attempt lock. A provisional attempt acquires no terminal outcome from
+  this path.
+- The v10 manifest and generic restore share the same archive claim
+  predicate, including reserved assertions on legacy NULL-custody rows.
+- PostgreSQL history search screens and reads excerpts in one MVCC snapshot.
+  A fresh search uses repeatable-read and read-only transaction settings.
+  An existing PostgreSQL transaction without a consistent snapshot fails
+  closed. This change does not activate model-facing historical reads.
+
+Local validation on Python 3.11 and disposable PostgreSQL 17.6 passed
+655 focused tests with 89 warnings, 932 architecture, evidence and
+qualification tests with one warning, and the real migration contract
+with two warnings. The voice, mixed-principal and PostgreSQL ORM schema
+compatibility selection ran 144 tests with 37 warnings. Those selections
+reported no failures or skips.
+The migration graph remains single-headed at `f6d9b2c4a701`. The scope
+comparison found no new formatter or Ruff findings.
+
+The producer can still publish a queue delivery before durable acceptance is
+visible. The actual Stage 1A/Stage 1B comparison confirmed that Stage 1B
+introduced loss of a generated completion in that window. A complete
+correction requires authorized acknowledgement settlement across enqueue,
+delivery ownership and durable acceptance under ADR-087. This slice leaves
+the native-custody guard and that separate lifecycle HOLD in place.
+The PR remains blocked pending that correction and fresh branch and
+merge-result CI, including the container migration and smoke-boot steps.
+Gate O and release HOLD remain in effect.
+
+### Correction paths
+
+- `docs/architecture/proofs/2026-11-27-native-message-origin-custody.md`
+- `guardian/core/account_history_recall.py`
+- `guardian/core/db.py`
+- `guardian/core/pgdb.py`
+- `guardian/db/models.py`
+- `guardian/routes/chat.py`
+- `guardian/services/account_export.py`
+- `guardian/services/account_restore.py`
+- `guardian/workers/chat_worker.py`
+- `tests/db/test_chat_completion_attempt_migration.py`
+- `tests/migration/test_native_message_origin_custody_postgres.py`
+- `tests/routes/test_message_origin_custody.py`
+- `tests/services/test_account_restore_message_origin.py`
+
 ## Changed files
 
 ### Runtime

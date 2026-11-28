@@ -523,8 +523,9 @@ def _record_chat_completion_attempt_link(
 
 
 def _record_chat_completion_attempt_terminal(
-    task: ChatCompletionTask, event_type: str
+    task: ChatCompletionTask, event_type: str, *, require_accepted: bool = False
 ) -> bool:
+    terminal_guard = {"require_accepted": True} if require_accepted else {}
     try:
         recorded = record_chat_completion_attempt_terminal_event(
             dependencies.chatlog_db,
@@ -533,6 +534,7 @@ def _record_chat_completion_attempt_terminal(
             thread_id=task.thread_id,
             turn_id=_extract_turn_id(task),
             event_type=event_type,
+            **terminal_guard,
         )
         if not recorded:
             logger.warning(
@@ -1476,6 +1478,10 @@ def _degraded_provider_model_fallback(
         selected_model,
     )
     return selected_model
+
+
+class _UnverifiedDuplicateTurnBinding(RuntimeError):
+    """An advisory match cannot complete this exact accepted attempt."""
 
 
 class AssistantPersistenceError(RuntimeError):
@@ -2944,13 +2950,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                 task, existing_message_id
             )
             if task.request_id and not attempt_linked:
-                logger.warning(
-                    "[chat-worker] duplicate_turn_completion_not_projected_without_attempt_link thread_id=%s turn_id=%s task_id=%s",
-                    task.thread_id,
-                    turn_id,
-                    task.task_id,
+                raise _UnverifiedDuplicateTurnBinding(
+                    "Duplicate turn binding unverified"
                 )
-                return
             duration_ms = int((time.monotonic() - started) * 1000)
             terminal_timings = _finalize_lifecycle_timings(lifecycle_timings)
             logger.warning(
@@ -3031,13 +3033,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                     task, existing_message_id
                 )
                 if task.request_id and not attempt_linked:
-                    logger.warning(
-                        "[chat-worker] duplicate_turn_completion_not_projected_without_attempt_link thread_id=%s turn_id=%s task_id=%s",
-                        task.thread_id,
-                        turn_id,
-                        task.task_id,
+                    raise _UnverifiedDuplicateTurnBinding(
+                        "Duplicate turn binding unverified"
                     )
-                    return
                 duration_ms = int((time.monotonic() - started) * 1000)
                 terminal_timings = _finalize_lifecycle_timings(lifecycle_timings)
                 logger.warning(
@@ -3456,9 +3454,14 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
     except Exception as exc:
         use_postgres_terminal_budget()
         use_redis_terminal_budget()
-        terminal_recorded = _record_chat_completion_attempt_terminal(
-            task, TaskEventType.TASK_FAILED.value
-        )
+        if isinstance(exc, _UnverifiedDuplicateTurnBinding):
+            terminal_recorded = _record_chat_completion_attempt_terminal(
+                task, TaskEventType.TASK_FAILED.value, require_accepted=True
+            )
+        else:
+            terminal_recorded = _record_chat_completion_attempt_terminal(
+                task, TaskEventType.TASK_FAILED.value
+            )
         if not terminal_recorded and _publish_durable_terminal_if_present(
             task,
             run_id=run_id,

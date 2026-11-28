@@ -465,6 +465,19 @@ def test_reader_screens_canonical_custody_before_fetching_excerpts(
 
         def observe(session, *, account, message_ids):
             excerpt_ids.extend(message_ids)
+            assert session.execute(text("SHOW transaction_isolation")).scalar_one() == (
+                "repeatable read"
+            )
+            assert (
+                session.execute(text("SHOW transaction_read_only")).scalar_one() == "on"
+            )
+            # A legitimate edit after screening must not be paired with the
+            # earlier read's provenance or query snapshot.
+            with psycopg.connect(url) as conn:
+                conn.execute(
+                    "UPDATE chat_messages SET content = 'Newer text' WHERE id = %s",
+                    (native,),
+                )
             return fetch(session, account=account, message_ids=message_ids)
 
         monkeypatch.setattr(recall, "_select_message_excerpts", observe)
@@ -480,6 +493,10 @@ def test_reader_screens_canonical_custody_before_fetching_excerpts(
             {legacy, imported, duplicate, wrong_thread, internal, foreign, conflicting}
         )
         assert {excerpt.message_id for excerpt in result.excerpts} == {native, exact}
+        assert next(
+            item.excerpt for item in result.excerpts if item.message_id == native
+        ) == ("Same native-looking message")
+        assert read_message(url, native)[0] == "Newer text"
         assert result.coverage.excluded_imported_messages == 1
         assert result.coverage.excluded_conflicting_messages == 1
         assert result.coverage.excluded_unknown_messages == 3

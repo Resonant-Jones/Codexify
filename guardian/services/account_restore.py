@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
-from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD, RESERVED_MESSAGE_ORIGIN_KEY
 from guardian.extensions.tokens import (
     EXTENSION_INSTALL_BINDING_SCOPES,
     EXTENSION_INSTALL_BINDING_STATUSES,
@@ -38,6 +37,7 @@ from guardian.services.account_export import (  # noqa: E402
     REVISION_MANIFEST_SCHEMA_VERSION,
     STAGED_MANIFEST_SCHEMA_VERSION,
     STAGED_PAYLOAD_FAMILIES,
+    _archive_message_has_native_origin_claim,
     _is_versioned_digest,
     _openai_import_state_present,
     _validate_openai_import_archive,
@@ -412,37 +412,6 @@ class AccountRestoreConflictError(AccountRestoreError):
     validated = True
 
 
-def _carries_reserved_origin_member(extra_meta: Any) -> bool:
-    """Return whether a restored message metadata value carries the member.
-
-    The member is detected by *presence*, never by shape. A null, malformed,
-    or unsupported-version claim is still a claim, and every one of them must
-    fail closed rather than be silently accepted, silently stripped, or
-    reissued. Only the exact top-level member is reserved; nested objects are
-    ordinary payload content and are never read as an origin assertion.
-    """
-    if isinstance(extra_meta, dict):
-        return (
-            RESERVED_MESSAGE_ORIGIN_KEY in extra_meta
-            or extra_meta.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
-        )
-    if isinstance(extra_meta, str):
-        # Some archives serialize the JSONB column as a JSON string.
-        text = extra_meta.strip()
-        if not text:
-            return False
-        try:
-            decoded = json.loads(text)
-        except Exception:
-            # An undecodable value is not a readable origin claim. The
-            # canonical write rejects it as invalid JSONB, so restore still
-            # fails closed rather than admitting a claim.
-            return False
-        if isinstance(decoded, dict):
-            return _carries_reserved_origin_member(decoded)
-    return False
-
-
 class AccountRestoreService:
     def __init__(self, db: Any):
         self.db = db
@@ -810,9 +779,7 @@ class AccountRestoreService:
         version, because every supported version carries ``chat_messages``.
         """
         for index, row in enumerate(payload_rows.get("chat_messages", [])):
-            if row.get(
-                NATIVE_ORIGIN_CUSTODY_FIELD
-            ) is None and not _carries_reserved_origin_member(row.get("extra_meta")):
+            if not _archive_message_has_native_origin_claim(row):
                 continue
             raise self._validation_error(
                 "native_origin_claim_untrusted",

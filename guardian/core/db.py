@@ -14,8 +14,8 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import create_engine, func, inspect, or_, select, text
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy import cast, create_engine, func, inspect, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, aliased, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -523,7 +523,7 @@ def resolve_authored_chat_turn(
         # for receipt-less completion while excluding recorded import lineage.
         query = (
             query.where(
-                ~ChatMessage.extra_meta.has_any(
+                ~cast(ChatMessage.extra_meta, JSONB).has_any(
                     array(sorted(IMPORT_LINEAGE_METADATA_KEYS))
                 )
             )
@@ -541,7 +541,9 @@ def resolve_authored_chat_turn(
                 newer.role == "user",
                 newer.kind == "chat",
                 newer.hosted_room_participant_id.is_(None),
-                newer.extra_meta.has_key(RESERVED_MESSAGE_ORIGIN_KEY),  # noqa: W601
+                cast(newer.extra_meta, JSONB).has_key(
+                    RESERVED_MESSAGE_ORIGIN_KEY
+                ),  # noqa: W601
             )
             .exists()
         )
@@ -745,6 +747,7 @@ def record_chat_completion_attempt_terminal_event(
     thread_id: int,
     turn_id: str,
     event_type: str,
+    require_accepted: bool = False,
 ) -> bool:
     """Persist a worker-owned failure or cancellation without changing identity."""
     if event_type not in {
@@ -764,7 +767,11 @@ def record_chat_completion_attempt_terminal_event(
             .with_for_update()
             .one_or_none()
         )
-        if attempt is None or attempt.completed_message_id is not None:
+        if (
+            attempt is None
+            or attempt.completed_message_id is not None
+            or (require_accepted and attempt.accepted_at is None)
+        ):
             return False
         if attempt.terminal_event_type is not None:
             # A late worker cannot claim ownership of a controller orphan outcome.

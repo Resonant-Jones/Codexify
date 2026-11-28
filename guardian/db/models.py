@@ -162,7 +162,6 @@ class User(Base):
     )
 
 
-
 class InferenceUsageEvent(Base):
     """One immutable, content-free provider attempt accounted to an existing user."""
 
@@ -1661,7 +1660,10 @@ class ChatMessage(Base):
         server_default="{}",
     )
     # Hosted Room participant provenance (optional, paired-null constraint)
-    native_origin_custody: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # History explicitly projects custody. Ordinary ORM reads do not need it.
+    native_origin_custody: Mapped[str | None] = mapped_column(
+        Text, nullable=True, deferred=True
+    )
 
     hosted_room_participant_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -1709,8 +1711,17 @@ native_origin_custody IS NULL OR COALESCE(
             """,
             name="ck_chat_messages_native_origin_role",
         ),
-        CheckConstraint(
-            """
+    )
+
+
+# Keep explicit PostgreSQL metadata initialization consistent with Alembic.
+# PostgreSQL DDL stays off cloned metadata used by SQLite test fixtures.
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+ALTER TABLE %(fullname)s ADD CONSTRAINT ck_chat_messages_native_origin_assertion
+CHECK (
 CASE WHEN native_origin_custody IS NULL THEN TRUE ELSE
 CASE
     WHEN jsonb_typeof(extra_meta->'message_origin') = 'object'
@@ -1724,13 +1735,9 @@ CASE
     ELSE FALSE
 END
 END
-            """,
-            name="ck_chat_messages_native_origin_assertion",
-        ).ddl_if(dialect="postgresql"),
-    )
-
-
-# Keep explicit PostgreSQL metadata initialization consistent with Alembic.
+)
+    """).execute_if(dialect="postgresql"),
+)
 event.listen(
     ChatMessage.__table__,
     "after_create",

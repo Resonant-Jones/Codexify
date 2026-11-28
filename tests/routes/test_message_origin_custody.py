@@ -761,14 +761,20 @@ def test_authored_http_route_rejects_untrusted_custody(
 
 
 @pytest.mark.parametrize("path", ["/api/chat/10/messages", "/api/chat/messages"])
-def test_authored_http_route_persists_canonical_account_custody(client, db, path):
+@pytest.mark.parametrize("session_account", [False, True])
+def test_authored_http_route_persists_canonical_account_custody(
+    client, db, path, session_account
+):
     from guardian.core.dependencies import RequestUserScope
 
-    client.app.dependency_overrides[chat.get_request_user_scope] = (
-        lambda: RequestUserScope(
-            user_id=ACCOUNT, account_id=ACCOUNT, subject_id="external-fixture-subject"
+    if session_account:
+        client.app.dependency_overrides[chat.get_request_user_scope] = (
+            lambda: RequestUserScope(
+                user_id=ACCOUNT,
+                account_id=ACCOUNT,
+                subject_id="external-fixture-subject",
+            )
         )
-    )
     response = client.post(
         path,
         json={"thread_id": 10, "role": "user", "content": "trusted"},
@@ -780,3 +786,28 @@ def test_authored_http_route_persists_canonical_account_custody(client, db, path
             "SELECT user_id, native_origin_custody FROM chat_messages WHERE id = %s",
             (_latest_message_id(db),),
         ).fetchone() == (ACCOUNT, "native_user_v1")
+
+
+def test_single_user_message_custody_rejects_unbound_scope(client, monkeypatch):
+    from starlette.requests import Request
+
+    request = Request({"type": "http", "headers": [(b"x-api-key", API_KEY.encode())]})
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=FOREIGN_ACCOUNT), API_KEY, request
+        )
+        == {}
+    )
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=ACCOUNT), API_KEY, None
+        )
+        == {}
+    )
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "remote")
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=ACCOUNT), API_KEY, request
+        )
+        == {}
+    )

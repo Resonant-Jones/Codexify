@@ -214,6 +214,28 @@ def _resolve_thread_owner_hint(
     return account_id
 
 
+def _native_message_writer_scope(
+    scope: RequestUserScope, api_key: str, request: Request | None
+) -> dict[str, Any]:
+    """Add a writer principal only when the request has bound authority."""
+    if scope.account_id:
+        return {"authenticated_account_id": scope.account_id}
+    if (
+        request is None
+        or scope.multi_user_enabled
+        or _core_dependencies.is_private_preview()
+        or _core_dependencies._auth_mode() != "local"
+        or scope.user_id != get_single_user_id()
+    ):
+        return {}
+    local_key = _core_dependencies._valid_local_api_key_candidate(
+        request.headers.get("X-API-Key"), request.headers.get("Authorization")
+    )
+    if local_key is not None and local_key[1] == api_key:
+        return {"authenticated_account_id": scope.user_id}
+    return {}
+
+
 def _scope_query_user_id(
     requested_user_id: Optional[str],
     request_user_scope: RequestUserScope,
@@ -1186,7 +1208,7 @@ def _persist_message_to_thread(
     role: str,
     content: str | list[dict[str, Any]],
     owner: str,
-    authenticated_account_id: str | None,
+    authenticated_account_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     # Refuse a conflicting source claim before anything is written, so a
@@ -2642,8 +2664,8 @@ def chat_post_message(
             role=role,
             content=content,
             owner=str(owner),
-            authenticated_account_id=request_user_scope.account_id,
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -2752,8 +2774,8 @@ def chat_post_message_create_on_send(
             role=role,
             content=content,
             owner=owner,
-            authenticated_account_id=request_user_scope.account_id,
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -5316,11 +5338,13 @@ def api_chat_post_message(
     body: Dict[str, Any] = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/{thread_id}/messages used in tests."""
     return chat_post_message(
         thread_id,
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
@@ -5363,10 +5387,12 @@ def api_chat_post_message_create_on_send(
     body: ChatMessageCreateRequest = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/messages used by draft tabs."""
     return chat_post_message_create_on_send(
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )

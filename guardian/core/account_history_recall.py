@@ -625,6 +625,24 @@ def _select_assistant_witnesses(
 # ---------------------------------------------------------------------------
 
 
+def _require_history_read_snapshot(session: Session) -> None:
+    """Keep PostgreSQL eligibility and excerpt reads on the same MVCC snapshot."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    connection = (
+        session.connection()
+        if session.in_transaction()
+        else session.connection(
+            execution_options={
+                "isolation_level": "REPEATABLE READ",
+                "postgresql_readonly": True,
+            }
+        )
+    )
+    if connection.get_isolation_level() not in {"REPEATABLE READ", "SERIALIZABLE"}:
+        raise AccountHistoryRecallUnavailable("Consistent history read unavailable.")
+
+
 def search_account_history(
     session: Session,
     *,
@@ -660,6 +678,7 @@ def search_account_history(
         )
 
     try:
+        _require_history_read_snapshot(session)
         _require_project_authority(
             session, account=account, project_id=project_id
         )

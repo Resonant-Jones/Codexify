@@ -680,3 +680,56 @@ def test_assistant_and_orphan_serialize_on_the_same_attempt(recovery_database, m
             "SELECT count(*) FROM chat_messages WHERE thread_id=:thread AND role='assistant'"
         ), {"thread": identity["thread_id"]}).scalar_one()
     assert assistants == (1 if winner == "assistant" else 0)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("hint", ["early", "late"])
+def test_unverified_duplicate_hint_terminalizes_only_after_acknowledgement(
+    recovery_database, monkeypatch, accepted, hint
+):
+    from unittest.mock import Mock
+
+    from guardian.tasks.types import ChatCompletionTask
+    from guardian.workers import chat_worker as worker
+
+    _, _, repo, _, create = recovery_database
+    identity = create("duplicate", legacy=True, accepted=accepted)
+    unbound = repo.create_message(
+        identity["thread_id"], "assistant", "Advisory assistant"
+    )
+    monkeypatch.setattr(worker.dependencies, "chatlog_db", repo)
+    monkeypatch.setattr(
+        worker,
+        "_find_assistant_message_for_turn",
+        lambda **kwargs: unbound if hint == "early" else None,
+    )
+    monkeypatch.setattr(
+        worker,
+        "_find_assistant_message_id_by_turn_id",
+        lambda **kwargs: unbound if hint == "late" else None,
+    )
+    completion = Mock(side_effect=AssertionError("duplicate restarted generation"))
+    publish = Mock()
+    monkeypatch.setattr(worker, "run_chat_completion_task", completion)
+    monkeypatch.setattr(worker, "_publish_task_state", Mock())
+    monkeypatch.setattr(worker, "_safe_publish", publish)
+    monkeypatch.setattr(worker, "is_cancelled", lambda *_args: False)
+    monkeypatch.setattr(worker, "clear_cancelled", Mock())
+    task = ChatCompletionTask(
+        user_id="recovery-account",
+        request_id=identity["request_id"],
+        task_id=identity["backend_task_id"],
+        thread_id=identity["thread_id"],
+    )
+    task.turn_id = identity["turn_id"]
+
+    worker._run_chat_task(task)
+
+    attempt = get_chat_completion_attempt_by_task_id(repo, task.task_id)
+    assert attempt["completed_message_id"] is None
+    assert attempt["terminal_event_type"] == ("task.failed" if accepted else None)
+    events = [call.args[1] for call in publish.call_args_list]
+    assert "task.completed" not in events
+    assert ("task.failed" in events) is accepted
+    completion.assert_not_called()

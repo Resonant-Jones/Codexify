@@ -21,7 +21,7 @@ from uuid import UUID
 
 from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
 from guardian.core.auth import AuthenticatedUser
-from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD
+from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD, contains_reserved_origin
 from guardian.core.media_signing import extract_media_path
 from guardian.core.pgdb import PgDB
 from guardian.core.storage import FileNotFoundError as StorageFileNotFoundError
@@ -456,6 +456,22 @@ def _openai_import_state_present(rows: Mapping[str, Any]) -> bool:
             row.get("openai_import_source_id") is not None
             for row in (rows.get("chat_threads") or [])
         )
+    )
+
+
+def _archive_message_has_native_origin_claim(row: Mapping[str, Any]) -> bool:
+    """Detect an archive claim that generic restore cannot confer."""
+    if row.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None:
+        return True
+    metadata = row.get("extra_meta")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and (
+        contains_reserved_origin(metadata)
+        or metadata.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
     )
 
 
@@ -1533,7 +1549,10 @@ def _build_manifest(
         ]
         if schema_version == NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
             compatibility["reader"] = "account_export.v10"
-            if _native_origin_custody_present(rows_by_family):
+            if any(
+                _archive_message_has_native_origin_claim(row)
+                for row in rows_by_family.get("chat_messages", [])
+            ):
                 compatibility["restore_mode"] = "unsupported"
                 compatibility["restore_supported"] = False
             notes.append(

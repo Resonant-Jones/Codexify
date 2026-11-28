@@ -377,8 +377,9 @@ def _legacy_archive_bytes(archive_bytes: bytes, schema_version: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("schema_version", [None, "account-export.v10"])
 def test_an_authentic_export_carrying_a_native_claim_is_refused(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, schema_version
 ):
     """A genuine Codexify export cannot restore through the generic path.
 
@@ -397,7 +398,14 @@ def test_an_authentic_export_carrying_a_native_claim_is_refused(
         extra_meta={"message_origin": LEGITIMATE_SHAPED_CLAIM},
     )
 
-    archive = _export_archive(source_url, tmp_path, monkeypatch)
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version=schema_version
+    )
+    if schema_version == "account-export.v10":
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            manifest = json.loads(source.read("manifest.json"))
+        assert manifest["compatibility"]["restore_supported"] is False
+        assert manifest["compatibility"]["restore_mode"] == "unsupported"
 
     with pytest.raises(AccountRestoreValidationError) as excinfo:
         _restore(target_url, archive)

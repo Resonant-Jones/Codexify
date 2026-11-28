@@ -1849,12 +1849,12 @@ class PgDB(ChatDB):
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    sql.SQL(
-                        "INSERT INTO chat_messages ({}) VALUES ({}) RETURNING id"
-                    ).format(
-                        sql.SQL(", ").join(map(sql.Identifier, columns)),
+                    sql.SQL("INSERT INTO chat_messages ({}) VALUES ({}) RETURNING id")
+                    .format(
+                        sql.SQL(", ").join(map(sql.SQL, columns)),
                         sql.SQL(", ").join(sql.Placeholder() for _ in values),
-                    ),
+                    )
+                    .as_string(),
                     values,
                 )
                 row = cur.fetchone()
