@@ -1,6 +1,8 @@
 # ADR-114: Project Memory Ceiling and Dispatch Policy
 
-**Status:** Proposed
+**Status:** Accepted
+
+**Accepted:** 2026-11-27 by Resonant Jones through explicit approval of the proposal at `42cc9a43ed79ecfa37efe08ae3248784bb4c961d`.
 
 **Date:** 2026-11-24
 
@@ -12,7 +14,7 @@ Guardian has canonical account-owned UMS records with optional Project scope. Or
 
 The source reconciliation is `docs/architecture/inspections/2026-11-21-ums-project-only-context-reconciliation.md` at local commit `b8a1b66787354673bc4ad5de789f472c5a116fa3`, evaluating `64cd010d0762a2db58ea9a40f3e649f3a1bc5103`. The report is on a separate local branch. The proposal is based on canonical `main` at `5f9943aecf1a21e73069460f9ffe7a5bf788c3f3`. The anchors below are source evidence. [Current State](../00-current-state.md) governs release and support claims.
 
-## Decision proposed for acceptance
+## Decision
 
 | Setting | Ordinary-chat memory ceiling |
 | --- | --- |
@@ -129,10 +131,10 @@ Routine diagnostics record bounded, content-free suppression reasons and counts 
 | [ADR-089](./089-open-ended-project-knowledge-and-bounded-document-recall.md), [Document Recall Contract](../document-recall-contract.md), and [ADR-060](./060-workspace-retrieval-source-for-local-knowledge.md) | Preserve open-ended membership, bounded execution, truthful coverage, and independent workspace source rules. The ceiling filters memory-bearing contributions, including those carried by document or workspace paths. |
 | [ADR-087](./087-accepted-chat-task-execution-deadline.md) | Preserves immutable acceptance deadlines and terminal reconciliation. A memory-policy revision, rebuild, or fallback cannot restart the execution budget. |
 
-**Supersession:** None proposed. The specialization is conditional on Project-only. Accepted authority, safety, and release contracts continue to govern their respective surfaces.
+**Supersession:** None. The specialization is conditional on Project-only. Accepted authority, safety, and release contracts continue to govern their respective surfaces.
 
 ## Consequences and next bounded prerequisite
 
 The setting offers prospective control over newly retrieved memory while preserving ordinary conversation continuity and authorized source access. Strict turns may have less evidence, and a moved Project or unavailable authority can stop accepted work. Enforcing that behavior across workers and providers requires canonical custody and a fence at outbound dispatch in addition to filtering retrieval.
 
-After explicit human acceptance, the first bounded implementation prerequisite is typed canonical Project policy persistence with a revisioned legacy migration and owner-scoped read/write and stale-write checks. Keep this foundation inactive until attempt binding, end-to-end dispatch enforcement, and policy-preserving export/restore satisfy the proof above. This proposal supplies architecture and proof requirements only. Release and deployment status derive from [Current State](../00-current-state.md).
+The first bounded implementation prerequisite is typed canonical Project policy persistence with a revisioned legacy migration, owner-scoped read/write, and stale-write checks. Keep this foundation inactive until attempt binding, end-to-end dispatch enforcement, and policy-preserving export/restore satisfy the proof above. Acceptance establishes the architecture and its proof obligations. Implementation requires separate task authorization. Release and deployment status derive from [Current State](../00-current-state.md).
