@@ -71,6 +71,7 @@ from guardian.protocol_tokens import (
     MEMORY_SEMANTIC_SPECIES_VALUES,
     ORCHESTRATOR_DECISION_TOKENS,
     ORCHESTRATOR_REASON_CODES,
+    PROJECT_MEMORY_POLICY_VERSION,
     REMOTE_RECALL_FAILURE_REASONS,
     REMOTE_RECALL_SOURCE_KINDS,
     REMOTE_RECALL_TRACE_EVENTS,
@@ -129,6 +130,8 @@ from guardian.protocol_tokens import (
     OrchestratorDecisionToken,
     OrchestratorReasonCode,
     PersonaSubjectLifecycle,
+    ProjectMemoryPolicyErrorCode,
+    ProjectMemoryPolicyMode,
     RemoteRecallFailureReason,
     RemoteRecallSourceKind,
     RemoteRecallTraceEvent,
@@ -1239,6 +1242,21 @@ def test_persona_subject_lifecycle_tokens() -> None:
     assert {lifecycle.value for lifecycle in PersonaSubjectLifecycle} == {
         "active",
         "retired",
+    }
+
+
+def test_project_memory_policy_tokens() -> None:
+    assert PROJECT_MEMORY_POLICY_VERSION == 1
+    assert {mode.value for mode in ProjectMemoryPolicyMode} == {
+        "global",
+        "project_only",
+    }
+    assert {code.value for code in ProjectMemoryPolicyErrorCode} == {
+        "project_memory_policy_invalid",
+        "project_memory_policy_unavailable",
+        "project_memory_policy_project_not_found",
+        "project_memory_policy_project_archived",
+        "project_memory_policy_revision_conflict",
     }
 
 
