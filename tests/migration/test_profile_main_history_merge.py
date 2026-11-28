@@ -20,7 +20,9 @@ LEGACY_MAIN = "e723ba9046cd"
 MAIN = "a64c358e2241"
 PREVIEW = "f3a9c7d2b8e1"
 PROFILE_MERGE = "a3f8c2d6e901"
-MERGE = "b7e6c4a29013"
+PROFILE_IMPORT_MERGE = "b7e6c4a29013"
+CUSTODY = "e4b7c2d9a601"
+MERGE = "24fa7d10c583"
 COMMON = "ab71d5ce9604"
 OWNER = "profile-merge-synthetic-owner"
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
@@ -48,9 +50,14 @@ def config():
 def test_explicit_merge_preserves_both_lineages_without_ddl():
     scripts = ScriptDirectory.from_config(config())
     assert scripts.get_heads() == [MERGE]
-    assert len(list(scripts.walk_revisions())) == 147
+    assert len(list(scripts.walk_revisions())) == 149
     merge = scripts.get_revision(MERGE)
-    assert merge.down_revision == (PROFILE_MERGE, MAIN)
+    assert merge.down_revision == (PROFILE_IMPORT_MERGE, CUSTODY)
+    assert scripts.get_revision(PROFILE_IMPORT_MERGE).down_revision == (
+        PROFILE_MERGE,
+        MAIN,
+    )
+    assert scripts.get_revision(CUSTODY).down_revision == MAIN
     assert scripts.get_revision(PROFILE_MERGE).down_revision == (LEGACY_MAIN, PREVIEW)
     assert scripts.get_revision(MAIN).down_revision == LEGACY_MAIN
     assert scripts.get_revision("d2e7a9b4c1f6").down_revision == COMMON
@@ -59,7 +66,13 @@ def test_explicit_merge_preserves_both_lineages_without_ddl():
     assert scripts.get_revision("c13f0713a901").down_revision == "c7e4a1b9d602"
     assert scripts.get_revision("d8a90bf32107").down_revision == "c13f0713a901"
     assert scripts.get_revision(LEGACY_MAIN).down_revision == "d8a90bf32107"
-    for installed, missing in ((MAIN, PREVIEW), (PREVIEW, MAIN), (PROFILE_MERGE, MAIN)):
+    for installed, missing in (
+        (MAIN, PREVIEW),
+        (PREVIEW, MAIN),
+        (PROFILE_MERGE, MAIN),
+        (CUSTODY, PREVIEW),
+        (PROFILE_IMPORT_MERGE, CUSTODY),
+    ):
         pending = {
             r.revision
             for r in scripts.iterate_revisions(MERGE, installed, implicit_base=True)
@@ -69,6 +82,7 @@ def test_explicit_merge_preserves_both_lineages_without_ddl():
     for name in (
         "a3f8c2d6e901_merge_main_and_account_presentation",
         "b7e6c4a29013_merge_profile_and_openai_import_sources",
+        "24fa7d10c583_merge_account_presentation_and_chat_source_custody",
     ):
         module = importlib.import_module("guardian.db.migrations.versions." + name)
         module.upgrade()
@@ -190,6 +204,16 @@ def seed(connection, *, presentation):
     }
     if "accepted_account_id" in attempts.c:
         attempt["accepted_account_id"] = OWNER
+    if "accepted_user_message_id" in attempts.c:
+        messages = table(connection, "chat_messages")
+        message_id = connection.execute(
+            messages.insert()
+            .values(
+                thread_id=thread, user_id=OWNER, role="user", content="Synthetic source"
+            )
+            .returning(messages.c.id)
+        ).scalar_one()
+        attempt["accepted_user_message_id"] = message_id
     connection.execute(attempts.insert(), attempt)
     if presentation:
         preferences = table(connection, "user_presentation")
@@ -214,7 +238,7 @@ def seed(connection, *, presentation):
                 },
             ],
         )
-    else:
+    if sa.inspect(connection).has_table("github_knowledge_credentials"):
         credentials = table(connection, "github_knowledge_credentials")
         connection.execute(
             credentials.insert(),
@@ -233,6 +257,7 @@ def digest(connection, name, omit=None):
         assert column in {
             "greeting_name",
             "accepted_account_id",
+            "accepted_user_message_id",
             "openai_import_source_id",
         }
         expression += " - '" + column + "'"
@@ -382,28 +407,45 @@ def assert_group_routing_survives(url, engine):
             resolve(OWNER, source_b, GROUP)
 
 
-@pytest.mark.parametrize("installed", ["empty", LEGACY_MAIN, MAIN, PREVIEW])
+@pytest.mark.parametrize(
+    "installed",
+    ["empty", LEGACY_MAIN, MAIN, PREVIEW, PROFILE_MERGE, CUSTODY, PROFILE_IMPORT_MERGE],
+)
 def test_real_upgrade_paths_preserve_authored_data_and_custody(
     database, monkeypatch, installed
 ):
     url, engine = database
+    has_presentation = installed in (PREVIEW, PROFILE_MERGE, PROFILE_IMPORT_MERGE)
+    has_import = installed in (MAIN, CUSTODY, PROFILE_IMPORT_MERGE)
     if installed != "empty":
         upgrade(monkeypatch, url, installed)
         with engine.begin() as connection:
-            seed(connection, presentation=installed == PREVIEW)
+            seed(connection, presentation=has_presentation)
+            before_source = (
+                connection.scalar(
+                    sa.text(
+                        "SELECT accepted_user_message_id FROM chat_completion_attempts"
+                    )
+                )
+                if installed == CUSTODY
+                else None
+            )
         protected = ["users", "user_profiles", "projects", "chat_threads"]
-        protected += ["chat_completion_attempts"]
-        protected += (
-            ["user_presentation"]
-            if installed == PREVIEW
-            else ["github_knowledge_credentials"]
-        )
-        omit = {}
+        protected += ["chat_completion_attempts", "chat_messages"]
+        if has_presentation:
+            protected += ["user_presentation"]
         if installed != PREVIEW:
+            protected += ["github_knowledge_credentials"]
+        omit = {}
+        if not has_presentation:
             omit["user_profiles"] = ("greeting_name",)
-        else:
-            omit["chat_completion_attempts"] = ("accepted_account_id",)
-        if installed != MAIN:
+        omitted_attempt_columns = []
+        if installed == PREVIEW:
+            omitted_attempt_columns.append("accepted_account_id")
+        if installed != CUSTODY:
+            omitted_attempt_columns.append("accepted_user_message_id")
+        omit["chat_completion_attempts"] = omitted_attempt_columns
+        if not has_import:
             omit["chat_threads"] = ("openai_import_source_id",)
         else:
             protected += ["openai_import_sources", "openai_import_project_groups"]
@@ -441,7 +483,7 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
         else:
             # A new NULL column changes a row's JSON shape; compare old profile
             # values separately when upgrading main, without inferring a name.
-            if installed != PREVIEW:
+            if not has_presentation:
                 assert (
                     connection.scalar(
                         sa.text(
@@ -469,6 +511,24 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
                 )
             )
             assert custody == (None if installed == PREVIEW else OWNER)
+            assert (
+                connection.scalar(
+                    sa.text(
+                        "SELECT accepted_user_message_id FROM chat_completion_attempts"
+                    )
+                )
+                == before_source
+            )
+            if installed == CUSTODY:
+                assert before_source is not None and before_source > 0
+                assert (
+                    connection.scalar(
+                        sa.text(
+                            "SELECT id FROM chat_messages WHERE content='Synthetic source'"
+                        )
+                    )
+                    == before_source
+                )
     if installed != "empty":
         # Existing main custody stays immutable. Preview legacy NULL is never
         # promoted into authenticated history by this schema join.
@@ -477,6 +537,15 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
                 connection.execute(
                     sa.text(
                         "UPDATE chat_completion_attempts SET accepted_account_id='different-account' WHERE request_id='synthetic-request'"
+                    )
+                )
+        with pytest.raises(sa.exc.IntegrityError):
+            with engine.begin() as connection:
+                connection.execute(
+                    sa.text(
+                        "UPDATE chat_completion_attempts SET "
+                        "accepted_user_message_id=COALESCE(accepted_user_message_id,1)+1 "
+                        "WHERE request_id='synthetic-request'"
                     )
                 )
     if installed != "empty":
