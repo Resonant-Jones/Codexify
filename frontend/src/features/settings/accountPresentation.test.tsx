@@ -8,16 +8,19 @@ const mock = vi.hoisted(() => ({
   authMode: "remote" as "remote" | "local",
 }));
 vi.mock("@/lib/api", () => ({ default: mock.api }));
-vi.mock("@/lib/authState", () => ({ useAuthState: () => mock.auth }));
+vi.mock("@/lib/authState", () => ({ getAuthState: () => mock.auth, useAuthState: () => mock.auth }));
 vi.mock("@/lib/runtimeConfig", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/runtimeConfig")>();
   return { ...actual, getRuntimeConfigSync: () => ({ ...actual.getRuntimeConfigSync(), authMode: mock.authMode }) };
 });
 
+import MediaTile from "@/components/media/MediaTile";
 import { setWallpaperPreference } from "@/lib/wallpaperPreference";
 
 import { AccountPresentationController, accountPresentation, DEFAULT_APPEARANCE, useAccountPresentationSession } from "./accountPresentation";
 import AccountAppearancePanel from "./components/AccountAppearancePanel";
+
+function Session() { useAccountPresentationSession(); return null; }
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const ROOT = "/api/auth/scout/profile";
@@ -129,6 +132,98 @@ describe("account appearance transport and lifecycle", () => {
     expect(await state.saveGreeting("No new write authority")).toBe(false);
     expect(state.getSnapshot().greetingName).toBe("Canonical name");
     expect(localStorage.getItem("cfy.wallpaper")).toBe("/peekaboo-demo/device.png");
+  });
+
+  it("keeps a delayed greeting read through an appearance write", async () => {
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const greeting = defer<{ data: { greeting_name: string } }>();
+    mock.api.get.mockReturnValueOnce(greeting.promise);
+    const checking = state.refresh();
+    state.update({ theme_mode: "dark" });
+    await waitFor(() => expect(state.getSnapshot().saving).toBe(false));
+    greeting.resolve({ data: { greeting_name: "Arrived after appearance write" } });
+    await checking;
+    expect(state.getSnapshot()).toMatchObject({
+      greetingName: "Arrived after appearance write", greetingReady: true,
+      settings: { theme_mode: "dark" },
+    });
+  });
+
+  it.each(["metadata", "wallpaper"] as const)("keeps delayed appearance %s through a greeting write", async (delayed) => {
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot()).toMatchObject({ ready: true, greetingReady: true }));
+    const get = mock.api.get.getMockImplementation()!;
+    const next = ROOT + "/presentation/wallpaper?v=external";
+    const result = { ...response(), wallpaper_url: next, settings: { ...settings, theme_mode: "dark" } };
+    const metadata = defer<{ data: typeof result }>();
+    const blob = defer<{ data: Blob }>();
+    mock.api.get.mockImplementation((path: string) => {
+      if (path === ROOT + "/presentation") return delayed === "metadata" ? metadata.promise : { data: result };
+      if (path === next) return blob.promise;
+      return get(path);
+    });
+    const checking = state.refresh();
+    if (delayed === "wallpaper") await waitFor(() => expect(mock.api.get.mock.calls.some(([path]) => path === next)).toBe(true));
+    expect(await state.saveGreeting("Chosen")).toBe(true);
+    metadata.resolve({ data: result });
+    blob.resolve({ data: new Blob(["external wallpaper"]) });
+    await checking;
+    expect(state.getSnapshot()).toMatchObject({
+      greetingName: "Chosen", settings: { theme_mode: "dark" },
+      wallpaperSrc: "blob:account-wallpaper", ready: true,
+    });
+  });
+
+  it("rejects stale same-surface reads even when the opposite surface can still complete", async () => {
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot()).toMatchObject({ ready: true, greetingReady: true }));
+    const lateGreeting = defer<{ data: { greeting_name: string } }>();
+    const lateWallpaper = defer<{ data: Blob }>();
+    const stalePath = ROOT + "/presentation/wallpaper?v=stale";
+    const initialResponse = { ...response(), wallpaper_url: stalePath };
+    const get = mock.api.get.getMockImplementation()!;
+    mock.api.get.mockImplementation((path: string) => path === stalePath ? lateWallpaper.promise : get(path));
+    mock.api.get.mockReturnValueOnce(lateGreeting.promise).mockResolvedValueOnce({ data: initialResponse });
+    const checking = state.refresh();
+    await waitFor(() => expect(mock.api.get.mock.calls.some(([path]) => path === stalePath)).toBe(true));
+    expect(await state.saveGreeting("Current")).toBe(true);
+    state.update({ theme_mode: "dark" });
+    await waitFor(() => expect(state.getSnapshot().saving).toBe(false));
+    lateGreeting.resolve({ data: { greeting_name: "Stale" } });
+    lateWallpaper.resolve({ data: new Blob(["stale image"]) });
+    await checking;
+    expect(state.getSnapshot()).toMatchObject({ greetingName: "Current", wallpaperSrc: null, settings: { theme_mode: "dark" } });
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("does not apply a previously opened media menu to a new account", async () => {
+    const { rerender } = render(<><Session /><MediaTile id="wallpaper" src="/peekaboo-demo/first.png" alt="Media wallpaper" /></>);
+    await waitFor(() => expect(accountPresentation.getSnapshot().ready).toBe(true));
+    fireEvent.contextMenu(screen.getByLabelText("Media wallpaper"));
+    expect(screen.getByRole("menuitem", { name: "Set as wallpaper" })).toBeInTheDocument();
+    mock.auth.token = "account-b";
+    rerender(<><Session /><MediaTile id="wallpaper" src="/peekaboo-demo/first.png" alt="Media wallpaper" /></>);
+    await waitFor(() => expect(accountPresentation.matches("account-b")).toBe(true));
+    const fetchImage = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["image"]) });
+    vi.stubGlobal("fetch", fetchImage);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Set as wallpaper" }));
+    expect(fetchImage).not.toHaveBeenCalled();
+    await waitFor(() => expect(accountPresentation.getSnapshot().ready).toBe(true));
+    fireEvent.contextMenu(screen.getByLabelText("Media wallpaper"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Set as wallpaper" }));
+    await waitFor(() => expect(mock.api.put).toHaveBeenCalledTimes(1));
+    expect(mock.api.put.mock.calls[0][2].headers.Authorization).toBe("Bearer account-b");
+  });
+
+  it("keeps tile wallpaper selection on the explicit local device without an account write", async () => {
+    mock.authMode = "local"; mock.auth.token = undefined;
+    render(<><Session /><MediaTile id="local-wallpaper" src="/peekaboo-demo/local.png" alt="Local wallpaper" /></>);
+    await waitFor(() => expect(accountPresentation.getSnapshot().deviceLocal).toBe(true));
+    fireEvent.contextMenu(screen.getByLabelText("Local wallpaper"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Set as wallpaper" }));
+    expect(localStorage.getItem("cfy.wallpaper")).toBe("/peekaboo-demo/local.png");
+    expect(mock.api.put).not.toHaveBeenCalled();
   });
 
   it("preserves the same-account confirmed appearance through transient wallpaper read loss and retries without local writes", async () => {
@@ -346,14 +441,18 @@ describe("account appearance transport and lifecycle", () => {
     expect(state.getSnapshot().settings.theme_mode).toBe("dark");
   });
 
-  it("ignores late reads from a former account and clears data immediately", async () => {
-    const state = controller(); const pending = defer<{ data: { greeting_name: string } }>();
-    mock.api.get.mockImplementationOnce(() => pending.promise);
+  it("ignores late reads on both surfaces from a former account and clears data immediately", async () => {
+    const state = controller();
+    const greeting = defer<{ data: { greeting_name: string } }>();
+    const appearance = defer<{ data: ReturnType<typeof response> }>();
+    mock.api.get.mockReturnValueOnce(greeting.promise).mockReturnValueOnce(appearance.promise);
     state.connect("owner-a"); state.connect("owner-b");
-    expect(state.getSnapshot().greetingName).toBeNull();
+    expect(state.getSnapshot()).toMatchObject({ greetingName: null, ready: false });
     await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
-    pending.resolve({ data: { greeting_name: "Former account" } }); await Promise.resolve();
-    expect(state.getSnapshot().greetingName).toBeNull();
+    greeting.resolve({ data: { greeting_name: "Former account" } });
+    appearance.resolve({ data: { ...response(), settings: { ...settings, theme_mode: "dark" } } });
+    await Promise.resolve();
+    expect(state.getSnapshot()).toMatchObject({ greetingName: null, settings: { theme_mode: "system" }, ready: true });
   });
 
   it("revokes authenticated wallpaper objects on logout and reloads per account", async () => {

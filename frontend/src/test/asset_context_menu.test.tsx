@@ -6,7 +6,12 @@ const { downloadAsset, deleteAsset } = vi.hoisted(() => ({
   deleteAsset: vi.fn(),
 }));
 const setWallpaper = vi.hoisted(() => vi.fn());
-vi.mock("@/hooks/useWallpaperUrl", () => ({ useWallpaperUrl: () => ({ setWallpaper }) }));
+vi.mock("@/features/settings/accountPresentation", () => ({
+  captureWallpaperSourceAction: (src: string | null) => () => setWallpaper(src),
+}));
+vi.mock("@/hooks/useWallpaperUrl", () => ({
+  useWallpaperUrl: () => { throw new Error("Asset actions must not render the active wallpaper"); },
+}));
 
 vi.mock("@/lib/runtimeConfig", () => ({
   isTauriRuntime: () => false,
