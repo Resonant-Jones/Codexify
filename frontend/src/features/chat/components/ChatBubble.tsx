@@ -253,7 +253,7 @@ type MarkdownNode = {
 };
 
 // OpenAI exports can leave internal file citations with no portable link target.
-const openAiFileCitation = /\uE200filecite\uE202turn\d+file\d+\uE202L\d+(?:-L\d+)?\uE201/g;
+const openAiFileCitation = /\uE200filecite(?:\uE202turn\d+file\d+(?:\uE202L\d+(?:-L\d+)?)?)+\uE201/g;
 
 const normalizeAssistantProse = (value: string) => {
   return value

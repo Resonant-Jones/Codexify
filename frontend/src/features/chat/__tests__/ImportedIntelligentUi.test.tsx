@@ -30,6 +30,26 @@ function Transcript() {
   return <ChatView threadId={7} {...chat} />;
 }
 
+it("hides file-only citation markers in imported assistant prose", async () => {
+  const file = "\uE200filecite\uE202turn2file2\uE201";
+  const grouped = "\uE200filecite\uE202turn3file1\uE202L8-L10\uE202turn4file0\uE201";
+  const fallbackMarkdown = [
+    "Instead of pretending every feature is GA-ready. " + file,
+    "See [the audit](https://example.org/audit)" + grouped + ".",
+    "Literal example: `" + file + "`.",
+  ].join("\n\n");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content: "Archived source",
+    metadata: { origin: "chatgpt_import", raw_message: { metadata: { model_dil_v2: { fallbackMarkdown } } } },
+  }] } });
+  render(<Transcript />);
+  expect(await screen.findByText("Instead of pretending every feature is GA-ready.", { selector: "p" })).toBeInTheDocument();
+  const audit = screen.getByRole("link", { name: "the audit" });
+  expect(audit).toHaveAttribute("href", "https://example.org/audit");
+  expect(audit.closest("p")).toHaveTextContent(/^See the audit\.$/);
+  expect(screen.getByText(file, { selector: "code" })).toBeInTheDocument();
+});
+
 it("renders a GitHub repository reference in an imported fallback transcript", async () => {
   const fallbackMarkdown = 'I opened <Link url="https://github.com/u2ku/GENESIS" title="u2ku/GENESIS"/> and found it.';
   vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
