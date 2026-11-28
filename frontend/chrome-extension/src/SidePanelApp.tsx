@@ -20,7 +20,10 @@ import {
   interpretGuardianThreadIntervention,
   type GuardianThreadIntervention,
 } from "../../src/features/chat/approvals/threadIntervention"
-import { browserConnectionBlockReason, browserOriginPermissionClient } from "./browserPlatform"
+import {
+  browserConnectionBlockReason, browserOriginPermissionClient,
+  isPrivateSafariDesktop, privateSafariOrigin, watchPrivateSafariPermissionLoss,
+} from "./browserPlatform"
 import {
   buildOriginPermissionPattern,
   createConnectionProfile,
@@ -67,6 +70,7 @@ type ConnectionState =
   | "unreachable"
   | "authentication_rejected"
   | "permission_missing"
+  | "access_denied"
   | "invalid_endpoint"
 type CompletionViewState =
   | ChatRequestState
@@ -212,6 +216,11 @@ const CONNECTION_PRESENTATION: Record<ConnectionState, StatusPresentation> = {
     detail: "Grant the extension access to the configured server to continue.",
     tone: "danger",
   },
+  access_denied: {
+    label: "Access denied",
+    detail: "Guardian denied access to this resource.",
+    tone: "attention",
+  },
   invalid_endpoint: {
     label: "Server address requires HTTPS",
     detail: "Change the server address to use HTTPS.",
@@ -221,6 +230,7 @@ const CONNECTION_PRESENTATION: Record<ConnectionState, StatusPresentation> = {
 
 function displayError(error: unknown): string {
   const kind = classifyCodexifyError(error)
+  if (kind === "access_denied") return "Guardian denied access to this resource."
   if (kind === "unreachable") return "The Codexify runtime could not be reached."
   if (kind === "authentication_rejected") return "The backend rejected the saved credential."
   if (kind === "invalid_response") return "The backend returned an unexpected chat response."
@@ -231,6 +241,7 @@ function connectionStateForError(error: unknown): ConnectionState | null {
   const kind = classifyCodexifyError(error)
   if (kind === "unreachable") return "unreachable"
   if (kind === "authentication_rejected") return "authentication_rejected"
+  if (kind === "access_denied") return "access_denied"
   if (kind === "permission_missing") return "permission_missing"
   return null
 }
@@ -455,6 +466,8 @@ export function SidePanelApp({
   remoteLogin = loginRemoteSession,
   now = currentIsoTimestamp,
 }: SidePanelAppProps): React.JSX.Element {
+  const desktopPrivate = isPrivateSafariDesktop()
+  const defaultAuthMode = desktopPrivate ? "remote" : "local"
   const [bootState, setBootState] = useState<BootState>("loading")
   const [restoreVersion, setRestoreVersion] = useState(0)
   const [connectionBusy, setConnectionBusy] = useState(false)
@@ -462,7 +475,7 @@ export function SidePanelApp({
   const [connectionState, setConnectionState] = useState<ConnectionState>("checking")
   const [connectionAttempt, setConnectionAttempt] = useState<StatusPresentation | null>(null)
   const [backendInput, setBackendInput] = useState("")
-  const [authModeInput, setAuthModeInput] = useState<ConnectionAuthMode>("local")
+  const [authModeInput, setAuthModeInput] = useState<ConnectionAuthMode>(defaultAuthMode)
   const [apiKeyInput, setApiKeyInput] = useState("")
   const [usernameInput, setUsernameInput] = useState("")
   const [passwordInput, setPasswordInput] = useState("")
@@ -482,6 +495,7 @@ export function SidePanelApp({
   const [messageLoadState, setMessageLoadState] = useState<MessageLoadState>("idle")
   const [composerValue, setComposerValue] = useState("")
   const [completionState, setCompletionState] = useState<CompletionViewState>("idle")
+  const [recoveringReceipt, setRecoveringReceipt] = useState(desktopPrivate)
   const [completionReceipt, setCompletionReceipt] = useState<CompletionReceipt | null>(null)
   const [surfaceError, setSurfaceError] = useState<string | null>(null)
   const [operationBusy, setOperationBusy] = useState(false)
@@ -499,6 +513,8 @@ export function SidePanelApp({
   const apiRef = useRef<CodexifyExtensionApi | null>(null)
   const profileRef = useRef<ConnectionProfile | null>(null)
   const transitionRef = useRef<AbortController | null>(null)
+  const loginTransitionRef = useRef<AbortController | null>(null)
+  const stagingIdRef = useRef<string | null>(null)
   const ignoredInvalidationRef = useRef<string | null>(null)
   const messageLoadVersionRef = useRef(0)
   const activeTaskStopRef = useRef<(() => void) | null>(null)
@@ -595,27 +611,51 @@ export function SidePanelApp({
     setOperationBusy(false)
   }, [])
 
-  const recordConnectionFailure = useCallback((error: unknown): void => {
-    const nextState = connectionStateForError(error)
-    if (nextState) setConnectionState(nextState)
-    setSurfaceError(displayError(error))
-  }, [])
-
-  const requireRemoteSignIn = useCallback((connectionId: string): void => {
+  const requireRemoteSignIn = useCallback((
+    connectionId: string,
+    reason: "authentication_rejected" | "permission_missing" = "authentication_rejected",
+  ): void => {
     if (profileRef.current?.connectionId !== connectionId) return
     detachConnection()
     resetChat()
-    setConnectionState("authentication_rejected")
+    setConnectionState(reason)
+    if (desktopPrivate) {
+      setBootState("disconnected")
+      setBackendInput(profileRef.current.backendBaseUrl)
+      setAuthModeInput("remote")
+      setPasswordInput("")
+      setConnectionAttempt(CONNECTION_PRESENTATION[reason])
+    }
     ignoredInvalidationRef.current = connectionId
     void storage.clearRemoteSession(connectionId).catch(() => undefined).finally(() => {
       if (ignoredInvalidationRef.current === connectionId) ignoredInvalidationRef.current = null
     })
-  }, [detachConnection, resetChat, storage])
+  }, [desktopPrivate, detachConnection, resetChat, storage])
+
+  const invalidatePrivateSessionOnError = useCallback((error: unknown): boolean => {
+    const nextState = connectionStateForError(error)
+    if (desktopPrivate && profileRef.current?.authMode === "remote" &&
+        (nextState === "authentication_rejected" || nextState === "permission_missing")) {
+      requireRemoteSignIn(profileRef.current.connectionId, nextState)
+      return true
+    }
+    return false
+  }, [desktopPrivate, requireRemoteSignIn])
+
+  const recordConnectionFailure = useCallback((error: unknown): void => {
+    if (invalidatePrivateSessionOnError(error)) return
+    const nextState = connectionStateForError(error)
+    if (nextState) setConnectionState((state) =>
+      nextState === "access_denied" && state === "ready" ? state : nextState,
+    )
+    setSurfaceError(displayError(error))
+  }, [invalidatePrivateSessionOnError])
 
   const loadMessages = useCallback(async (
     api: CodexifyExtensionApi,
     threadId: number,
     discoveryUrl?: string | null,
+    expectedAssistantId?: string | null,
   ): Promise<boolean> => {
     if (apiRef.current !== api || selectedThreadIdRef.current !== threadId) return false
     const loadVersion = ++messageLoadVersionRef.current
@@ -628,7 +668,9 @@ export function SidePanelApp({
       if (!isCurrent()) return false
       setMessages(nextMessages)
       setMessageLoadState("ready")
-      return true
+      return !expectedAssistantId || nextMessages.some((message) =>
+        message.id === expectedAssistantId && message.threadId === threadId && message.role === "assistant",
+      )
     } catch (error) {
       if (!isCurrent()) return false
       setMessageLoadState("failed")
@@ -670,7 +712,8 @@ export function SidePanelApp({
       if (initialIntervention?.kind === "approval_required") {
         try {
           pendingApprovals = await api.listPendingApprovals()
-        } catch {
+        } catch (error) {
+          if (apiRef.current !== api || invalidatePrivateSessionOnError(error)) return
           warning = "Approval decisions are temporarily unavailable."
         }
       }
@@ -685,7 +728,7 @@ export function SidePanelApp({
       )
       setInterventionNotice(warning ?? acknowledgement)
     } catch (error) {
-      if (interventionLoadVersionRef.current !== loadVersion) return
+      if (interventionLoadVersionRef.current !== loadVersion || invalidatePrivateSessionOnError(error)) return
       setIntervention(null)
       setInterventionError(displayError(error))
     } finally {
@@ -693,7 +736,7 @@ export function SidePanelApp({
         setInterventionLoading(false)
       }
     }
-  }, [])
+  }, [invalidatePrivateSessionOnError])
 
   const rememberSelectedThread = useCallback(async (
     api: CodexifyExtensionApi,
@@ -726,13 +769,14 @@ export function SidePanelApp({
       setProfileSyncState("ready")
     } catch (error) {
       if (apiRef.current !== api) return
+      if (invalidatePrivateSessionOnError(error)) return
       setProfileSyncState("failed")
       if (classifyCodexifyError(error) === "authentication_rejected" &&
           error instanceof CodexifyApiError && error.status !== 403) {
         recordConnectionFailure(error)
       }
     }
-  }, [recordConnectionFailure])
+  }, [invalidatePrivateSessionOnError, recordConnectionFailure])
 
   const loadThreadPage = useCallback(async (
     api: CodexifyExtensionApi,
@@ -799,12 +843,145 @@ export function SidePanelApp({
     }
   }, [recordConnectionFailure])
 
+  const reconcileDesktopAttempt = useCallback(async (
+    api: CodexifyExtensionApi,
+    receipt: CompletionReceipt,
+  ): Promise<boolean> => {
+    const active = profileRef.current
+    const current = () => apiRef.current === api && selectedThreadIdRef.current === receipt.threadId
+    if (active?.authMode !== "remote" || !current()) return false
+    const terminal = await api.getDurableAttemptOutcome?.(receipt)
+    if (!terminal || !current()) return false
+    const [refreshed] = await Promise.all([
+      loadMessages(api, receipt.threadId, receipt.messagesUrl, terminal.messageId),
+      loadIntervention(api, receipt.threadId),
+    ])
+    if (!refreshed || !current()) return false
+    await storage.clearPendingReceipt?.(active, receipt)
+    if (!current()) return false
+    setCompletionState(terminal.outcome === "completed" ? CHAT_REQUEST_STATES.COMPLETED :
+      terminal.outcome === "cancelled" ? CHAT_REQUEST_STATES.CANCELLED : CHAT_REQUEST_STATES.FAILED_RETRYABLE)
+    return true
+  }, [loadIntervention, loadMessages, storage])
+
+  const handleTerminalTask = useCallback(async (
+    api: CodexifyExtensionApi,
+    receipt: CompletionReceipt,
+    outcome: "completed" | "failed" | "cancelled",
+  ): Promise<void> => {
+    const current = () => apiRef.current === api && selectedThreadIdRef.current === receipt.threadId
+    if (!current()) return
+    activeTaskStopRef.current = null
+    if (desktopPrivate) {
+      try {
+        if (!await reconcileDesktopAttempt(api, receipt) && current()) {
+          setCompletionState(CHAT_REQUEST_STATES.ORPHANED)
+        }
+      } catch (error) {
+        if (current()) {
+          recordConnectionFailure(error)
+          setCompletionState(CHAT_REQUEST_STATES.ORPHANED)
+        }
+      }
+      return
+    }
+    if (outcome === "completed") {
+      const [refreshed] = await Promise.all([
+        loadMessages(api, receipt.threadId, receipt.messagesUrl),
+        loadIntervention(api, receipt.threadId),
+      ])
+      if (apiRef.current !== api) return
+      setCompletionState(refreshed ? CHAT_REQUEST_STATES.COMPLETED : "connection_lost")
+      return
+    }
+
+    await Promise.all([
+      loadMessages(api, receipt.threadId),
+      loadIntervention(api, receipt.threadId),
+    ])
+    if (apiRef.current !== api) return
+    setCompletionState(
+      outcome === "cancelled"
+        ? CHAT_REQUEST_STATES.CANCELLED
+        : CHAT_REQUEST_STATES.FAILED_RETRYABLE,
+    )
+  }, [desktopPrivate, loadMessages, loadIntervention, reconcileDesktopAttempt, recordConnectionFailure])
+
+  const observeReceipt = useCallback((api: CodexifyExtensionApi, receipt: CompletionReceipt): void => {
+    const current = () => apiRef.current === api && selectedThreadIdRef.current === receipt.threadId
+    try {
+      activeTaskStopRef.current?.()
+      activeTaskStopRef.current = api.subscribeToTask(receipt, {
+        onOpen: () => {
+          if (!current()) return
+          setCompletionState((current) =>
+            current === "connection_lost"
+              ? desktopPrivate ? CHAT_REQUEST_STATES.AWAITING_ACK : CHAT_REQUEST_STATES.AWAITING_MODEL
+              : current,
+          )
+        },
+        onEvent: (taskEvent) => {
+          if (!current()) return
+          if (isWorkerProgressEvent(taskEvent)) {
+            setCompletionState(CHAT_REQUEST_STATES.AWAITING_MODEL)
+          }
+          void loadIntervention(api, receipt.threadId)
+        },
+        onConnectionLost: () => {
+          if (current()) setCompletionState("connection_lost")
+        },
+        onAccessDenied: () => {
+          if (!current()) return
+          setSurfaceError("Guardian denied access to this task observation.")
+          setCompletionState(CHAT_REQUEST_STATES.ORPHANED)
+        },
+        onUnauthorized: () => {
+          if (!current()) return
+          const active = profileRef.current
+          if (active?.authMode === "remote") {
+            requireRemoteSignIn(active.connectionId)
+          } else {
+            setConnectionState("authentication_rejected")
+            setCompletionState("connection_lost")
+          }
+        },
+        onTerminal: (outcome) => {
+          void handleTerminalTask(api, receipt, outcome)
+        },
+      })
+    } catch (error) {
+      setSurfaceError(`${displayError(error)} The accepted completion was not replayed.`)
+      setCompletionState("connection_lost")
+    }
+  }, [desktopPrivate, handleTerminalTask, loadIntervention, requireRemoteSignIn])
+
+  const recoverPendingReceipt = useCallback(async (api: CodexifyExtensionApi, threadId: number): Promise<void> => {
+    const active = profileRef.current
+    if (!desktopPrivate || active?.authMode !== "remote") return
+    const current = () => apiRef.current === api && selectedThreadIdRef.current === threadId
+    try {
+      const receipt = await storage.loadPendingReceipt?.(active, threadId)
+      if (!receipt || !current()) return
+      setCompletionReceipt(receipt)
+      setCompletionState(CHAT_REQUEST_STATES.AWAITING_ACK)
+      if (!await reconcileDesktopAttempt(api, receipt) && current()) observeReceipt(api, receipt)
+    } catch (error) {
+      if (current()) {
+        recordConnectionFailure(error)
+        setCompletionState(CHAT_REQUEST_STATES.ORPHANED)
+      }
+    } finally {
+      if (current()) setRecoveringReceipt(false)
+    }
+  }, [desktopPrivate, observeReceipt, reconcileDesktopAttempt, recordConnectionFailure, storage])
+
   const hydrateChat = useCallback(async (
     api: CodexifyExtensionApi,
     preferredThreadId: number | null,
     projectId: number | null = null,
     originSystem: ConversationOriginSystem | null = null,
   ): Promise<void> => {
+    if (desktopPrivate) setRecoveringReceipt(true)
     const firstPage = await loadThreadPage(api, {
       reset: true,
       projectId,
@@ -822,6 +999,7 @@ export function SidePanelApp({
         // backend thread. Read the canonical record before changing selection.
         nextSelectedThread = await api.getThread(preferredThreadId)
       } catch (error) {
+        if (apiRef.current !== api || invalidatePrivateSessionOnError(error)) return
         // Only an explicit 404 proves the saved thread is gone. A filtered
         // page, transient error, or auth/runtime failure must not clear it.
         if (error instanceof CodexifyApiError && error.status === 404) {
@@ -843,20 +1021,45 @@ export function SidePanelApp({
       setMessages([])
       setMessageLoadState("ready")
       await loadIntervention(api, null)
+      if (apiRef.current === api) setRecoveringReceipt(false)
       return
     }
     await Promise.all([
       loadMessages(api, nextSelectedThreadId),
       loadIntervention(api, nextSelectedThreadId),
     ])
-  }, [loadIntervention, loadMessages, loadThreadPage, rememberSelectedThread])
+    if (apiRef.current === api && selectedThreadIdRef.current === nextSelectedThreadId) {
+      await recoverPendingReceipt(api, nextSelectedThreadId)
+    }
+  }, [
+    desktopPrivate, invalidatePrivateSessionOnError, loadIntervention, loadMessages, loadThreadPage,
+    recoverPendingReceipt, rememberSelectedThread,
+  ])
+
+  const finishDesktopDisconnect = useCallback(async (
+    departing: ConnectionProfile, keepAccountMetadata: boolean,
+  ): Promise<StatusPresentation | null> => {
+    if (keepAccountMetadata) {
+      await storage.clearRemoteSession(departing.connectionId)
+      return null
+    }
+    const current = await storage.load()
+    if (current && current.connectionId !== departing.connectionId) return null
+    const removed = await permissionClient.remove(buildOriginPermissionPattern(departing.backendBaseUrl)).catch(() => false)
+    await storage.clear(departing.connectionId)
+    return removed ? null : {
+      label: "Disconnected locally",
+      detail: "Your local session was cleared. Check Safari Settings and remove website access for this server.",
+      tone: "attention",
+    }
+  }, [permissionClient, storage])
 
   useEffect(() => {
     if (connectionBlockReason) return
     const lifetime = new AbortController()
     let unwatch: (() => void) | undefined
     const restoreAfterInvalidation = (connectionId: string): void => {
-      if (profileRef.current?.connectionId !== connectionId ||
+      if ((profileRef.current?.connectionId !== connectionId && stagingIdRef.current !== connectionId) ||
           ignoredInvalidationRef.current === connectionId) return
       transitionRef.current?.abort()
       transitionRef.current = null
@@ -866,7 +1069,7 @@ export function SidePanelApp({
       profileRef.current = null
       setProfile(null)
       setBackendInput("")
-      setAuthModeInput("local")
+      setAuthModeInput(defaultAuthMode)
       setApiKeyInput("")
       setUsernameInput("")
       setPasswordInput("")
@@ -875,10 +1078,35 @@ export function SidePanelApp({
       setRestoreVersion((version) => version + 1)
     }
 
+    const unwatchPermission = desktopPrivate ? watchPrivateSafariPermissionLoss(() => {
+      loginTransitionRef.current?.abort()
+      const active = profileRef.current
+      if (active?.authMode === "remote") {
+        requireRemoteSignIn(active.connectionId, "permission_missing")
+      } else if (loginTransitionRef.current) {
+        setConnectionAttempt(CONNECTION_PRESENTATION.permission_missing)
+      }
+    }) : undefined
+
     const restore = async (): Promise<void> => {
       unwatch = storage.watchInvalidation?.(restoreAfterInvalidation)
       const savedProfile = await storage.load()
       if (lifetime.signal.aborted) return
+      if (savedProfile && desktopPrivate &&
+          (savedProfile.authMode !== "remote" || savedProfile.backendBaseUrl !== privateSafariOrigin())) {
+        await storage.clear(savedProfile.connectionId)
+        if (!lifetime.signal.aborted) setBootState("disconnected")
+        return
+      }
+      if (desktopPrivate && savedProfile && await storage.isRemoteDisconnectPending?.(savedProfile.connectionId)) {
+        // A dismissed popup can lose its logout response. Finish local teardown before any restore.
+        const notice = await finishDesktopDisconnect(savedProfile, false)
+        if (!lifetime.signal.aborted) {
+          setConnectionAttempt(notice)
+          setBootState("disconnected")
+        }
+        return
+      }
       profileRef.current = savedProfile
       setProfile(savedProfile)
       if (!savedProfile) {
@@ -925,7 +1153,8 @@ export function SidePanelApp({
       const permitted = await permissionClient.contains(buildOriginPermissionPattern(savedProfile.backendBaseUrl))
       if (lifetime.signal.aborted || profileRef.current?.connectionId !== savedProfile.connectionId) return
       if (!permitted) {
-        setConnectionState("permission_missing")
+        if (desktopPrivate) requireRemoteSignIn(savedProfile.connectionId, "permission_missing")
+        else setConnectionState("permission_missing")
         return
       }
 
@@ -961,13 +1190,15 @@ export function SidePanelApp({
     return () => {
       lifetime.abort()
       unwatch?.()
+      unwatchPermission?.()
       transitionRef.current?.abort()
       transitionRef.current = null
       detachConnection()
     }
   }, [
     apiFactory, connectionBlockReason, detachConnection, hydrateChat, loadPreferences, loadProjects, now,
-    permissionClient, recordConnectionFailure, resetChat, restoreVersion, storage,
+    defaultAuthMode, desktopPrivate, finishDesktopDisconnect, permissionClient, recordConnectionFailure, requireRemoteSignIn,
+    resetChat, restoreVersion, storage,
   ])
 
   useEffect(() => {
@@ -1026,6 +1257,9 @@ export function SidePanelApp({
     let endpoint: string
     try {
       endpoint = validateAuthenticatedBackendUrl(backendInput, authModeInput)
+      if (desktopPrivate && (authModeInput !== "remote" || endpoint !== privateSafariOrigin())) {
+        throw new Error("Enter the exact private HTTPS origin configured for this Safari extension.")
+      }
       if (authModeInput === "local" ? !apiKeyInput.trim() : !usernameInput.trim() || !passwordInput) {
         throw new Error(authModeInput === "local"
           ? "Enter the authentication API key."
@@ -1042,11 +1276,13 @@ export function SidePanelApp({
 
     const transition = new AbortController()
     transitionRef.current = transition
+    loginTransitionRef.current = transition
     setConnectionBusy(true)
     const pattern = buildOriginPermissionPattern(endpoint)
     let api: CodexifyExtensionApi | undefined
     let remoteSession: RemoteSessionCredential | null = null
     let activated = false
+    let staged: ConnectionProfile | null = null
     let granted = false
     const alreadyPermitted = permissionClient.contains(pattern).catch(() => true)
     try {
@@ -1093,14 +1329,31 @@ export function SidePanelApp({
       api = apiFactory(candidate, remoteSession)
       const closeCandidate = () => api?.close?.()
       transition.signal.addEventListener("abort", closeCandidate, { once: true })
+      // Desktop Safari checks the active session in storage on every protected fetch,
+      // including verification. A failed candidate is removed using its activation ID.
+      if (desktopPrivate) {
+        stagingIdRef.current = candidate.connectionId
+        ignoredInvalidationRef.current = previous?.connectionId ?? null
+        try {
+          await storage.save(candidate, remoteSession, previous?.connectionId ?? null)
+          staged = candidate
+        } finally {
+          ignoredInvalidationRef.current = null
+        }
+        if (transition.signal.aborted) return
+      }
       await api.verifyConnection()
       if (transition.signal.aborted) return
       const verified = { ...candidate, lastVerifiedAt: now() }
-      ignoredInvalidationRef.current = previous?.connectionId ?? null
-      try {
-        await storage.save(verified, remoteSession, previous?.connectionId ?? null)
-      } finally {
-        ignoredInvalidationRef.current = null
+      if (staged) {
+        await storage.updateLastVerifiedAt(verified.lastVerifiedAt, staged.connectionId)
+      } else {
+        ignoredInvalidationRef.current = previous?.connectionId ?? null
+        try {
+          await storage.save(verified, remoteSession, previous?.connectionId ?? null)
+        } finally {
+          ignoredInvalidationRef.current = null
+        }
       }
       if (transition.signal.aborted) return
 
@@ -1123,6 +1376,19 @@ export function SidePanelApp({
     } catch (error) {
       if (transition.signal.aborted) return
       const state = connectionStateForError(error)
+      if (staged && api && state === "access_denied") {
+        // Guardian issued the session. A denied directory read does not invalidate it.
+        detachConnection()
+        resetChat()
+        apiRef.current = api
+        profileRef.current = staged
+        activated = true
+        setProfile(staged)
+        setConnectionState("access_denied")
+        setBootState("connected")
+        setUsernameInput("")
+        return
+      }
       setConnectionAttempt(state ? CONNECTION_PRESENTATION[state] : {
         label: "Connection failed",
         detail: displayError(error),
@@ -1132,7 +1398,18 @@ export function SidePanelApp({
       if (!activated) {
         api?.close?.()
         if (api && remoteSession) await api.logout().catch(() => undefined)
+        if (staged) {
+          await storage.clear(staged.connectionId).catch(() => undefined)
+          if (!transition.signal.aborted && profileRef.current === previous) {
+            profileRef.current = null
+            setProfile(null)
+          }
+        }
         if (granted && !(await alreadyPermitted)) await releaseUnusedPermission(endpoint)
+      }
+      if (loginTransitionRef.current === transition) {
+        loginTransitionRef.current = null
+        stagingIdRef.current = null
       }
       if (transitionRef.current === transition) {
         transitionRef.current = null
@@ -1153,7 +1430,7 @@ export function SidePanelApp({
     profileRef.current = null
     setProfile(null)
     setBackendInput(destination === "disconnect" ? "" : previous.backendBaseUrl)
-    setAuthModeInput(destination === "disconnect" ? "local" : previous.authMode)
+    setAuthModeInput(destination === "disconnect" ? defaultAuthMode : previous.authMode)
     setApiKeyInput("")
     setUsernameInput("")
     setPasswordInput("")
@@ -1165,6 +1442,26 @@ export function SidePanelApp({
     setBootState("disconnected")
 
     try {
+      if (desktopPrivate) {
+        // A retiring activation can authorize only this logout. The marker survives dismissal.
+        try {
+          if (storage.beginRemoteDisconnect) {
+            await storage.beginRemoteDisconnect(previous.connectionId)
+            await api?.logout()
+          }
+        } catch {
+          // Endpoint and storage errors cannot prevent local teardown.
+        }
+        const notice = await finishDesktopDisconnect(previous, destination === "account")
+        if (!transition.signal.aborted) {
+          if (notice) setConnectionAttempt(notice)
+          if (destination === "account") {
+            profileRef.current = previous
+            setProfile(previous)
+          }
+        }
+        return
+      }
       const revocation = api?.logout().catch(() => undefined)
       if (destination === "account") {
         await storage.clearRemoteSession(previous.connectionId)
@@ -1214,7 +1511,8 @@ export function SidePanelApp({
     try {
       const pattern = buildOriginPermissionPattern(saved.backendBaseUrl)
       if (!(await permissionClient.request(pattern))) {
-        setConnectionState("permission_missing")
+        if (desktopPrivate) requireRemoteSignIn(saved.connectionId, "permission_missing")
+        else setConnectionState("permission_missing")
         return
       }
       if (transition.signal.aborted) return
@@ -1272,6 +1570,7 @@ export function SidePanelApp({
     activeTaskStopRef.current = null
     setCompletionState("idle")
     setCompletionReceipt(null)
+    if (desktopPrivate) setRecoveringReceipt(true)
     selectedThreadIdRef.current = threadId
     setSelectedThreadId(threadId)
     setSelectedThreadRecord(
@@ -1288,6 +1587,9 @@ export function SidePanelApp({
       loadMessages(api, threadId),
       loadIntervention(api, threadId),
     ])
+    if (apiRef.current === api && selectedThreadIdRef.current === threadId) {
+      await recoverPendingReceipt(api, threadId)
+    }
   }
 
   const changeProjectScope = async (projectId: number | null): Promise<void> => {
@@ -1365,40 +1667,12 @@ export function SidePanelApp({
     const api = apiRef.current
     const thread = await createNewThread()
     if (!thread) return
+    setRecoveringReceipt(false)
     requestAnimationFrame(() => {
       if (apiRef.current === api && selectedThreadIdRef.current === thread.id) {
         composerRef.current?.focus()
       }
     })
-  }
-
-  const handleTerminalTask = async (
-    api: CodexifyExtensionApi,
-    receipt: CompletionReceipt,
-    outcome: "completed" | "failed" | "cancelled",
-  ): Promise<void> => {
-    if (apiRef.current !== api) return
-    activeTaskStopRef.current = null
-    if (outcome === "completed") {
-      const [refreshed] = await Promise.all([
-        loadMessages(api, receipt.threadId, receipt.messagesUrl),
-        loadIntervention(api, receipt.threadId),
-      ])
-      if (apiRef.current !== api) return
-      setCompletionState(refreshed ? CHAT_REQUEST_STATES.COMPLETED : "connection_lost")
-      return
-    }
-
-    await Promise.all([
-      loadMessages(api, receipt.threadId),
-      loadIntervention(api, receipt.threadId),
-    ])
-    if (apiRef.current !== api) return
-    setCompletionState(
-      outcome === "cancelled"
-        ? CHAT_REQUEST_STATES.CANCELLED
-        : CHAT_REQUEST_STATES.FAILED_RETRYABLE,
-    )
   }
 
   const handleCancel = async (): Promise<void> => {
@@ -1426,12 +1700,12 @@ export function SidePanelApp({
     setAccentSaveError(null)
     try {
       await api.updateAccentColor(token)
-    } catch {
-      if (apiRef.current !== api) return
+    } catch (error) {
+      if (apiRef.current !== api || invalidatePrivateSessionOnError(error)) return
       setAccentToken(previousToken)
       setAccentSaveError("Accent not saved — the backend could not be reached.")
     }
-  }, [accentToken, connectionState])
+  }, [accentToken, connectionState, invalidatePrivateSessionOnError])
 
   const handleInterventionDecision = async (
     action: InterventionDecisionAction,
@@ -1475,7 +1749,8 @@ export function SidePanelApp({
         )
       }
     } catch (error) {
-      if (apiRef.current === api && selectedThreadIdRef.current === currentIntervention.threadId) {
+      if (apiRef.current === api && selectedThreadIdRef.current === currentIntervention.threadId &&
+          !invalidatePrivateSessionOnError(error)) {
         setInterventionError(displayError(error))
       }
     } finally {
@@ -1496,7 +1771,7 @@ export function SidePanelApp({
     event.preventDefault()
     const content = composerValue.trim()
     const api = apiRef.current
-    if (!content || !api || connectionState !== "ready" || completionPending) return
+    if (!content || !api || connectionState !== "ready" || completionPending || recoveringReceipt) return
 
     setSurfaceError(null)
     setCompletionReceipt(null)
@@ -1523,6 +1798,17 @@ export function SidePanelApp({
       if (apiRef.current !== api) return
       receipt = await api.requestCompletion(threadId)
       if (apiRef.current !== api) return
+      const active = profileRef.current
+      if (desktopPrivate && active?.authMode === "remote") {
+        try {
+          await storage.savePendingReceipt?.(active, receipt)
+        } catch {
+          if (apiRef.current === api && selectedThreadIdRef.current === threadId) {
+            setSurfaceError("Guardian accepted the request. Its observation could not be saved for reopening.")
+          }
+        }
+      }
+      if (apiRef.current !== api || selectedThreadIdRef.current !== threadId) return
       setCompletionReceipt(receipt)
       setCompletionState(CHAT_REQUEST_STATES.AWAITING_ACK)
       void loadIntervention(api, threadId)
@@ -1533,43 +1819,7 @@ export function SidePanelApp({
       return
     }
 
-    try {
-      activeTaskStopRef.current?.()
-      activeTaskStopRef.current = api.subscribeToTask(receipt, {
-        onOpen: () => {
-          if (apiRef.current !== api) return
-          setCompletionState((current) =>
-            current === "connection_lost" ? CHAT_REQUEST_STATES.AWAITING_MODEL : current,
-          )
-        },
-        onEvent: (taskEvent) => {
-          if (apiRef.current !== api) return
-          if (isWorkerProgressEvent(taskEvent)) {
-            setCompletionState(CHAT_REQUEST_STATES.AWAITING_MODEL)
-          }
-          void loadIntervention(api, receipt.threadId)
-        },
-        onConnectionLost: () => {
-          if (apiRef.current === api) setCompletionState("connection_lost")
-        },
-        onUnauthorized: () => {
-          if (apiRef.current !== api) return
-          const active = profileRef.current
-          if (active?.authMode === "remote") {
-            requireRemoteSignIn(active.connectionId)
-          } else {
-            setConnectionState("authentication_rejected")
-            setCompletionState("connection_lost")
-          }
-        },
-        onTerminal: (outcome) => {
-          void handleTerminalTask(api, receipt, outcome)
-        },
-      })
-    } catch (error) {
-      setSurfaceError(`${displayError(error)} The accepted completion was not replayed.`)
-      setCompletionState("connection_lost")
-    }
+    observeReceipt(api, receipt)
   }
 
   if (connectionBlockReason) {
@@ -1598,7 +1848,7 @@ export function SidePanelApp({
     return (
       <main className="connection-screen">
         <div className="brand-mark" aria-hidden="true">C</div>
-        <p className="eyebrow">Codexify Side Panel</p>
+        <p className="eyebrow">{desktopPrivate ? "Codexify Browser Companion" : "Codexify Side Panel"}</p>
         <h1>Connect your private runtime</h1>
         <p className="muted-copy">
           Enter your private Codexify server. Use HTTPS for LAN or Tailscale access.
@@ -1614,7 +1864,7 @@ export function SidePanelApp({
             name="backend-url"
             type="url"
             inputMode="url"
-            placeholder="Enter backend origin"
+            placeholder={desktopPrivate ? privateSafariOrigin() ?? "Enter private HTTPS origin" : "Enter backend origin"}
             value={backendInput}
             onChange={(event) => {
               setBackendInput(event.target.value)
@@ -1628,34 +1878,38 @@ export function SidePanelApp({
             required
           />
 
-          <fieldset className="auth-mode-picker" disabled={connectionBusy}>
-            <legend>Authentication method</legend>
-            <div>
-              <button
-                className={authModeInput === "local" ? "auth-mode-button auth-mode-button--active" : "auth-mode-button"}
-                type="button"
-                aria-pressed={authModeInput === "local"}
-                onClick={() => {
-                  setAuthModeInput("local")
-                  setUsernameInput("")
-                  setPasswordInput("")
-                }}
-              >
-                Local API key
-              </button>
-              <button
-                className={authModeInput === "remote" ? "auth-mode-button auth-mode-button--active" : "auth-mode-button"}
-                type="button"
-                aria-pressed={authModeInput === "remote"}
-                onClick={() => {
-                  setAuthModeInput("remote")
-                  setApiKeyInput("")
-                }}
-              >
-                Remote session
-              </button>
-            </div>
-          </fieldset>
+          {desktopPrivate ? (
+            <p className="credential-notice">Authentication method · Remote account session</p>
+          ) : (
+            <fieldset className="auth-mode-picker" disabled={connectionBusy}>
+              <legend>Authentication method</legend>
+              <div>
+                <button
+                  className={authModeInput === "local" ? "auth-mode-button auth-mode-button--active" : "auth-mode-button"}
+                  type="button"
+                  aria-pressed={authModeInput === "local"}
+                  onClick={() => {
+                    setAuthModeInput("local")
+                    setUsernameInput("")
+                    setPasswordInput("")
+                  }}
+                >
+                  Local API key
+                </button>
+                <button
+                  className={authModeInput === "remote" ? "auth-mode-button auth-mode-button--active" : "auth-mode-button"}
+                  type="button"
+                  aria-pressed={authModeInput === "remote"}
+                  onClick={() => {
+                    setAuthModeInput("remote")
+                    setApiKeyInput("")
+                  }}
+                >
+                  Remote session
+                </button>
+              </div>
+            </fieldset>
+          )}
 
           {authModeInput === "local" ? (
             <>
@@ -1705,6 +1959,8 @@ export function SidePanelApp({
                 Private local credential: the key is stored only in this extension&apos;s
                 <code> chrome.storage.local</code>, never Chrome Sync.
               </>
+            ) : desktopPrivate ? (
+              <>Your password is used for sign-in. The account token stays in Safari extension session storage.</>
             ) : (
               <>
                 Your password is never stored. The revocable session token stays only in
@@ -2136,7 +2392,7 @@ export function SidePanelApp({
             className="send-button"
             type="submit"
             aria-label="Send message"
-            disabled={!composerValue.trim() || completionPending || connectionState !== "ready"}
+            disabled={!composerValue.trim() || completionPending || recoveringReceipt || connectionState !== "ready"}
           >
             <PanelIcon name="send" size={20} />
           </button>

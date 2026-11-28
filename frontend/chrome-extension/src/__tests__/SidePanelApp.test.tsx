@@ -71,6 +71,7 @@ function memoryStorage(
 } {
   let value = initial ? { ...initial } : null
   let sessionValue = initialSession ? { ...initialSession } : null
+  let disconnecting: string | null = null
   const storage: ConnectionStorage = {
     load: vi.fn(async () => (value ? { ...value } : null)),
     save: vi.fn(async (next, credential) => {
@@ -78,7 +79,10 @@ function memoryStorage(
       sessionValue = credential
     }),
     loadRemoteSession: vi.fn(async () => (sessionValue ? { ...sessionValue } : null)),
+    beginRemoteDisconnect: vi.fn(async (id) => { disconnecting = id }),
+    isRemoteDisconnectPending: vi.fn(async (id) => disconnecting === id),
     clearRemoteSession: vi.fn(async () => {
+      disconnecting = null
       sessionValue = null
     }),
     updateSelectedThreadId: vi.fn(async (selectedThreadId) => {
@@ -88,6 +92,7 @@ function memoryStorage(
       if (value) value = { ...value, lastVerifiedAt }
     }),
     clear: vi.fn(async () => {
+      disconnecting = null
       value = null
       sessionValue = null
     }),
@@ -205,6 +210,7 @@ beforeAll(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
 
@@ -212,6 +218,203 @@ function openConnectionSettings() {
   fireEvent.click(screen.getByRole("button", { name: /^Connection settings/ }))
   return within(screen.getByRole("dialog", { name: "Connection settings" }))
 }
+
+function desktopSafariFixture() {
+  vi.stubEnv("MODE", "safari-desktop")
+  vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", remoteSession.backendBaseUrl)
+  const removed = { addListener: vi.fn(), removeListener: vi.fn() }
+  vi.stubGlobal("browser", { permissions: { onRemoved: removed } })
+  return removed
+}
+
+function enterDesktopLogin(endpoint: string) {
+  fireEvent.change(screen.getByLabelText("Backend URL"), { target: { value: endpoint } })
+  fireEvent.change(screen.getByLabelText("Codexify username"), { target: { value: remoteSession.userId } })
+  fireEvent.change(screen.getByLabelText("Codexify password"), { target: { value: placeholderPassword() } })
+  fireEvent.click(screen.getByRole("button", { name: "Sign in and connect" }))
+}
+
+describe("Private macOS Safari popup", () => {
+  it("exposes only remote sign-in and requests a grant only for the selected exact origin", async () => {
+    desktopSafariFixture()
+    const memory = memoryStorage(null)
+    const permissions = permissionMock()
+    const remoteLogin = vi.fn(async () => remoteSession)
+    const api = apiMock({
+      logout: vi.fn(async () => { throw new Error("Fixture server unavailable") }),
+      verifyConnection: vi.fn(async () => {
+        expect(memory.current()).toMatchObject({ backendBaseUrl: remoteSession.backendBaseUrl, authMode: "remote" })
+        expect(memory.currentSession()).toEqual(remoteSession)
+      }),
+    })
+    render(<SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissions}
+      remoteLogin={remoteLogin} apiFactory={() => api} now={fixedNow} />)
+    expect(await screen.findByLabelText("Backend URL")).toHaveValue("")
+    expect(screen.queryByText("Local API key")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Authentication API key")).not.toBeInTheDocument()
+    expect(permissions.request).not.toHaveBeenCalled()
+    enterDesktopLogin("https://codexify.test:9443")
+    expect(await screen.findByText(/exact private HTTPS origin/)).toBeVisible()
+    expect(permissions.request).not.toHaveBeenCalled()
+    permissions.request.mockResolvedValueOnce(false)
+    enterDesktopLogin(remoteSession.backendBaseUrl)
+    expect(await screen.findByText("Host access not granted")).toBeVisible()
+    expect(remoteLogin).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByLabelText("Codexify password")).toBeEnabled())
+    enterDesktopLogin(remoteSession.backendBaseUrl)
+    expect(await screen.findByText("Connected")).toBeVisible()
+    expect(api.verifyConnection).toHaveBeenCalledOnce()
+    expect(remoteLogin).toHaveBeenCalledOnce()
+    permissions.remove.mockResolvedValueOnce(false)
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Disconnect" }))
+    await waitFor(() => expect(memory.currentSession()).toBeNull())
+    expect(memory.current()).toBeNull()
+    expect(api.logout).toHaveBeenCalledOnce()
+    expect(await screen.findByText(/remove website access for this server/)).toBeVisible()
+    expect(permissions.remove).toHaveBeenCalledWith(buildOriginPermissionPattern(remoteSession.backendBaseUrl))
+    expect(screen.queryByLabelText("Authentication API key")).not.toBeInTheDocument()
+  })
+
+  it("preserves a valid session when Guardian denies access to a protected resource", async () => {
+    desktopSafariFixture()
+    const memory = memoryStorage(null)
+    const api = apiMock({
+      verifyConnection: vi.fn(async () => { throw new CodexifyApiError("access_denied", "Fixture refusal", 403) }),
+    })
+    render(<SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissionMock()}
+      remoteLogin={async () => remoteSession} apiFactory={() => api} now={fixedNow} />)
+    await screen.findByLabelText("Backend URL")
+    enterDesktopLogin(remoteSession.backendBaseUrl)
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible()
+    expect(screen.getByText("Guardian denied access to this resource.")).toBeVisible()
+    expect(memory.currentSession()).toEqual(remoteSession)
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText("Codexify password")).not.toBeInTheDocument()
+  })
+
+  it("finishes local disconnect after the popup closes during remote logout", async () => {
+    desktopSafariFixture()
+    const memory = memoryStorage(savedRemoteProfile(), remoteSession)
+    const permissions = permissionMock()
+    let respond = () => {}
+    const api = apiMock({
+      logout: vi.fn(async () => new Promise<void>((resolve) => { respond = resolve })),
+    })
+    const popup = <SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissions}
+      apiFactory={() => api} now={fixedNow} />
+    const first = render(popup)
+    expect(await screen.findByText(userMessage.content)).toBeVisible()
+    fireEvent.click(openConnectionSettings().getByRole("button", { name: "Disconnect" }))
+    await waitFor(() => expect(api.logout).toHaveBeenCalledOnce())
+    expect(memory.storage.beginRemoteDisconnect).toHaveBeenCalledWith(savedRemoteProfile().connectionId)
+    first.unmount()
+    render(popup)
+    expect(await screen.findByLabelText("Codexify password")).toBeVisible()
+    expect(memory.current()).toBeNull()
+    expect(memory.currentSession()).toBeNull()
+    expect(permissions.remove).toHaveBeenCalledWith(buildOriginPermissionPattern(remoteSession.backendBaseUrl))
+    expect(api.verifyConnection).toHaveBeenCalledOnce()
+    expect(api.logout).toHaveBeenCalledOnce()
+    await act(async () => respond())
+  })
+
+  it("removes a provisionally stored account session after verification fails", async () => {
+    desktopSafariFixture()
+    const memory = memoryStorage(null)
+    const permissions = permissionMock()
+    permissions.contains.mockResolvedValue(false)
+    const api = apiMock({
+      verifyConnection: vi.fn(async () => {
+        expect(memory.currentSession()).toEqual(remoteSession)
+        throw new CodexifyApiError("authentication_rejected", "Fixture rejection", 401)
+      }),
+    })
+    render(<SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissions}
+      remoteLogin={async () => remoteSession} apiFactory={() => api} now={fixedNow} />)
+    await screen.findByLabelText("Backend URL")
+    enterDesktopLogin(remoteSession.backendBaseUrl)
+    expect(await screen.findByText("Authentication rejected")).toBeVisible()
+    await waitFor(() => expect(memory.currentSession()).toBeNull())
+    expect(memory.current()).toBeNull()
+    expect(permissions.remove).toHaveBeenCalledOnce()
+    expect(api.listMessages).not.toHaveBeenCalled()
+  })
+
+  it.each([savedProfile(), { ...savedRemoteProfile(), backendBaseUrl: "https://other.test" }])(
+    "discards an unsupported saved connection before restoring credentials or account state", async (initial) => {
+      desktopSafariFixture()
+      const memory = memoryStorage(initial, remoteSession)
+      const permissions = permissionMock()
+      const apiFactory = vi.fn()
+      render(<SidePanelApp connectionBlockReason={null} storage={memory.storage}
+        permissionClient={permissions} apiFactory={apiFactory} now={fixedNow} />)
+      expect(await screen.findByLabelText("Codexify password")).toBeVisible()
+      expect(memory.current()).toBeNull()
+      expect(memory.storage.loadRemoteSession).not.toHaveBeenCalled()
+      expect(permissions.contains).not.toHaveBeenCalled()
+      expect(apiFactory).not.toHaveBeenCalled()
+    },
+  )
+
+  it("drops session custody, draft and transcript immediately when Safari withdraws the grant", async () => {
+    const removed = desktopSafariFixture()
+    const memory = memoryStorage(savedRemoteProfile(), remoteSession)
+    const api = apiMock({ close: vi.fn() })
+    render(<SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissionMock()}
+      apiFactory={() => api} now={fixedNow} />)
+    expect(await screen.findByText(userMessage.content)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "Unsent fixture" } })
+    act(() => removed.addListener.mock.calls[0][0]({ origins: ["https://codexify.test/*"] }))
+    expect(await screen.findByText("Host access not granted")).toBeVisible()
+    expect(memory.currentSession()).toBeNull()
+    expect(screen.queryByText(userMessage.content)).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue("Unsent fixture")).not.toBeInTheDocument()
+    expect(api.close).toHaveBeenCalled()
+    expect(api.cancelTask).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("recovers an accepted attempt across dismissal and checks its exact persisted assistant link (%s)", async (linkedAssistantPresent) => {
+    desktopSafariFixture()
+    const memory = memoryStorage(savedRemoteProfile(), remoteSession)
+    let pending: CompletionReceipt | null = null
+    memory.storage.loadPendingReceipt = vi.fn(async () => pending)
+    memory.storage.savePendingReceipt = vi.fn(async (_profile, saved) => { pending = saved })
+    memory.storage.clearPendingReceipt = vi.fn(async () => { pending = null })
+    let messages = [userMessage]
+    let callbacks: TaskLifecycleCallbacks = {}
+    let linkedId: string | null = null
+    const stop = vi.fn()
+    const api = apiMock({
+      listMessages: vi.fn(async () => messages),
+      getDurableAttemptOutcome: vi.fn(async () => linkedId ? { outcome: "completed" as const, messageId: linkedId } : null),
+      subscribeToTask: vi.fn((_receipt, next) => { callbacks = next; return stop }),
+    })
+    const popup = <SidePanelApp connectionBlockReason={null} storage={memory.storage} permissionClient={permissionMock()}
+      apiFactory={() => api} now={fixedNow} />
+    const first = render(popup)
+    expect(await screen.findByText(userMessage.content)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Message Guardian"), { target: { value: "Fixture message" } })
+    const send = screen.getByRole("button", { name: "Send message" })
+    await waitFor(() => expect(send).toBeEnabled())
+    fireEvent.click(send)
+    expect(await screen.findByText("Completion accepted")).toBeVisible()
+    first.unmount()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(pending).toEqual(receipt)
+    render(popup)
+    await waitFor(() => expect(api.subscribeToTask).toHaveBeenCalledTimes(2))
+    expect(api.getDurableAttemptOutcome).toHaveBeenCalledWith(receipt)
+    messages = [userMessage, assistantMessage]
+    linkedId = linkedAssistantPresent ? assistantMessage.id : "different-assistant"
+    act(() => callbacks.onTerminal?.("completed", { type: "task.completed", state: "completed", data: {} }))
+    expect(await screen.findByText(linkedAssistantPresent ? "Completed" : "Task state unavailable")).toBeVisible()
+    expect(pending).toEqual(linkedAssistantPresent ? null : receipt)
+    expect(api.persistUserMessage).toHaveBeenCalledOnce()
+    expect(api.requestCompletion).toHaveBeenCalledOnce()
+    expect(api.cancelTask).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+})
 
 describe("Codexify Chrome side panel", () => {
   it("opens the Safari preview without reading a profile or asking for credentials or host access", () => {

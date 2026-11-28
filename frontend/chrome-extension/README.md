@@ -37,8 +37,8 @@ them. [Apple browser compatibility](https://developer.apple.com/documentation/sa
 
 The built popup displays its authorization requirement before reading
 connection storage or presenting sign-in. The Safari manifest has no host
-grants and uses `connect-src 'none'`. The shared request layer also rejects live
-Safari login, probes, authenticated requests, and task observation. The build
+grants and uses `connect-src 'none'`. The shared request layer also rejects Scout Safari
+login, probes, authenticated requests, and task observation. The build
 includes no background script. In fixture tests, closing the view detaches
 observation and reopening reads the persisted transcript. Guardian owns
 completion and cancellation throughout.
@@ -50,17 +50,51 @@ server, connection, account, and expiry binding. Passwords remain request-local.
 Safari 17.4 is the build's declared minimum because the shared transport uses
 `AbortSignal.any()`. [WebKit 16.4](https://webkit.org/blog/13966/webkit-features-in-safari-16-4/#session-storage) · [WebKit 17.1](https://webkit.org/blog/14735/webkit-features-in-safari-17-1/#safari-extensions-updates) · [WebKit 17.4](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/)
 
-On 2026-11-28 the operator accepted ADR-051's amendment for a separate
-private macOS Safari client using a user-selected private HTTPS origin and
-a Guardian account Bearer session. Desktop activation requires native proof
-of single-host permission and revocation, trusted session custody, lifecycle
-behavior and profile isolation. The Scout build remains gated.
-Apple's Safari 18.4 notes describe how a granted
-per-site permission affects extension-page cross-origin requests. Verify that
-grant and the authenticated path on the selected device versions before
-qualifying them. ADR-092 continues to govern account credential purpose. Its
-hosted Scout transport approval applies to the specific native Preview
-composition. [ADR-051](../../docs/architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md) · [ADR-092](../../docs/architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) · [Apple permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4 notes](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
+### Private desktop Safari popup
+
+ADR-051 permits one operator-authorized private HTTPS origin per manually built
+macOS Safari extension. Select the origin in the build environment on the Mac.
+The command below prompts for the origin in a POSIX shell. Use an origin alone,
+including the port if the server uses a non-default one.
+
+```sh
+printf 'Private Guardian HTTPS origin: '
+IFS= read -r CODEXIFY_SAFARI_PRIVATE_ORIGIN
+export CODEXIFY_SAFARI_PRIVATE_ORIGIN
+pnpm --dir frontend build:safari-desktop-extension
+unset CODEXIFY_SAFARI_PRIVATE_ORIGIN
+```
+
+The output is `frontend/dist/safari-desktop-extension/`. Building without
+`CODEXIFY_SAFARI_PRIVATE_ORIGIN` produces a popup with zero optional hosts
+and `connect-src 'none'`. The configured artifact contains the selected origin
+in its manifest and application code. Keep the artifact private.
+
+In macOS Safari 18.4 or later, use **Settings → Developer → Add Temporary
+Extension** and select the generated desktop directory. In the dedicated
+test profile, open **Codexify Browser Companion (Private Desktop)** from
+the toolbar. Sign in only to the approved private Guardian and authorize
+only its displayed host. Safari can cover several ports in a site grant.
+The client checks the configured HTTPS scheme, hostname and effective port
+at dispatch. The manifest’s connection policy is also limited to that origin.
+
+Private desktop login uses the existing Guardian account session. The
+password is request-local, and the Bearer token requires trusted extension
+session storage. Disconnect ends local custody even when the server cannot
+be reached. To change the authorized server, disconnect and rebuild for the
+new origin. An interrupted disconnect resumes cleanup on reopening. If Safari
+retains the host grant, the popup directs the operator to Safari Settings.
+For a pending reply, reopening checks the saved attempt against Guardian’s
+thread receipts and reads the linked assistant message. The separate Scout
+build always displays its authorization
+notice. Chrome retains its native side panel and dual-auth contract.
+
+Gate 1 passed for the tested macOS Safari temporary installation.
+The receipt records actual grants, marker lifecycle, the unresolved
+browsing-history warning and the distinction between temporary and
+permanent installation. Authenticated conversation qualification requires
+its own disposable account, thread, backend readback and dismissal test.
+Release posture remains HOLD. [Native qualification](../../docs/architecture/proofs/browser-companion/2026-11-28-macos-safari-private-session.md) · [ADR-051](../../docs/architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md) · [ADR-092](../../docs/architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) · [Safari permissions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions) · [Safari 18.4 notes](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes)
 
 ### Build and install with Scout
 

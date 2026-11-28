@@ -8,7 +8,21 @@ import { defineConfig } from "vitest/config"
 const frontendRoot = dirname(fileURLToPath(import.meta.url))
 const extensionRoot = resolve(frontendRoot, "chrome-extension")
 
-function emitExtensionAssets(manifest: string): Plugin {
+function configuredDesktopOrigin(): URL | null {
+  const raw = process.env.CODEXIFY_SAFARI_PRIVATE_ORIGIN?.trim()
+  if (!raw) return null
+  // Restrict the input to one origin before it enters either a CSP or a Safari match pattern.
+  if (!/^https:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?\/?$/iu.test(raw)) {
+    throw new Error("CODEXIFY_SAFARI_PRIVATE_ORIGIN must be one HTTPS origin without a path or wildcard.")
+  }
+  const url = new URL(raw)
+  if (url.hostname.endsWith(".") || url.hostname === "preview.codexify.space") {
+    throw new Error("Select a private server with a canonical hostname. Hosted Preview is unavailable.")
+  }
+  return url
+}
+
+function emitExtensionAssets(manifest: string, desktopOrigin: URL | null): Plugin {
   return {
     name: "emit-extension-assets",
     apply: "build",
@@ -21,10 +35,18 @@ function emitExtensionAssets(manifest: string): Plugin {
           source: readFileSync(resolve(frontendRoot, "src/public", fileName)),
         })
       }
+      let source = readFileSync(resolve(extensionRoot, manifest), "utf8")
+      if (desktopOrigin) {
+        const configured = JSON.parse(source)
+        configured.optional_host_permissions = [`https://${desktopOrigin.hostname}/*`]
+        configured.content_security_policy.extension_pages =
+          `script-src 'self'; object-src 'none'; connect-src ${desktopOrigin.origin}`
+        source = JSON.stringify(configured, null, 2) + "\n"
+      }
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
-        source: readFileSync(resolve(extensionRoot, manifest), "utf8"),
+        source,
       })
     },
   }
@@ -45,14 +67,21 @@ function safariPopupHtml(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const safari = mode === "safari"
+  const desktop = mode === "safari-desktop"
+  const safari = mode === "safari" || desktop
+  const desktopOrigin = desktop ? configuredDesktopOrigin() : null
+  const target = desktop ? "safari-desktop" : safari ? "safari" : "chrome"
+  const manifest = safari ? `manifest.${target}.json` : "manifest.json"
   return {
     root: extensionRoot,
     base: safari ? "./" : "/",
     publicDir: false,
+    ...(desktop ? {
+      define: { "import.meta.env.VITE_SAFARI_PRIVATE_ORIGIN": JSON.stringify(desktopOrigin?.origin ?? "") },
+    } : {}),
     plugins: [
       react(),
-      emitExtensionAssets(safari ? "manifest.safari.json" : "manifest.json"),
+      emitExtensionAssets(manifest, desktopOrigin),
       ...(safari ? [safariPopupHtml()] : []),
     ],
     resolve: {
@@ -67,7 +96,7 @@ export default defineConfig(({ mode }) => {
       dedupe: ["react", "react-dom"],
     },
     build: {
-      outDir: resolve(frontendRoot, safari ? "dist/safari-extension" : "dist/chrome-extension"),
+      outDir: resolve(frontendRoot, `dist/${target}-extension`),
       ...(safari ? { target: "safari17.4" } : {}),
       emptyOutDir: true,
       sourcemap: false,

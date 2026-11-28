@@ -236,7 +236,9 @@ Page observation requires its own ADR-051 amendment and reconciliation in
 
 ## Private macOS Safari client
 
-The operator accepted the desktop-only amendment to ADR-051 on 2026-11-28. The architecture permits a separate, manually installed build for a selected private HTTPS origin. Effective single-host grants and trusted session custody require native Safari qualification before activation. The Scout build continues to block dispatch. [Qualification receipt](./proofs/browser-companion/2026-11-28-macos-safari-private-session.md)
+The operator accepted the desktop-only amendment to ADR-051 on 2026-11-28. The manually installed macOS target shares the popup, API client and conversation UI. A private build pins one operator-selected HTTPS origin, declares a single optional HTTPS host and sets an exact-origin connection policy. An unconfigured build has no host or connection authority. The Chrome and Scout targets retain their separate manifests and credential policies.
+
+The desktop client requires an explicit per-site grant, trusted session storage and a Guardian account session from the canonical login route. Protected requests bind to the active account, endpoint, connection activation and expiry. The application checks the effective HTTPS port even where the browser grants access by hostname. Disconnect retires the activation before logout and verifies removal of the host grant. Safari Settings can complete removal if the grant persists. On reopening the client reads the saved attempt IDs from trusted session storage and reconciles them with Guardian’s thread task receipts. It checks the linked assistant message before displaying completion. The native custody and permission prerequisites passed for a temporary installation in Safari 27.2. The proof receipt tracks authenticated conversation qualification separately. Release posture remains HOLD. [Qualification receipt](./proofs/browser-companion/2026-11-28-macos-safari-private-session.md)
 
 ## Design and parity references
 

@@ -2,20 +2,30 @@ import {
   parseConversationOriginSystem,
   type ConversationOriginSystem,
 } from "../../src/contracts/conversationOrigin"
-import { browserConnectionBlockReason, browserOriginPermissionClient } from "./browserPlatform"
+import {
+  browserConnectionBlockReason,
+  browserOriginPermissionClient,
+  isPrivateSafariDesktop,
+  privateSafariOrigin,
+  requirePrivateSafariSessionStorage,
+} from "./browserPlatform"
+import { matchesStoredRemoteActivation } from "./chromeStorage"
 import {
   buildOriginPermissionPattern,
   createRemoteSessionCredential,
   isRemoteSessionUsable,
   validateAuthenticatedBackendUrl,
   type ConnectionProfile,
+  type RemoteConnectionProfile,
   type RemoteSessionCredential,
 } from "./connectionProfile"
 import { normalizeUserAccentToken, type UserAccentToken } from "../../src/contracts/userAccentTokens"
+import { ACCOUNT_AUTH_FAILURE_CODES, ACCOUNT_AUTH_FAILURE_HEADER } from "../../src/contracts/runtimeTokens"
 
 export type CodexifyApiErrorKind =
   | "unreachable"
   | "authentication_rejected"
+  | "access_denied"
   | "request_failed"
   | "invalid_response"
   | "permission_missing"
@@ -142,12 +152,17 @@ export interface TaskLifecycleEvent {
 
 export type TaskTerminalOutcome = "completed" | "failed" | "cancelled"
 
+export type DurableAttemptOutcome =
+  | { outcome: "completed"; messageId: string }
+  | { outcome: "failed" | "cancelled"; messageId: null }
+
 export interface TaskLifecycleCallbacks {
   onOpen?(): void
   onEvent?(event: TaskLifecycleEvent): void
   onTerminal?(outcome: TaskTerminalOutcome, event: TaskLifecycleEvent): void
   onConnectionLost?(): void
   onUnauthorized?(): void
+  onAccessDenied?(): void
 }
 
 export interface CodexifyProfilePresentation {
@@ -176,6 +191,7 @@ export interface CodexifyExtensionApi {
     browserContext?: BrowserSelectionContext | null,
   ): Promise<CompletionReceipt>
   cancelTask(taskId: string): Promise<void>
+  getDurableAttemptOutcome?(receipt: CompletionReceipt): Promise<DurableAttemptOutcome | null>
   subscribeToTask(receipt: CompletionReceipt, callbacks: TaskLifecycleCallbacks): () => void
 }
 
@@ -403,19 +419,41 @@ function requireBrowserDispatch(): void {
   if (reason) throw new CodexifyApiError("request_failed", reason)
 }
 
+async function requireEndpointAccess(
+  endpoint: string,
+  url: string,
+  signal?: AbortSignal | null,
+  checkSession?: () => void | Promise<void>,
+): Promise<void> {
+  requireBrowserDispatch()
+  signal?.throwIfAborted()
+  if (isPrivateSafariDesktop()) {
+    const target = new URL(url)
+    if (endpoint !== privateSafariOrigin() || target.protocol !== "https:" ||
+        target.origin !== endpoint || target.username || target.password) {
+      throw new CodexifyApiError("permission_missing", "Select the private HTTPS origin configured for this build.")
+    }
+    try {
+      await requirePrivateSafariSessionStorage()
+    } catch {
+      throw new CodexifyApiError("authentication_rejected", "Trusted extension session storage is required.")
+    }
+  }
+  if (!(await browserOriginPermissionClient.contains(buildOriginPermissionPattern(endpoint)))) {
+    throw new CodexifyApiError("permission_missing", "Browser host access is required for this server.")
+  }
+  if (checkSession) await checkSession()
+  signal?.throwIfAborted()
+}
+
 async function fetchAtEndpoint(
   endpoint: string,
   url: string,
   init: RequestInit,
-  checkSession?: () => void,
+  checkSession?: () => void | Promise<void>,
 ): Promise<Response> {
-  requireBrowserDispatch()
+  await requireEndpointAccess(endpoint, url, init.signal, checkSession)
   init.signal?.throwIfAborted()
-  if (!(await browserOriginPermissionClient.contains(buildOriginPermissionPattern(endpoint)))) {
-    throw new CodexifyApiError("permission_missing", "Browser host access is required for this server.")
-  }
-  init.signal?.throwIfAborted()
-  checkSession?.()
   return fetch(url, {
     ...init,
     cache: "no-store",
@@ -428,7 +466,7 @@ async function fetchWithTimeout(
   endpoint: string,
   url: string,
   init: RequestInit,
-  checkSession?: () => void,
+  checkSession?: () => void | Promise<void>,
 ): Promise<Response> {
   const timeout = AbortSignal.timeout(15_000)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
@@ -487,6 +525,12 @@ export async function loginRemoteSession(
   const token = firstString(body, "token")
   const userId = firstString(body, "user_id", "userId")
   const expiresAt = Number(body.expires_at ?? body.expiresAt)
+  if (isPrivateSafariDesktop()) {
+    await requireEndpointAccess(endpoint, `${endpoint}/api/auth/login`, signal)
+    if (expiresAt <= Date.now() / 1000) {
+      throw new CodexifyApiError("authentication_rejected", "The remote session expired.")
+    }
+  }
   try {
     return createRemoteSessionCredential({
       backendBaseUrl: endpoint,
@@ -507,6 +551,10 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
   private readonly authHeaders: Record<string, string>
   private readonly sessionExpiresAt: number | null
   private readonly sessionUserId: string | null
+  private readonly privateSession: {
+    profile: RemoteConnectionProfile
+    credential: RemoteSessionCredential
+  } | null = null
   private readonly connection = new AbortController()
 
   constructor(
@@ -517,6 +565,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     this.sessionExpiresAt = profile.sessionExpiresAt
     this.sessionUserId = profile.sessionUserId
     if (profile.authMode === "local") {
+      if (isPrivateSafariDesktop()) {
+        throw new CodexifyApiError("authentication_rejected", "Desktop Safari requires a private account session.")
+      }
       this.authHeaders = { "X-API-Key": profile.apiKey }
       return
     }
@@ -527,6 +578,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
       )
     }
     this.authHeaders = { Authorization: `Bearer ${remoteSession.token}` }
+    if (isPrivateSafariDesktop()) {
+      this.privateSession = { profile: { ...profile }, credential: { ...remoteSession } }
+    }
   }
 
   close(): void {
@@ -540,7 +594,7 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
 
   async logout(): Promise<void> {
     if (!("Authorization" in this.authHeaders)) return
-    await this.requestJson("/api/auth/logout", { method: "POST" }, null)
+    await this.requestJson("/api/auth/logout", { method: "POST" }, this.privateSession ? AbortSignal.timeout(3000) : null)
   }
 
   async listProjects(): Promise<CodexifyProject[]> {
@@ -675,6 +729,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     threadId: number,
     browserContext: BrowserSelectionContext | null = null,
   ): Promise<CompletionReceipt> {
+    if (isPrivateSafariDesktop() && browserContext) {
+      throw new CodexifyApiError("request_failed", "Desktop Safari does not support page attachments.")
+    }
     const requestId = crypto.randomUUID()
     const turnId = crypto.randomUUID()
     const body = asRecord(await this.requestJson(`/api/chat/${threadId}/complete`, {
@@ -698,6 +755,10 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
       ? body.acceptance_warnings.filter((value): value is string => typeof value === "string")
       : []
 
+    if (this.privateSession && (body.request_id !== requestId || body.turn_id !== turnId || body.thread_id !== threadId)) {
+      throw new CodexifyApiError("invalid_response", "The completion receipt does not match the submitted attempt.")
+    }
+
     return {
       taskId,
       requestId: firstString(body, "request_id", "requestId") ?? requestId,
@@ -714,6 +775,39 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     await this.requestJson(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
       method: "POST",
     })
+  }
+
+  async getDurableAttemptOutcome(receipt: CompletionReceipt): Promise<DurableAttemptOutcome | null> {
+    let offset = 0
+    while (true) {
+      const path = `/api/chat/threads/${receipt.threadId}/tasks?limit=100&offset=${offset}`
+      const page = asRecord(await this.requestJson(path))
+      if (page.thread_id !== receipt.threadId || !Array.isArray(page.tasks)) {
+        throw new CodexifyApiError("invalid_response", "The backend returned an invalid thread receipt page.")
+      }
+      const row = page.tasks.map(asRecord).find((task) => task.task_id === receipt.taskId)
+      if (row) {
+        if (row.request_id !== receipt.requestId || row.turn_id !== receipt.turnId || row.thread_id !== receipt.threadId) {
+          throw new CodexifyApiError("invalid_response", "The stored attempt identity does not match the accepted receipt.")
+        }
+        if (row.state !== "terminal") return null
+        const id = row.completed_message_id
+        if (row.event_type === "task.completed" && row.reason === "durable_completion_recorded" &&
+            typeof id === "number" && Number.isSafeInteger(id) && id > 0) {
+          return { outcome: "completed", messageId: String(id) }
+        }
+        if (row.reason === "durable_terminal_outcome_recorded") {
+          if (row.event_type === "task.failed") return { outcome: "failed", messageId: null }
+          if (row.event_type === "task.cancelled") return { outcome: "cancelled", messageId: null }
+        }
+        return null
+      }
+      if (page.has_more !== true) return null
+      if (page.tasks.length === 0 || page.next_offset !== offset + page.tasks.length) {
+        throw new CodexifyApiError("invalid_response", "The backend returned an invalid task receipt offset.")
+      }
+      offset = page.next_offset
+    }
   }
 
   async getUserProfile(): Promise<CodexifyProfilePresentation> {
@@ -794,7 +888,6 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
         heartbeatTimer = setTimeout(() => heartbeat.abort(), 45_000)
       }
       try {
-        this.requireCurrentSession()
         resetHeartbeat()
         const headers = new Headers({ ...this.authHeaders, Accept: "text/event-stream" })
         if (lastEventId) headers.set("Last-Event-ID", lastEventId)
@@ -803,11 +896,14 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
           signal: AbortSignal.any([signal, heartbeat.signal]),
         }, () => this.requireCurrentSession())
         if (signal.aborted) return
-        if (response.status === 401) {
-          throw new CodexifyApiError("authentication_rejected", "Task observation requires sign-in.", 401)
+        if (response.status === 401 || (this.privateSession && response.status === 403)) {
+          throw this.protectedAccessError(response)
         }
         if (!response.ok || !response.body) throw new Error("Task event stream unavailable.")
 
+        if (this.privateSession) {
+          await requireEndpointAccess(this.backendBaseUrl, url, signal, () => this.requireCurrentSession())
+        }
         retryAttempt = 0
         callbacks.onOpen?.()
         const reader = response.body.getReader()
@@ -816,6 +912,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
         while (!signal.aborted) {
           const { done, value } = await reader.read()
           if (signal.aborted) break
+          if (this.privateSession) {
+            await requireEndpointAccess(this.backendBaseUrl, url, signal, () => this.requireCurrentSession())
+          }
           if (done) {
             buffer += decoder.decode()
             if (buffer.endsWith("\r")) buffer += "\n"
@@ -838,6 +937,16 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
         if (error instanceof CodexifyApiError && error.kind === "authentication_rejected") {
           stop()
           callbacks.onUnauthorized?.()
+          return
+        }
+        if (error instanceof CodexifyApiError && error.kind === "access_denied") {
+          stop()
+          callbacks.onAccessDenied?.()
+          return
+        }
+        if (this.privateSession && error instanceof CodexifyApiError && error.kind === "permission_missing") {
+          stop()
+          callbacks.onConnectionLost?.()
           return
         }
       } finally {
@@ -877,7 +986,21 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     }
   }
 
-  private requireCurrentSession(): void {
+  private protectedAccessError(response: Response): CodexifyApiError {
+    if (this.privateSession && response.headers.get(ACCOUNT_AUTH_FAILURE_HEADER) !== ACCOUNT_AUTH_FAILURE_CODES.SESSION_INVALID) {
+      return new CodexifyApiError("access_denied", "The server denied access to this operation.", response.status)
+    }
+    return new CodexifyApiError("authentication_rejected", "The backend rejected the saved credential.", response.status)
+  }
+
+  private async requireCurrentSession(allowDisconnect = false): Promise<void> {
+    if (this.privateSession) {
+      const { profile, credential } = this.privateSession
+      const active = await matchesStoredRemoteActivation(profile, credential, allowDisconnect).catch(() => false)
+      if (!active) {
+        throw new CodexifyApiError("authentication_rejected", "The private account session is no longer active.")
+      }
+    }
     if (this.sessionExpiresAt !== null && this.sessionExpiresAt <= Date.now() / 1000) {
       throw new CodexifyApiError("authentication_rejected", "The remote session expired.")
     }
@@ -903,8 +1026,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     init: RequestInit = {},
     signal: AbortSignal | null = this.connection.signal,
   ): Promise<unknown> {
-    this.requireCurrentSession()
     const url = this.resolveUrl(pathOrUrl)
+    const scopedLogout = pathOrUrl === "/api/auth/logout" && init.method === "POST" && init.body === undefined
+    const checkSession = () => this.requireCurrentSession(scopedLogout)
     const headers = new Headers(init.headers)
     headers.set("Accept", "application/json")
     for (const [name, value] of Object.entries(this.authHeaders)) {
@@ -915,7 +1039,7 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     let response: Response
     try {
       response = await fetchWithTimeout(
-        this.backendBaseUrl, url, { ...init, headers, signal }, () => this.requireCurrentSession(),
+        this.backendBaseUrl, url, { ...init, headers, signal }, checkSession,
       )
     } catch (error) {
       if (error instanceof CodexifyApiError) throw error
@@ -926,11 +1050,7 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     }
 
     if (response.status === 401 || response.status === 403) {
-      throw new CodexifyApiError(
-        "authentication_rejected",
-        "The backend rejected the saved credential.",
-        response.status,
-      )
+      throw this.protectedAccessError(response)
     }
     if (!response.ok) {
       throw new CodexifyApiError(
@@ -941,6 +1061,9 @@ export class FetchCodexifyExtensionApi implements CodexifyExtensionApi {
     }
 
     const body = await response.text()
+    if (this.privateSession) {
+      await requireEndpointAccess(this.backendBaseUrl, url, signal, checkSession)
+    }
     signal?.throwIfAborted()
     return safeJson(body)
   }

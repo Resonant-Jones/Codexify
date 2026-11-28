@@ -6,6 +6,10 @@ import {
   browserStorageChanges,
   browserSurface,
   fitPopupToVisualViewport,
+  isPrivateSafariDesktop,
+  privateSafariOrigin,
+  requirePrivateSafariSessionStorage,
+  watchPrivateSafariPermissionLoss,
 } from "../browserPlatform"
 import { createChromeConnectionStorage } from "../chromeStorage"
 import { buildOriginPermissionPattern, createRemoteConnectionProfile } from "../connectionProfile"
@@ -21,12 +25,131 @@ function storageArea() {
   }
 }
 
+const desktopOrigin = "https://private.example.test:9443"
+const desktopHost = "https://private.example.test/*"
+
+function desktopFixture() {
+  vi.stubEnv("MODE", "safari-desktop")
+  vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", desktopOrigin)
+  const inventory = { origins: [desktopHost], permissions: ["storage"] }
+  const permissions = {
+    request: vi.fn(async () => true),
+    contains: vi.fn(async () => true),
+    remove: vi.fn(async () => true),
+    getAll: vi.fn(async () => inventory),
+    onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
+  }
+  const storage = { local: storageArea(), session: storageArea(), onChanged: { addListener: vi.fn(), removeListener: vi.fn() } }
+  vi.stubGlobal("navigator", { locks: { request: vi.fn() } })
+  vi.stubGlobal("browser", { permissions, storage })
+  return { inventory, permissions, storage }
+}
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
 describe("Browser Companion platform", () => {
+  it("enables only the explicitly configured desktop build with distinct trusted session storage", async () => {
+    const { storage } = desktopFixture()
+    expect(isPrivateSafariDesktop()).toBe(true)
+    expect(browserSurface()).toBe("popup")
+    expect(privateSafariOrigin()).toBe(desktopOrigin)
+    expect(browserConnectionBlockReason()).toBeNull()
+    await requirePrivateSafariSessionStorage()
+    expect(storage.session.setAccessLevel).toHaveBeenCalledWith({ accessLevel: "TRUSTED_CONTEXTS" })
+
+    storage.session.setAccessLevel.mockRejectedValueOnce(new Error("denied"))
+    await expect(requirePrivateSafariSessionStorage()).rejects.toThrow("denied")
+    storage.session = storage.local
+    expect(browserConnectionBlockReason()).toMatch(/separate trusted/i)
+    await expect(requirePrivateSafariSessionStorage()).rejects.toThrow(/separate trusted/i)
+
+    vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", "")
+    expect(privateSafariOrigin()).toBeNull()
+    expect(browserConnectionBlockReason()).toMatch(/no private HTTPS server/i)
+    vi.stubEnv("MODE", "safari")
+    vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", desktopOrigin)
+    expect(isPrivateSafariDesktop()).toBe(false)
+    expect(privateSafariOrigin()).toBeNull()
+    expect(browserConnectionBlockReason()).toMatch(/separate authorization/)
+  })
+
+  it("maps the pinned port to one optional host and rejects any unexpected effective grant", async () => {
+    const { inventory, permissions } = desktopFixture()
+    const exact = buildOriginPermissionPattern(desktopOrigin)
+    for (const wrong of [pattern, "http://private.example.test:9443/*", "https://other.example.test:9443/*"]) {
+      await expect(browserOriginPermissionClient.request(wrong)).resolves.toBe(false)
+      await expect(browserOriginPermissionClient.contains(wrong)).resolves.toBe(false)
+      await expect(browserOriginPermissionClient.remove(wrong)).resolves.toBe(false)
+    }
+    expect(permissions.request).not.toHaveBeenCalled()
+    expect(permissions.contains).not.toHaveBeenCalled()
+    expect(permissions.remove).not.toHaveBeenCalled()
+    await expect(browserOriginPermissionClient.request(exact)).resolves.toBe(true)
+    expect(permissions.request).toHaveBeenCalledWith({ origins: [desktopHost] })
+    await expect(browserOriginPermissionClient.contains(exact)).resolves.toBe(true)
+    expect(permissions.contains).toHaveBeenCalledWith({ origins: [desktopHost] })
+    permissions.request.mockResolvedValueOnce(false)
+    await expect(browserOriginPermissionClient.request(exact)).resolves.toBe(false)
+    permissions.getAll.mockRejectedValueOnce(new Error("unavailable"))
+    await expect(browserOriginPermissionClient.contains(exact)).resolves.toBe(false)
+    inventory.permissions.push("history")
+    await expect(browserOriginPermissionClient.contains(exact)).resolves.toBe(false)
+    inventory.permissions.pop()
+    inventory.origins.push("<all_urls>")
+    await expect(browserOriginPermissionClient.contains(exact)).resolves.toBe(false)
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(false)
+    expect(permissions.remove).toHaveBeenCalledWith({ origins: [desktopHost] })
+  })
+
+  it("confirms grant removal through Safari's effective host check and empty origin inventory", async () => {
+    const { inventory, permissions } = desktopFixture()
+    const exact = buildOriginPermissionPattern(desktopOrigin)
+    // The removal operation reports success but Safari still has the selected grant.
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(false)
+    permissions.contains.mockResolvedValue(false)
+    inventory.origins.splice(0, 1, "https://*/*")
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(false)
+    inventory.origins.length = 0
+    permissions.getAll.mockRejectedValueOnce(new Error("unavailable"))
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(false)
+    permissions.contains.mockResolvedValueOnce(true)
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(false)
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(true)
+    // An already-absent host may make remove() return false.
+    permissions.remove.mockResolvedValueOnce(false)
+    await expect(browserOriginPermissionClient.remove(exact)).resolves.toBe(true)
+  })
+
+  it("blocks private sessions and grant requests without cross-popup locking or invalidation", async () => {
+    const { permissions, storage } = desktopFixture()
+    const exact = buildOriginPermissionPattern(desktopOrigin)
+    vi.stubGlobal("navigator", {})
+    expect(browserConnectionBlockReason()).toMatch(/coordinate connection changes/)
+    await expect(requirePrivateSafariSessionStorage()).rejects.toThrow(/coordinate connection changes/)
+    await expect(browserOriginPermissionClient.request(exact)).resolves.toBe(false)
+    vi.stubGlobal("navigator", { locks: { request: vi.fn() } })
+    vi.stubGlobal("browser", { permissions, storage: { ...storage, onChanged: undefined } })
+    expect(browserConnectionBlockReason()).toMatch(/coordinate connection changes/)
+    await expect(requirePrivateSafariSessionStorage()).rejects.toThrow(/coordinate connection changes/)
+    await expect(browserOriginPermissionClient.request(exact)).resolves.toBe(false)
+    expect(permissions.request).not.toHaveBeenCalled()
+    expect(storage.session.setAccessLevel).not.toHaveBeenCalled()
+  })
+
+  it("observes permission loss only while the desktop popup is subscribed", () => {
+    const { permissions } = desktopFixture()
+    const listener = vi.fn()
+    const teardown = watchPrivateSafariPermissionLoss(listener)
+    const notify = permissions.onRemoved.addListener.mock.calls[0][0]
+    notify({ origins: [desktopHost] })
+    expect(listener).toHaveBeenCalledOnce()
+    teardown()
+    expect(permissions.onRemoved.removeListener).toHaveBeenCalledWith(notify)
+  })
+
   it("preserves Chrome's exact grant and legacy default-port cleanup", async () => {
     const permissions = {
       request: vi.fn(async () => true),

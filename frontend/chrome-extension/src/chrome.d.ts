@@ -50,6 +50,16 @@ declare namespace chrome {
 }
 
 declare var browser: {
+  permissions?: {
+    request: typeof chrome.permissions.request
+    contains: typeof chrome.permissions.contains
+    remove: typeof chrome.permissions.remove
+    getAll(): Promise<chrome.permissions.Permissions>
+    onRemoved: {
+      addListener(listener: (removed: chrome.permissions.Permissions) => void): void
+      removeListener(listener: (removed: chrome.permissions.Permissions) => void): void
+    }
+  }
   storage?: {
     local?: chrome.storage.StorageArea
     session?: chrome.storage.StorageArea

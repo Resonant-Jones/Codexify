@@ -15,6 +15,7 @@ import {
   CONNECTION_PROFILE_STORAGE_KEY,
   CONNECTION_SESSION_STORAGE_KEY,
   createChromeConnectionStorage,
+  matchesStoredRemoteActivation,
   type ChromeStorageAreaLike,
 } from "../chromeStorage"
 
@@ -42,6 +43,7 @@ function createChromeStorageAreaMock(): {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
@@ -291,6 +293,139 @@ describe("connection profile", () => {
     await expect(storage.load()).resolves.toEqual(second)
     await expect(storage.loadRemoteSession(second)).resolves.toEqual(credential)
     await expect(storage.loadRemoteSession({ ...second, connectionId: first.connectionId })).resolves.toBeNull()
+  })
+
+  it("keeps accepted Safari attempts in their exact trusted session across popup views", async () => {
+    const origin = "https://fixture.example.test:9443"
+    vi.stubEnv("MODE", "safari-desktop")
+    vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", origin)
+    let unlocked: Promise<unknown> = Promise.resolve()
+    const request = vi.fn((_key: string, operation: () => Promise<unknown>) => {
+      const next = unlocked.then(operation)
+      unlocked = next.catch(() => undefined)
+      return next
+    })
+    vi.stubGlobal("navigator", { locks: { request } })
+    const local = createChromeStorageAreaMock()
+    const session = createChromeStorageAreaMock()
+    const first = createChromeConnectionStorage(local.area, session.area)
+    const reopened = createChromeConnectionStorage(local.area, session.area)
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: origin, sessionUserId: "account-a",
+      sessionExpiresAt: Math.floor(Date.now() / 1000) + 300,
+    })
+    const credential = {
+      backendBaseUrl: origin, userId: profile.sessionUserId,
+      token: placeholderCredential(), expiresAt: profile.sessionExpiresAt,
+    }
+    await first.save(profile, credential, null)
+    const original = {
+      threadId: 7, taskId: "task-old", requestId: "request-old", turnId: "turn-old",
+      acceptanceStatus: "accepted_degraded", acceptanceWarnings: ["omit warning"],
+      messagesUrl: "/omit/discovery", traceUrl: "/omit/trace",
+    }
+    const latest = { ...original, taskId: "task-latest", requestId: "request-latest" }
+    const otherThread = { ...original, threadId: 8, taskId: "task-other", requestId: "request-other" }
+    await first.savePendingReceipt!(profile, original)
+    await Promise.all([
+      reopened.savePendingReceipt!(profile, latest),
+      first.savePendingReceipt!(profile, otherThread),
+      first.clearPendingReceipt!(profile, original),
+    ])
+    const recovered = await reopened.loadPendingReceipt!(profile, 7)
+    expect(recovered).toEqual({ ...latest, acceptanceWarnings: [], messagesUrl: null, traceUrl: null })
+    expect((await first.loadPendingReceipt!(profile, 8))?.taskId).toBe("task-other")
+    expect(JSON.stringify(local.read())).not.toContain("request-latest")
+    expect(JSON.stringify(session.read())).not.toContain("/omit/")
+    const clock = vi.spyOn(Date, "now").mockReturnValue(profile.sessionExpiresAt * 1000)
+    try {
+      await expect(first.loadPendingReceipt!(profile, 7)).resolves.toBeNull()
+      await expect(first.savePendingReceipt!(profile, original)).rejects.toThrow(/session/)
+    } finally {
+      clock.mockRestore()
+    }
+    for (const other of [
+      { ...profile, sessionUserId: "account-b" }, { ...profile, connectionId: "other-activation" },
+      { ...profile, backendBaseUrl: "https://fixture.example.test:8443" },
+      { ...profile, sessionExpiresAt: profile.sessionExpiresAt + 1 },
+    ]) {
+      await expect(first.loadPendingReceipt!(other, 7)).resolves.toBeNull()
+      await expect(first.savePendingReceipt!(other, original)).rejects.toThrow(/session/)
+      await first.clearPendingReceipt!(other, latest)
+    }
+    expect((await reopened.loadPendingReceipt!(profile, 7))?.requestId).toBe("request-latest")
+    const next = createRemoteConnectionProfile({ ...profile, connectionId: "new-activation" })
+    await reopened.save(next, credential, profile.connectionId)
+    await expect(first.loadPendingReceipt!(profile, 7)).resolves.toBeNull()
+    await expect(reopened.loadPendingReceipt!(next, 7)).resolves.toBeNull()
+    await reopened.savePendingReceipt!(next, latest)
+    await first.clearRemoteSession(profile.connectionId)
+    expect((await reopened.loadPendingReceipt!(next, 7))?.requestId).toBe("request-latest")
+    await reopened.clearRemoteSession(next.connectionId)
+    await expect(first.loadPendingReceipt!(next, 7)).resolves.toBeNull()
+    await expect(first.savePendingReceipt!(next, latest)).rejects.toThrow(/session/)
+    expect(session.read()).toEqual({})
+  })
+
+  it("retires a Safari activation before logout and finishes interrupted cleanup on reopening", async () => {
+    const origin = "https://fixture.example.test:9443"
+    vi.stubEnv("MODE", "safari-desktop")
+    vi.stubEnv("VITE_SAFARI_PRIVATE_ORIGIN", origin)
+    const local = createChromeStorageAreaMock()
+    const session = createChromeStorageAreaMock()
+    const onChanged = {
+      addListener: vi.fn<(listener: chrome.storage.StorageChangeListener) => void>(),
+      removeListener: vi.fn(),
+    }
+    vi.stubGlobal("browser", { storage: { local: local.area, session: session.area, onChanged } })
+    const original = createChromeConnectionStorage()
+    const reopened = createChromeConnectionStorage()
+    const profile = createRemoteConnectionProfile({
+      backendBaseUrl: origin, sessionUserId: "account-a", sessionExpiresAt: Math.floor(Date.now() / 1000) + 300,
+    })
+    const credential = {
+      backendBaseUrl: origin, userId: profile.sessionUserId,
+      token: placeholderCredential(), expiresAt: profile.sessionExpiresAt,
+    }
+    await original.save(profile, credential, null)
+    await expect(matchesStoredRemoteActivation(profile, credential)).resolves.toBe(true)
+    const invalidated = vi.fn()
+    const stop = reopened.watchInvalidation!(invalidated)
+    vi.mocked(session.area.set).mockClear()
+    const retiring = original.beginRemoteDisconnect!(profile.connectionId)
+    // Safari received the storage call during the initiating gesture.
+    expect(session.area.set).toHaveBeenCalledTimes(1)
+    const [key, flag] = Object.entries(vi.mocked(session.area.set).mock.calls[0][0])[0]
+    expect(flag).toBe(true)
+    expect(local.read()[key]).toBeUndefined()
+    const listener = onChanged.addListener.mock.calls[0][0]
+    listener({ [key]: { newValue: flag } }, "session")
+    expect(invalidated).toHaveBeenCalledExactlyOnceWith(profile.connectionId)
+    listener({ [key]: { oldValue: flag } }, "session")
+    expect(invalidated).toHaveBeenCalledTimes(1)
+    stop()
+    expect(onChanged.removeListener).toHaveBeenCalledWith(listener)
+    await retiring
+    await expect(reopened.isRemoteDisconnectPending!(profile.connectionId)).resolves.toBe(true)
+    await expect(reopened.loadRemoteSession(profile)).resolves.toBeNull()
+    await expect(matchesStoredRemoteActivation(profile, credential)).resolves.toBe(false)
+    await expect(matchesStoredRemoteActivation(profile, credential, true)).resolves.toBe(true)
+    await expect(matchesStoredRemoteActivation({ ...profile, connectionId: "other" }, credential, true)).resolves.toBe(false)
+    await expect(original.save(profile, credential, profile.connectionId)).rejects.toThrow(/disconnecting/)
+    vi.mocked(session.area.remove).mockRejectedValueOnce(new Error("cleanup interrupted"))
+    await expect(reopened.clearRemoteSession(profile.connectionId)).rejects.toThrow(/interrupted/)
+    await expect(reopened.isRemoteDisconnectPending!(profile.connectionId)).resolves.toBe(true)
+    await reopened.clear(profile.connectionId)
+    await expect(reopened.isRemoteDisconnectPending!(profile.connectionId)).resolves.toBe(false)
+    await expect(matchesStoredRemoteActivation(profile, credential, true)).resolves.toBe(false)
+    expect(session.read()).toEqual({})
+    const next = createRemoteConnectionProfile({ ...profile, connectionId: "new-activation" })
+    await reopened.save(next, credential, null)
+    await original.beginRemoteDisconnect!(profile.connectionId)
+    await expect(matchesStoredRemoteActivation(next, credential)).resolves.toBe(true)
+    await original.clear(profile.connectionId)
+    await expect(reopened.isRemoteDisconnectPending!(profile.connectionId)).resolves.toBe(false)
+    await expect(matchesStoredRemoteActivation(next, credential)).resolves.toBe(true)
   })
 
   it("clears a newly stored token if writing the active profile fails", async () => {
