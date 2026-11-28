@@ -23,13 +23,76 @@ export type ImportedWidget =
   | ImportedChart
   | ImportedSpotifyWidget
   | ImportedCitation
+  | ImportedChecklist
+  | { kind: "entity"; label: string; category: string; description: string }
   | { kind: "layout"; root: ImportedLayoutNode }
   | { kind: "equation"; formula: string }
   | { kind: "unavailable"; description: string };
 
 type ImportedAnchor = { original: string; widget: ImportedWidget };
 type ArchivedSource = { label: string; href: string };
-type ImportedCitation = { kind: "citation"; sources: ArchivedSource[] };
+type ImportedCitation = {
+  kind: "citation";
+  sources: ArchivedSource[];
+  missing: number;
+  searchResults: ArchivedSource[];
+};
+type ImportedChecklist = {
+  kind: "checklist";
+  title: string;
+  badge: string;
+  copyLabel: string;
+  items: { label: string; checked: boolean }[];
+};
+
+const checklistStart = /^ {0,3}<box border radius="lg" padding=\{3\} gap=\{3\}>\r?\n/gmu;
+const checklistEnd = /^[ \t]*<\/box>[ \t]*(?=\r?$)/mu;
+const checklistBody = new RegExp([
+  String.raw`^[ \t]*<row align="center" justify="between">\s+\*\*([^*\r\n<>]{1,140})\*\*\s+<badge>([^<>\r\n]{1,80})</badge>\s+</row>\s+`,
+  String.raw`\{@body const controls=(\[[^\r\n]{1,6000}\])\}\s+`,
+  String.raw`\{@body const \[checked,setChecked\]=DIL\.useState\(controls\.map\(x=>x\[1\]\)\)\}\s+`,
+  String.raw`\{#each controls as item,i\}\s+<checkbox key=\{i\} checked=\{checked\[i\]\} onChange=\{v=>setChecked\(old=>old\.map\(\(x,j\)=>j===i\?v:x\)\)\} lineThrough=\{false\}>\{item\[0\]\}</checkbox>\s+\{/each\}\s+`,
+  String.raw`<button color="primary" variant="outline" block onClick=\{\(\)=>GenUI\.copy\(controls\.filter\(\(x,i\)=>checked\[i\]\)\.map\(x=>"• "\+x\[0\]\)\.join\("\\n"\)\)\}><icon name="copy" size="sm"/> ([^<>\r\n]{1,100})</button>\s*$`,
+].join(""), "u");
+
+function readChecklist(body: string): ImportedChecklist | undefined {
+  const match = checklistBody.exec(body);
+  if (!match) return;
+  const [, title, badge, rawItems, copyLabel] = match;
+  // Recognize only this archived checklist template. Read JSON data, never the action code.
+  let items: unknown;
+  try { items = JSON.parse(rawItems); } catch { return; }
+  if (!Array.isArray(items) || !items.length || items.length > 30) return;
+  if (!items.every((item) => Array.isArray(item) && item.length === 2 &&
+    typeof item[0] === "string" && item[0].trim() && item[0].length <= 200 &&
+    typeof item[1] === "boolean")) return;
+  return {
+    kind: "checklist", title: title.trim(), badge: badge.trim(), copyLabel: copyLabel.trim(),
+    items: items.map(([label, checked]) => ({ label, checked })),
+  };
+}
+
+function replaceImportedChecklists(
+  markdown: string,
+  replace: (source: string, widget: ImportedChecklist) => string,
+): string {
+  let offset = 0;
+  let result = "";
+  for (const match of markdown.matchAll(checklistStart)) {
+    if (match.index < offset) continue;
+    const start = match.index + match[0].length;
+    const candidate = markdown.slice(start, start + 8000);
+    const end = checklistEnd.exec(candidate);
+    if (!end) continue;
+    const blockEnd = start + end.index + end[0].length;
+    if (blockEnd < markdown.length && !/^[\r\n]/u.test(markdown.slice(blockEnd, blockEnd + 1))) continue;
+    const widget = readChecklist(candidate.slice(0, end.index));
+    if (!widget) continue;
+    result += markdown.slice(offset, match.index) + replace(markdown.slice(match.index, blockEnd), widget);
+    offset = blockEnd;
+  }
+  return result + markdown.slice(offset);
+}
 
 export type ImportedIntelligentUi = {
   markdown: string;
@@ -130,30 +193,49 @@ function readWidget(payload: string, reference?: Record<string, unknown>): Impor
   };
 }
 
-function readArchivedCitations(dil?: Record<string, unknown>): Map<string, ArchivedSource> {
-  const result = new Map<string, ArchivedSource>();
+function readArchivedSource(value: Record<string, unknown> | undefined): ArchivedSource | undefined {
+  const href = string(value?.url, 3000);
+  if (!/^https?:\/\//iu.test(href) || href.length >= 3000) return;
+  try {
+    const url = new URL(href);
+    if (!url.username && !url.password) return { href: url.href, label: string(value?.title) || url.hostname };
+  } catch { /* A malformed address has no actionable citation. */ }
+}
+
+function readArchivedCitations(original?: Record<string, unknown>, dil?: Record<string, unknown>) {
+  const byId = new Map<string, ArchivedSource>();
+  const searchResults = new Map<string, ArchivedSource>();
   const results = record(record(record(dil?.appData)?.opGenui)?.componentResults);
   for (const value of Object.values(results ?? {})) {
     const component = record(value);
     const sources = record(component?.state)?.items;
     if (component?.componentName !== "Cite" || component.status !== "resolved" || !Array.isArray(sources)) continue;
     for (const entry of sources) {
-      const source = record(entry);
-      const id = string(source?.ref_id);
-      const href = string(source?.url, 3000);
-      if (!id || !/^https?:\/\//u.test(href)) continue;
-      try {
-        const url = new URL(href);
-        if (!url.username && !url.password) {
-          result.set(id, { href: url.href, label: string(source?.title) || url.hostname });
-        }
-      } catch { /* A malformed address has no actionable citation. */ }
+      const raw = record(entry);
+      const id = string(raw?.ref_id);
+      const item = readArchivedSource(raw);
+      if (id && item) byId.set(id, item);
     }
   }
-  return result;
+  const groups = original?.search_result_groups;
+  if (Array.isArray(groups)) {
+    for (const group of groups.slice(0, 50)) {
+      const entries = record(group)?.entries;
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries.slice(0, 50)) {
+        const raw = record(entry);
+        const item = readArchivedSource(raw);
+        if (!item) continue;
+        const id = string(raw?.ref_id);
+        if (id && !byId.has(id)) byId.set(id, item);
+        if (searchResults.size < 50) searchResults.set(item.href, item);
+      }
+    }
+  }
+  return { byId, searchResults: [...searchResults.values()] };
 }
 
-/** Read the archived source as data. DIL programs and widget actions are never projected. */
+/** Read archived components as data. Only Codexify-owned controls may handle interaction. */
 export function readImportedIntelligentUi(
   content: string,
   role: string,
@@ -168,9 +250,10 @@ export function readImportedIntelligentUi(
   const hasFallback = typeof fallback === "string" && Boolean(fallback.trim());
   const markdown = hasFallback ? fallback : content;
   const marker = /\uE200genui\uE202([^\uE200\uE201]*)\uE201|〖genui\|([^〖〗]*)〗/gu;
-  const citations = /<Cite\s+ref=(["'])(turn\d+[a-z]+\d+)\1\s*\/>|\uE200cite\uE202([^\uE200\uE201]*)\uE201/gu;
+  const citations = /<Cite\s+ref=(["'])(turn\d+[a-z]+\d+)\1\s*\/>|<Cite\s+refs=\{(\[\s*"turn\d+[a-z]+\d+"(?:\s*,\s*"turn\d+[a-z]+\d+"){0,24}\s*\])\}\s*\/>|\uE200cite\uE202([^\uE200\uE201]*)\uE201/gu;
+  const entities = /<Entity\s+category="([a-z_]{1,40})"\s+value="([^"<>\r\n]{1,260})"(?:\s+disambig="([^"<>\r\n]{1,300})")?\s*\/>/gu;
   if (!dil && !marker.test(markdown) && !citations.test(markdown) &&
-    !markdown.includes("<Link") && !hasImportedLayoutMarkup(markdown)) return undefined;
+    !markdown.includes("<Entity") && !markdown.includes("<Link") && !hasImportedLayoutMarkup(markdown)) return undefined;
   marker.lastIndex = 0;
   citations.lastIndex = 0;
 
@@ -196,16 +279,22 @@ export function readImportedIntelligentUi(
     anchors.push({ original: restored, widget });
     return `${tokenPrefix}${index}\uE211`;
   };
-  const withWidgets = replaceImportedSpotifyMarkup(markdown, replace).replace(
+  const withChecklists = replaceImportedChecklists(markdown, replace);
+  const withWidgets = replaceImportedSpotifyMarkup(withChecklists, replace).replace(
     marker,
     (source: string, privatePayload?: string, bracketedPayload?: string) =>
       replace(source, readWidget(privatePayload ?? bracketedPayload ?? "", references.get(source))),
-  );
-  const citationSources = readArchivedCitations(dil);
-  const withCitations = withWidgets.replace(citations, (source: string, _quote?: string, inlineId?: string, fallbackIds?: string) => {
-    const ids = inlineId ? [inlineId] : (fallbackIds ?? "").split("\uE202");
-    const matched = ids.map((id) => citationSources.get(id)).filter((item) => item !== undefined);
-    return replace(source, { kind: "citation", sources: matched });
+  ).replace(entities, (source: string, category: string, label: string, description = "") =>
+    replace(source, { kind: "entity", category, label, description }));
+  let archivedCitations: ReturnType<typeof readArchivedCitations> | undefined;
+  const withCitations = withWidgets.replace(citations, (
+    source: string, _quote?: string, inlineId?: string, list?: string, fallbackIds?: string,
+  ) => {
+    const { byId, searchResults } = archivedCitations ??= readArchivedCitations(original, dil);
+    const ids = [...new Set<string>(inlineId ? [inlineId] : list ? JSON.parse(list) : (fallbackIds ?? "").split("\uE202"))];
+    const matched = ids.map((id) => byId.get(id)).filter((item) => item !== undefined);
+    const missing = ids.length - matched.length;
+    return replace(source, { kind: "citation", sources: matched, missing, searchResults: missing ? searchResults : [] });
   });
   const projected = replaceImportedLayoutMarkup(withCitations, (source, root) => replace(source, { kind: "layout", root }));
   return dil || anchors.length ? { tokenPrefix, anchors, markdown: projected } : undefined;

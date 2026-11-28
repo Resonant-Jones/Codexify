@@ -320,3 +320,94 @@ it("renders archived rows, statistics and citations while preserving genuine cod
   expect(container.querySelector("pre code")?.textContent?.trim()).toBe(example);
   expect(screen.getByText(source, { selector: "code:not(pre code)" })).toBeInTheDocument();
 });
+
+const importedChecklist = [
+  '<box border radius="lg" padding={3} gap={3}>',
+  '  <row align="center" justify="between">',
+  "    **Suggested viewing setup**",
+  "    <badge>Parent-controlled</badge>",
+  "  </row>",
+  '  {@body const controls=[["Approved channels/videos only",true],["Autoplay disabled",false]]}',
+  '  {@body const [checked,setChecked]=DIL.useState(controls.map(x=>x[1]))}',
+  '  {#each controls as item,i}',
+  '    <checkbox key={i} checked={checked[i]} onChange={v=>setChecked(old=>old.map((x,j)=>j===i?v:x))} lineThrough={false}>{item[0]}</checkbox>',
+  '  {/each}',
+  '  <button color="primary" variant="outline" block onClick={()=>GenUI.copy(controls.filter((x,i)=>checked[i]).map(x=>"• "+x[0]).join("\\n"))}><icon name="copy" size="sm"/> Copy viewing rules</button>',
+  "</box>",
+].join("\n");
+
+it("restores an archived checklist with local toggles and user-initiated copy", async () => {
+  const clipboard = vi.fn().mockResolvedValue(undefined);
+  const clipboardProperty = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
+  try {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+      id: 1, role: "assistant", content: "Before\n\n" + importedChecklist + "\n\nAfter",
+      metadata: { origin: "chatgpt_import" },
+    }] } });
+    render(<Transcript />);
+    const checklist = await screen.findByRole("group", { name: "Suggested viewing setup" });
+    const onlyApproved = within(checklist).getByRole("checkbox", { name: "Approved channels/videos only" });
+    const autoplay = within(checklist).getByRole("checkbox", { name: "Autoplay disabled" });
+    expect(onlyApproved).toBeChecked();
+    expect(autoplay).not.toBeChecked();
+    expect(clipboard).not.toHaveBeenCalled();
+    fireEvent.click(onlyApproved);
+    expect(within(checklist).getByRole("button", { name: "Copy viewing rules" })).toBeDisabled();
+    fireEvent.click(autoplay);
+    fireEvent.click(within(checklist).getByRole("button", { name: "Copy viewing rules" }));
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith("• Autoplay disabled");
+    expect(await within(checklist).findByRole("status")).toHaveTextContent("Copied");
+    expect(checklist).not.toHaveTextContent("{@body");
+    expect(screen.getByText("Before")).toBeInTheDocument();
+    expect(screen.getByText("After")).toBeInTheDocument();
+  } finally {
+    if (clipboardProperty) Object.defineProperty(navigator, "clipboard", clipboardProperty);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("keeps archived examples literal and never mounts unrecognized checkbox actions", async () => {
+  const modified = importedChecklist.replace("GenUI.copy", "anotherAction");
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, role: "assistant", content: "\x60\x60\x60text\n" + importedChecklist + "\n\x60\x60\x60\n\n" + modified,
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+  const { container } = render(<Transcript />);
+  await screen.findAllByText(/anotherAction/);
+  expect(container.querySelector("pre code")?.textContent?.trim()).toBe(importedChecklist);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy viewing rules" })).toBeNull();
+});
+
+it("renders typed entities and resolves only exact citation refs, keeping unmatched search results separate", async () => {
+  const entity = '<Entity category="organization" value="Technology Connections" disambig="Video channel"/>';
+  const cite = '<Cite refs={["turn310009search1","turn310009search6","turn310009search7"]}/>';
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, role: "assistant",
+    content: ["- **" + entity + "**: Context.", "", "Playback matters. " + cite, "", "Literal: \x60" + entity + "\x60 \x60" + cite + "\x60"].join("\n"),
+    metadata: { origin: "chatgpt_import", raw_message: { metadata: {
+      search_result_groups: [{ entries: [
+        { title: "Archived result without ref", url: "https://example.com/archived" },
+        { title: "Exact first result", url: "https://example.com/first", ref_id: "turn310009search1" },
+        { title: "Exact second result", url: "https://example.com/second", ref_id: "turn310009search7" },
+        { title: "Unavailable link", url: "https://user:pass@example.com/private", ref_id: "turn310009search6" },
+      ] }],
+    } } },
+  }] } });
+  render(<Transcript />);
+  const label = await screen.findByText("Technology Connections");
+  expect(label).toHaveAttribute("data-archived-entity", "organization");
+  expect(label).toHaveAttribute("title", "organization: Video channel");
+  expect(label.closest("strong")?.parentElement).toHaveTextContent("Technology Connections: Context.");
+  expect(screen.getByRole("link", { name: "Exact first result" })).toHaveAttribute("href", "https://example.com/first");
+  expect(screen.getByRole("link", { name: "Exact second result" })).toHaveAttribute("href", "https://example.com/second");
+  expect(screen.getByText("Source link unavailable")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Archived result without ref" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Archived search results" }));
+  expect(screen.getByText("Search results saved with this reply, not matched to this citation.")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Archived result without ref" })).toHaveAttribute("href", "https://example.com/archived");
+  expect(screen.queryByRole("link", { name: "Unavailable link" })).toBeNull();
+  expect(screen.getByText(entity, { selector: "code" })).toBeInTheDocument();
+  expect(screen.getByText(cite, { selector: "code" })).toBeInTheDocument();
+});
