@@ -1,5 +1,5 @@
 import { useId, useState, type CSSProperties } from "react";
-import { ChartNoAxesCombined, CircleDot, HandHeart, HeartHandshake, MapPin, MoonStar, Sigma, Sun } from "lucide-react";
+import { ChartNoAxesCombined, CircleDot, Copy, HandHeart, HeartHandshake, MapPin, MoonStar, Sigma, Sun } from "lucide-react";
 import type { ImportedChart, ImportedWidget } from "./importedIntelligentUi";
 import { ImportedSpotifyPlayer } from "./ImportedSpotifyPlayer";
 import { SpotifyPlaylist } from "./ImportedSpotifyCards";
@@ -154,20 +154,88 @@ function ImportedChartCard({ chart }: { chart: ImportedChart }) {
   );
 }
 
+function ImportedChecklistCard({ widget }: { widget: Extract<ImportedWidget, { kind: "checklist" }> }) {
+  const titleId = useId();
+  const [checked, setChecked] = useState(() => widget.items.map((item) => item.checked));
+  const [status, setStatus] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(widget.items.flatMap(({ label }, index) => checked[index] ? ["• " + label] : []).join("\n"));
+      setStatus("Copied");
+    } catch {
+      setStatus("Could not copy");
+    }
+  };
+  return (
+    <span role="group" aria-labelledby={titleId} className="imported-layout-card not-prose my-3 inline-grid w-full min-w-0 gap-3 rounded-2xl p-3 align-top sm:p-4">
+      <span className="flex flex-wrap items-center justify-between gap-2">
+        <strong id={titleId}>{widget.title}</strong>
+        <span className="rounded-full border border-[var(--panel-border)] px-2 py-0.5 text-xs">{widget.badge}</span>
+      </span>
+      {widget.items.map(({ label }, index) => (
+        <label key={index} className="flex items-start gap-2">
+          <input type="checkbox" checked={checked[index]} className="mt-1"
+            onChange={(event) => {
+              const next = event.target.checked;
+              setChecked((current) => current.map((value, i) => i === index ? next : value));
+              setStatus("");
+            }} />
+          <span>{label}</span>
+        </label>
+      ))}
+      <button type="button" onClick={() => void copy()} disabled={!checked.some(Boolean)}
+        className="inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--panel-border)] p-2 text-sm hover:bg-[var(--panel-bg)] disabled:opacity-50">
+        <Copy aria-hidden="true" className="size-4" />{widget.copyLabel}
+      </button>
+      {status && <span role="status" className="text-xs text-[var(--muted)]">{status}</span>}
+    </span>
+  );
+}
+
+function ImportedCitationLinks({ widget }: { widget: Extract<ImportedWidget, { kind: "citation" }> }) {
+  const [open, setOpen] = useState(false);
+  const resultsId = useId();
+  return (
+    <span className="not-prose ml-1 inline-flex max-w-full flex-wrap gap-1 align-baseline text-[11px] text-[var(--muted)]">
+      {widget.sources.map(({ label, href }, index) => (
+        <a key={index} href={href} title={label} target="_blank" rel="noopener noreferrer"
+          className="max-w-48 truncate rounded-full border border-[var(--panel-border)] px-1.5 hover:underline">
+          {label}
+        </a>
+      ))}
+      {widget.missing > 0 && <span className="rounded-full border border-[var(--panel-border)] px-1.5">
+        {widget.missing === 1 ? "Source link unavailable" : `${widget.missing} source links unavailable`}
+      </span>}
+      {widget.searchResults.length > 0 && (
+        <span className="inline-flex max-w-full flex-wrap gap-1">
+          <button type="button" aria-expanded={open} aria-controls={resultsId}
+            onClick={() => setOpen(!open)}
+            className="rounded-full border border-[var(--panel-border)] px-1.5 hover:underline">
+            Archived search results
+          </button>
+          <span id={resultsId} hidden={!open} className="w-full">
+            {open && <>
+              <span className="block">Search results saved with this reply, not matched to this citation.</span>
+              {widget.searchResults.map(({ label, href }) => (
+                <a key={href} className="block break-words underline" href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+              ))}
+            </>}
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function ImportedIntelligentWidget({ widget }: { widget: ImportedWidget }) {
   if (widget.kind === "chart") return <ImportedChartCard chart={widget} />;
   if (widget.kind === "layout") return <span>Archived layout unavailable</span>;
-  if (widget.kind === "citation") {
-    return (
-      <span className="not-prose ml-1 inline-flex max-w-full flex-wrap gap-1 align-baseline text-[11px] text-[var(--muted)]">
-        {widget.sources.length ? widget.sources.map(({ label, href }, index) => (
-          <a key={index} href={href} title={label} target="_blank" rel="noopener noreferrer"
-            className="max-w-48 truncate rounded-full border border-[var(--panel-border)] px-1.5 hover:underline">
-            {label}
-          </a>
-        )) : <span className="rounded-full border border-[var(--panel-border)] px-1.5">Source link unavailable</span>}
-      </span>
-    );
+  if (widget.kind === "checklist") return <ImportedChecklistCard widget={widget} />;
+  if (widget.kind === "citation") return <ImportedCitationLinks widget={widget} />;
+  if (widget.kind === "entity") {
+    const category = widget.category.replaceAll("_", " ");
+    return <span data-archived-entity={widget.category} title={widget.description ? `${category}: ${widget.description}` : category}
+      className="rounded-sm underline decoration-dotted underline-offset-2">{widget.label}</span>;
   }
   if (widget.kind === "spotify-playlist") return <SpotifyPlaylist playlist={widget} />;
   if (widget.kind === "spotify-link") return <ImportedSpotifyPlayer link={widget} />;
