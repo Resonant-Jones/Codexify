@@ -161,6 +161,8 @@ mainline verification before the first Stage 1 implementation Task Spec.
 
 112. [[112-trusted-worker-account-bound-dispatch|ADR-112 Trusted Worker Account-Bound Dispatch]] — Accepted 2026-11-13 by Resonant Jones. The original decision selects Guardian-verified in-process Command Bus dispatch for the trusted Private Preview GitHub/Notion read-only pilot. The 2026-11-25 [continuity amendments](#ratified-guardian-continuity-amendments) reuse this binding for independently authorized Recall. Requires canonical accepted-work ownership, live attempt/account/connection authorization, unchanged policy/idempotency/audit and cross-account isolation; queue IDs and operator keys are not account authority. Accepted-chat binding is PARTIAL, legacy sync binding is GAP. Does not implement dispatch, select worker bearer transport, authorize imported-history exposure or widen release support; HOLD unchanged.
 
+114. [[114-project-memory-ceiling-and-dispatch-policy|ADR-114 Project Memory Ceiling and Dispatch Policy]] — Accepted 2026-11-27 by Resonant Jones. Defines Global and Project-only memory ceilings on the canonical account-owned Project, preserves independent source and recall authority, and requires revision-bound revalidation for every provider dispatch. Implementation and activation require separate work and proof.
+
 ---
 
 ## ADR Graph

@@ -66,6 +66,13 @@ def database(monkeypatch):
         _drop_database(admin, name)
 
 
+@pytest.fixture
+def database_with_project_policy(database):
+    """The history reader loads the current ORM Project columns."""
+    command.upgrade(database[2], "8db7efa11401")
+    return database
+
+
 def seed_parent(url):
     with psycopg.connect(url) as conn:
         for account in (ACCOUNT, OTHER):
@@ -383,13 +390,13 @@ def test_assistant_requires_acceptance_and_never_upgrades_a_legacy_retry(databas
     [None, "replacement", "witness", "contradiction", "import", "thread", "project"],
 )
 def test_reader_screens_canonical_custody_before_fetching_excerpts(
-    database, monkeypatch, change
+    database_with_project_policy, monkeypatch, change
 ):
     from guardian.core import account_history_recall as recall
     from guardian.core.dependencies import RequestUserScope
     from guardian.workers.chat_embedding_worker import _update_embedding_status
 
-    url, migration_url, config = database
+    url, migration_url, config = database_with_project_policy
     thread, other_thread, legacy = seed_parent(url)
     command.upgrade(config, REVISION)
     pg = PgDB(url)

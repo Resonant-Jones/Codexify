@@ -266,3 +266,19 @@ def test_campaign_coding_claim_merge_joins_its_lineages_inside_the_current_head(
     assert len(matching) == 1, (
         f"{CAMPAIGN_CODING_CLAIM_MERGE} must be hosted by exactly one file, got {matching}"
     )
+
+
+def test_native_origin_project_policy_merge_preserves_published_parents():
+    config = Config(str(REPO_ROOT / "backend" / "alembic.ini"))
+    script = ScriptDirectory.from_config(config)
+    common = "e4b7c2d9a601"
+    parents = ("8db7efa11401", "f6d9b2c4a701")
+    merge = "b70a1d9e2c64"
+
+    assert script.get_revision(merge).down_revision == parents
+    for parent in parents:
+        assert script.get_revision(parent).down_revision == common
+
+    (head,) = script.get_heads()
+    lineage = {revision.revision for revision in script.walk_revisions(head=head)}
+    assert {merge, *parents} <= lineage
