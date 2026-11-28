@@ -1961,9 +1961,10 @@ def serve_signed_media(
     request: Request,
     file_path: str,
     sig: Optional[str] = Query(None),
+    exp: Optional[str] = Query(None),
 ):
     requested_path = "/" + str(Path("media") / file_path).replace("\\", "/")
-    if not verify_media_signature(requested_path, sig):
+    if not verify_media_signature(requested_path, sig, exp):
         raise HTTPException(status_code=401, detail="Invalid media signature")
 
     candidate = resolve_media_file(media_storage_path, file_path)

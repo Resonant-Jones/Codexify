@@ -6,14 +6,14 @@ import hashlib
 import os
 from datetime import datetime
 from typing import Any, Iterable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy.exc import IntegrityError
 
 from guardian.config.db_defaults import DEFAULT_PG_DSN
 from guardian.core import dependencies
 from guardian.core.db import GuardianDB, load_guardian_db_from_env
-from guardian.core.media_signing import sign_media_url
+from guardian.core.media_signing import MEDIA_EXP_QUERY_KEY, sign_media_url
 from guardian.core.storage import create_storage_from_env
 from guardian.db.models import MessageAudioAsset
 
@@ -451,7 +451,15 @@ def _signed_asset_url(url: str | None) -> tuple[str | None, int | None]:
         return _sign_with_storage_signer(candidate)
 
     # Local /media paths or local storage keys always use Guardian media signing.
-    return _sign_local_media_url(candidate), None
+    signed_url = _sign_local_media_url(candidate)
+    expiration_values = parse_qs(urlsplit(signed_url).query).get(
+        MEDIA_EXP_QUERY_KEY
+    )
+    try:
+        expires_at = int(expiration_values[0]) if expiration_values else None
+    except (TypeError, ValueError):
+        expires_at = None
+    return signed_url, expires_at
 
 
 def _serialize_asset(asset: MessageAudioAsset) -> dict[str, Any]:
