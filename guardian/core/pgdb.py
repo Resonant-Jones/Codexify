@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from time import monotonic
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 import psycopg
@@ -29,6 +30,20 @@ from psycopg.types.json import Json
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from guardian.core.db import (
+    MERGE_MESSAGE_METADATA_SQL,
+    NATIVE_ASSISTANT_ORIGIN_CUSTODY,
+    NATIVE_ORIGIN_CUSTODY_FIELD,
+    AssistantAcceptancePending,
+    _NativeMessageCreation,
+    _ordinary_native_user_creation,
+    apply_native_origin_assertion,
+    build_native_origin_assertion,
+    contains_reserved_origin,
+    find_conflicting_source_lineage,
+    resolve_authored_chat_turn,
+    strip_reserved_origin,
+)
 from guardian.db.models import (
     EventOutbox,
     InferenceModelOverride,
@@ -39,19 +54,6 @@ from guardian.db.models import (
 from guardian.services.openai_account_import import AccountImportError
 
 from .chat_db import ChatDB, validate_message_provenance
-from guardian.core.db import (
-    MERGE_MESSAGE_METADATA_SQL,
-    NATIVE_ASSISTANT_ORIGIN_CUSTODY,
-    NATIVE_ORIGIN_CUSTODY_FIELD,
-    _NativeMessageCreation,
-    _ordinary_native_user_creation,
-    apply_native_origin_assertion,
-    build_native_origin_assertion,
-    contains_reserved_origin,
-    find_conflicting_source_lineage,
-    resolve_authored_chat_turn,
-    strip_reserved_origin,
-)
 from .chat_postgres_deadline import (
     AcceptedDeadlineQueuePool,
     accepted_postgres_queries_active,
@@ -1877,6 +1879,30 @@ class PgDB(ChatDB):
             raise RuntimeError("Failed to insert chat message")
         return message_id
 
+    def has_conflicting_assistant_completion(
+        self, *, thread_id: int, turn_id: str, request_id: str, user_id: str
+    ) -> bool:
+        """Observe another accepted attempt's canonical assistant for this turn."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM chat_completion_attempts a
+                JOIN chat_messages m ON m.id = a.completed_message_id
+                JOIN chat_threads t ON t.id = a.thread_id
+                WHERE a.thread_id = %s AND a.turn_id = %s
+                  AND a.request_id <> %s AND a.accepted_at IS NOT NULL
+                  AND a.terminal_event_type IS NULL
+                  AND t.user_id = %s
+                  AND m.thread_id = t.id AND m.user_id = t.user_id
+                  AND m.role = 'assistant'
+                  AND (a.accepted_account_id IS NULL OR a.accepted_account_id = t.user_id)
+                LIMIT 1
+                """,
+                (thread_id, turn_id, request_id, user_id),
+            )
+            return cur.fetchone() is not None
+
     def create_assistant_message_for_completion_attempt(
         self,
         *,
@@ -1889,6 +1915,7 @@ class PgDB(ChatDB):
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
+        acknowledgement_retry_until: float | None = None,
     ) -> tuple[int, bool]:
         """Persist a successful assistant and bind it to its attempt atomically.
 
@@ -1917,6 +1944,23 @@ class PgDB(ChatDB):
         ):
             raise ValueError("Completion task identity is incomplete")
         with self.conversation_transaction():
+            if acknowledgement_retry_until is not None:
+                # Shorten lock and statement waits on retries while preserving
+                # the enclosing accepted-task resource limits.
+                milliseconds = int((acknowledgement_retry_until - monotonic()) * 1000)
+                if milliseconds < 1:
+                    raise TimeoutError("Assistant acceptance retry window elapsed")
+                with self._connect() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT set_config(name,
+                            LEAST(COALESCE(NULLIF(setting::bigint, 0), %s), %s)::text,
+                            true)
+                        FROM pg_settings
+                        WHERE name IN ('statement_timeout', 'lock_timeout')
+                        """,
+                        (milliseconds, milliseconds),
+                    )
             owner = self._lock_message_thread_owner(thread_id)
             if user_id is not None and user_id != owner:
                 raise ValueError("Completion account does not own the canonical thread")
@@ -1952,7 +1996,9 @@ class PgDB(ChatDB):
                         "Completion attempt already has a failure or cancellation outcome"
                     )
                 if attempt["accepted_at"] is None:
-                    raise ValueError("Completion attempt lacks durable acceptance")
+                    raise AssistantAcceptancePending(
+                        "Completion attempt lacks durable acceptance"
+                    )
                 if attempt["completed_message_id"] is not None:
                     existing_message_id = int(attempt["completed_message_id"])
                     with self._connect() as conn:
@@ -1975,6 +2021,22 @@ class PgDB(ChatDB):
                                     "Completion attempt points to no assistant in its thread"
                                 )
                     return existing_message_id, True
+                # The thread lock serializes canonical assistant writers on
+                # this turn. An intervening completion cannot be rebound.
+                if self.has_conflicting_assistant_completion(
+                    thread_id=thread_id,
+                    turn_id=turn_id,
+                    request_id=request_id,
+                    user_id=owner,
+                ):
+                    raise ValueError("Another accepted attempt completed this turn")
+            if acknowledgement_retry_until is not None:
+                if monotonic() >= acknowledgement_retry_until:
+                    raise TimeoutError("Assistant acceptance retry window elapsed")
+                if attempt is None:
+                    raise ValueError(
+                        "Assistant acceptance retry lost its durable attempt"
+                    )
             # The attempt exists, its identity matches, and it carries no
             # failure or cancellation outcome, so this transaction is about to
             # establish the exact attempt-to-message binding. That binding is

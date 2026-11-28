@@ -67,6 +67,10 @@ class AuthoredChatTurn:
     has_receipt: bool
 
 
+class AssistantAcceptancePending(ValueError):
+    """The exact attempt is still awaiting the producer's durable acknowledgement."""
+
+
 class StaleChatTurnError(ValueError):
     """The selected turn is no longer eligible for ordinary-chat acceptance."""
 

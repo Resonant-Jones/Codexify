@@ -378,8 +378,12 @@ def test_assistant_requires_acceptance_and_never_upgrades_a_legacy_retry(databas
         repo._sa_engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [None, "replacement", "witness", "contradiction", "import", "thread", "project"],
+)
 def test_reader_screens_canonical_custody_before_fetching_excerpts(
-    database, monkeypatch
+    database, monkeypatch, change
 ):
     from guardian.core import account_history_recall as recall
     from guardian.core.dependencies import RequestUserScope
@@ -461,46 +465,98 @@ def test_reader_screens_canonical_custody_before_fetching_excerpts(
             thread, "user", "native-looking other account", user_id=OTHER
         )
         fetch = recall._select_message_excerpts
-        excerpt_ids = []
+        returned_ids = set()
+        screened_ids = set()
 
-        def observe(session, *, account, message_ids):
-            excerpt_ids.extend(message_ids)
+        def observe(session, **kwargs):
+            screened_ids.update(row["message_id"] for row in kwargs["candidates"])
             assert session.execute(text("SHOW transaction_isolation")).scalar_one() == (
-                "repeatable read"
+                "read committed"
             )
-            assert (
-                session.execute(text("SHOW transaction_read_only")).scalar_one() == "on"
-            )
-            # A legitimate edit after screening must not be paired with the
-            # earlier read's provenance or query snapshot.
+            # Commit on a different connection after screening and before the
+            # content-bearing statement. No timing-dependent sleep is needed.
             with psycopg.connect(url) as conn:
-                conn.execute(
-                    "UPDATE chat_messages SET content = 'Newer text' WHERE id = %s",
-                    (native,),
-                )
-            return fetch(session, account=account, message_ids=message_ids)
+                if change == "replacement":
+                    conn.execute("DELETE FROM chat_messages WHERE id=%s", (native,))
+                    conn.execute(
+                        "INSERT INTO chat_messages(id,thread_id,user_id,role,content) "
+                        "VALUES (%s,%s,%s,'user','native-looking replacement')",
+                        (native, thread, ACCOUNT),
+                    )
+                elif change == "witness":
+                    conn.execute(
+                        "DELETE FROM chat_completion_attempts WHERE request_id='request-exact'"
+                    )
+                elif change == "contradiction":
+                    conn.execute(
+                        "INSERT INTO chat_completion_attempts"
+                        "(request_id,backend_task_id,turn_id,thread_id,accepted_at,completed_message_id) "
+                        "VALUES ('new-request','new-task','new-turn',%s,now(),%s)",
+                        (thread, exact),
+                    )
+                elif change == "import":
+                    conn.execute(
+                        "UPDATE chat_messages SET extra_meta=extra_meta || %s WHERE id=%s",
+                        (
+                            Jsonb(
+                                {
+                                    "origin": "chatgpt_import",
+                                    "source_message_id": "changed",
+                                }
+                            ),
+                            native,
+                        ),
+                    )
+                elif change == "thread":
+                    conn.execute(
+                        "UPDATE chat_threads SET modeling_excluded=true WHERE id=%s",
+                        (thread,),
+                    )
+                elif change == "project":
+                    conn.execute(
+                        "UPDATE projects SET user_id=%s WHERE id=%s", (OTHER, project)
+                    )
+            rows = fetch(session, **kwargs)
+            returned_ids.update(rows)
+            return rows
 
         monkeypatch.setattr(recall, "_select_message_excerpts", observe)
-        with pg._sa_session() as session:
-            result = recall.search_account_history(
-                session,
-                principal=RequestUserScope(user_id=ACCOUNT, account_id=ACCOUNT),
-                project_id=project,
-                query="native-looking",
-            )
-        assert set(excerpt_ids) == {native, exact}
-        assert set(excerpt_ids).isdisjoint(
+
+        def search():
+            with pg._sa_session() as session:
+                return recall.search_account_history(
+                    session,
+                    principal=RequestUserScope(user_id=ACCOUNT, account_id=ACCOUNT),
+                    project_id=project,
+                    query="native-looking",
+                )
+
+        if change:
+            with pytest.raises(
+                recall.AccountHistoryRecallUnavailable, match="Screened history changed"
+            ):
+                search()
+            if change in {"replacement", "import"}:
+                assert returned_ids == {exact}
+            elif change in {"witness", "contradiction"}:
+                assert returned_ids == {native}
+            else:
+                assert returned_ids == set()
+        else:
+            result = search()
+            assert returned_ids == {native, exact}, (screened_ids, result.coverage)
+            assert {excerpt.message_id for excerpt in result.excerpts} == {
+                native,
+                exact,
+            }
+            assert result.coverage.excluded_imported_messages == 1
+            assert result.coverage.excluded_conflicting_messages == 1
+            assert result.coverage.excluded_unknown_messages == 3
+            assert "Same native-looking message" not in str(result.coverage)
+        assert screened_ids == {native, exact}
+        assert screened_ids.isdisjoint(
             {legacy, imported, duplicate, wrong_thread, internal, foreign, conflicting}
         )
-        assert {excerpt.message_id for excerpt in result.excerpts} == {native, exact}
-        assert next(
-            item.excerpt for item in result.excerpts if item.message_id == native
-        ) == ("Same native-looking message")
-        assert read_message(url, native)[0] == "Newer text"
-        assert result.coverage.excluded_imported_messages == 1
-        assert result.coverage.excluded_conflicting_messages == 1
-        assert result.coverage.excluded_unknown_messages == 3
-        assert "Same native-looking message" not in str(result.coverage)
     finally:
         pg._sa_engine.dispose()
         orm.engine.dispose()

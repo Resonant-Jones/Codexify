@@ -811,3 +811,21 @@ def test_single_user_message_custody_rejects_unbound_scope(client, monkeypatch):
         )
         == {}
     )
+
+
+def test_single_user_create_on_send_persists_custody_for_new_thread(client, db):
+    response = client.post(
+        "/api/chat/messages",
+        json={"role": "user", "content": "trusted new thread", "project_id": 1},
+        headers=_auth(),
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["created_thread"]
+    with psycopg.connect(_connect_url(db)) as conn:
+        assert conn.execute(
+            "SELECT t.user_id, m.user_id, m.native_origin_custody "
+            "FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id "
+            "WHERE t.id=%s AND m.id=%s",
+            (payload["thread_id"], payload["message"]["id"]),
+        ).fetchone() == (ACCOUNT, ACCOUNT, "native_user_v1")

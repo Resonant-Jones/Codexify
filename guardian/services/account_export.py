@@ -1557,7 +1557,7 @@ def _build_manifest(
                 compatibility["restore_supported"] = False
             notes.append(
                 "Native origin custody describes the stored source. "
-                "Generic restore refuses custody and cannot transfer origin authority."
+                "Generic restore refuses native custody and reserved message-origin claims."
             )
     elif schema_version == PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION:
         # v8 is the v7 canonical graph plus purge suppression tombstones.

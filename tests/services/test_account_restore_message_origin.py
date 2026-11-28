@@ -445,7 +445,13 @@ def test_every_shape_of_native_claim_fails_closed(
         extra_meta={"message_origin": claim},
     )
 
-    archive = _export_archive(source_url, tmp_path, monkeypatch)
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version="account-export.v10"
+    )
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        compatibility = json.loads(source.read("manifest.json"))["compatibility"]
+    assert compatibility["restore_supported"] is False
+    assert compatibility["restore_mode"] == "unsupported"
 
     with pytest.raises(AccountRestoreValidationError) as excinfo:
         _restore(target_url, archive)
@@ -668,8 +674,11 @@ def test_a_claim_does_not_bypass_the_account_ownership_check(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "schema_version", [RESTORABLE_SCHEMA_VERSION, "account-export.v10"]
+)
 def test_unmarked_legacy_and_imported_messages_still_restore(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, schema_version
 ):
     """Existing unmarked and imported restore semantics are preserved."""
     _seed_account(source_url)
@@ -684,8 +693,13 @@ def test_unmarked_legacy_and_imported_messages_still_restore(
         source_url,
         tmp_path,
         monkeypatch,
-        schema_version=RESTORABLE_SCHEMA_VERSION,
+        schema_version=schema_version,
     )
+    if schema_version == "account-export.v10":
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            compatibility = json.loads(source.read("manifest.json"))["compatibility"]
+        assert compatibility["restore_supported"] is True
+        assert compatibility["restore_mode"] == "supported"
     report = _restore(target_url, archive)
 
     assert report["ok"] is True
@@ -812,3 +826,25 @@ def test_ordinary_history_tool_is_not_advertised():
 
     assert tools is not None
     assert not history_search_is_advertised(tools)
+
+
+@pytest.mark.parametrize(
+    ("row", "claim"),
+    [
+        ({"native_origin_custody": "native_user_v1"}, True),
+        ({"native_origin_custody": ""}, True),
+        ({"native_origin_custody": {}}, True),
+        ({"extra_meta": '{"message_origin": null}'}, True),
+        ({"extra_meta": '{"native_origin_custody": "lookalike"}'}, True),
+        ({"extra_meta": {"native_origin_custody": False}}, True),
+        ({"extra_meta": {"ordinary_content": {"message_origin": None}}}, False),
+        ({"extra_meta": CHATGPT_IMPORTED_META}, False),
+        ({"native_origin_custody": None, "extra_meta": "{}"}, False),
+    ],
+)
+def test_v10_origin_compatibility_uses_restore_claim_semantics(row, claim):
+    from guardian.services.account_export import (
+        _archive_message_has_native_origin_claim,
+    )
+
+    assert _archive_message_has_native_origin_claim(row) is claim
