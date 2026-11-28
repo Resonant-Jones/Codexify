@@ -13,7 +13,7 @@ const listeners = new Set<() => void>();
 const initial = (): AccountAppearanceState => ({
   epoch: 1, ready: true, saving: false, error: null, greetingName: null,
   deviceLocal: false, greetingReady: true, greetingError: null,
-  settings: { ...DEFAULT_APPEARANCE }, workspaceUnique: false, wallpaperSrc: null,
+  settings: { ...DEFAULT_APPEARANCE }, workspaceUnique: false, wallpaperSrc: null, wallpaperPending: false,
 });
 let state = initial();
 export const wallpaperSelections: Array<string | null> = [];

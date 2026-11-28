@@ -172,6 +172,7 @@ def test_preview_supported_profile_mounts_narrow_scout_profile(monkeypatch):
     store.store(token, subject, 300)
     session = Mock()
     session.execute.return_value.scalar_one_or_none.return_value = "Explicit Greeting"
+    session.execute.return_value.one_or_none.return_value = None
     session.get.return_value = None
     monkeypatch.setattr(
         scout_auth,
@@ -249,7 +250,8 @@ def test_preview_supported_profile_mounts_narrow_scout_profile(monkeypatch):
         )
         store.revoke(token)
         assert client.get("/api/auth/scout/profile", headers=headers).status_code == 401
-        assert session.execute.call_count == 1
+        # One greeting projection and one metadata projection; denied calls do neither.
+        assert session.execute.call_count == 2
         session.add.assert_not_called()
         session.flush.assert_not_called()
         session.commit.assert_not_called()

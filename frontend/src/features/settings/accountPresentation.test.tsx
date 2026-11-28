@@ -199,6 +199,93 @@ describe("account appearance transport and lifecycle", () => {
     expect(mock.api.put).not.toHaveBeenCalled();
   });
 
+  const galleryImage = (blob: Blob) => ({ ok: true, blob: async () => blob });
+
+  it("drops an earlier download that completes after the newer one", async () => {
+    const old = defer<ReturnType<typeof galleryImage>>();
+    const newer = defer<ReturnType<typeof galleryImage>>();
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(newer.promise));
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const first = state.wallpaperFromSource("/peekaboo-demo/old.png");
+    const second = state.wallpaperFromSource("/peekaboo-demo/new.png");
+    const nextBlob = new Blob(["new"]);
+    newer.resolve(galleryImage(nextBlob)); await second;
+    old.resolve(galleryImage(new Blob(["old"]))); await first;
+    expect(mock.api.put).toHaveBeenCalledTimes(1);
+    expect(mock.api.put.mock.calls[0][1]).toBe(nextBlob);
+  });
+
+  it.each([true, false])("serializes a newer gallery upload after an in-flight write (download ready first: %s)", async (downloadFirst) => {
+    const firstPut = defer<{ data: ReturnType<typeof response> }>();
+    const laterDownload = defer<ReturnType<typeof galleryImage>>();
+    const firstBlob = new Blob(["first"]), secondBlob = new Blob(["second"]);
+    const oldPath = ROOT + "/presentation/wallpaper?v=old";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(galleryImage(firstBlob)).mockReturnValueOnce(laterDownload.promise));
+    mock.api.put.mockReturnValueOnce(firstPut.promise);
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const first = state.wallpaperFromSource("/peekaboo-demo/old.png");
+    await waitFor(() => expect(mock.api.put).toHaveBeenCalledTimes(1));
+    const second = state.wallpaperFromSource("/peekaboo-demo/new.png");
+    if (downloadFirst) {
+      laterDownload.resolve(galleryImage(secondBlob));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(mock.api.put).toHaveBeenCalledTimes(1);
+    }
+    firstPut.resolve({ data: { ...response(), wallpaper_url: oldPath } }); await first;
+    expect(mock.api.get.mock.calls.some(([path]) => path === oldPath)).toBe(false);
+    if (!downloadFirst) laterDownload.resolve(galleryImage(secondBlob));
+    await second;
+    expect(mock.api.put.mock.calls.map(([, blob]) => blob)).toEqual([firstBlob, secondBlob]);
+    expect(state.getSnapshot().wallpaperSrc).toBe("blob:account-wallpaper");
+  });
+
+  it("serializes a clear after a gallery write, then lets a direct selection supersede an earlier download", async () => {
+    const firstPut = defer<{ data: ReturnType<typeof response> }>();
+    const laterDownload = defer<ReturnType<typeof galleryImage>>();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(galleryImage(new Blob(["gallery"]))).mockReturnValueOnce(laterDownload.promise));
+    mock.api.put.mockReturnValueOnce(firstPut.promise);
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const first = state.wallpaperFromSource("/peekaboo-demo/first.png");
+    await waitFor(() => expect(mock.api.put).toHaveBeenCalledTimes(1));
+    const clear = state.uploadWallpaper(null);
+    await Promise.resolve();
+    expect(mock.api.patch).not.toHaveBeenCalled();
+    firstPut.resolve({ data: response() });
+    await Promise.all([first, clear]);
+    expect(mock.api.patch.mock.calls[0][1]).toMatchObject({ clear_wallpaper: true });
+    const delayed = state.wallpaperFromSource("/peekaboo-demo/delayed.png");
+    const direct = new Blob(["direct"]);
+    await state.uploadWallpaper(direct);
+    laterDownload.resolve(galleryImage(new Blob(["stale"])));
+    await delayed;
+    expect(mock.api.put).toHaveBeenCalledTimes(2);
+    expect(mock.api.put.mock.calls[1][1]).toBe(direct);
+  });
+
+  it("skips queued old-account writes, ignores their inflight responses and permits the new account to write", async () => {
+    const firstPut = defer<{ data: ReturnType<typeof response> }>();
+    const oldPath = ROOT + "/presentation/wallpaper?v=previous-owner";
+    mock.api.put.mockReturnValueOnce(firstPut.promise);
+    const state = controller(); state.connect("owner-a");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    const active = state.uploadWallpaper(new Blob(["in flight"]));
+    await waitFor(() => expect(mock.api.put).toHaveBeenCalledTimes(1));
+    const queued = state.uploadWallpaper(null);
+    await Promise.resolve();
+    state.connect("owner-b");
+    await waitFor(() => expect(state.getSnapshot().ready).toBe(true));
+    await state.uploadWallpaper(new Blob(["new owner"]));
+    firstPut.resolve({ data: { ...response(), wallpaper_url: oldPath } });
+    await Promise.all([active, queued]);
+    expect(mock.api.patch).not.toHaveBeenCalled();
+    expect(mock.api.put.mock.calls.map((call) => call[2].headers.Authorization)).toEqual(["Bearer owner-a", "Bearer owner-b"]);
+    expect(mock.api.get.mock.calls.some(([path]) => path === oldPath)).toBe(false);
+    expect(state.getSnapshot()).toMatchObject({ saving: false, wallpaperSrc: "blob:account-wallpaper" });
+  });
+
   it("rejects delayed draft/image events captured before an account switch", async () => {
     const state = controller(); state.connect("owner-a");
     await waitFor(() => expect(state.getSnapshot().ready).toBe(true));

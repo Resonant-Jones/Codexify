@@ -1,5 +1,6 @@
 """Account/workspace appearance ownership, explicit writes and bounded images."""
 
+import hashlib
 from io import BytesIO
 from uuid import uuid4
 
@@ -135,7 +136,14 @@ def test_wallpaper_uses_account_ownership_and_remains_private(appearance):
     r = upload(appearance, data)
     assert r.status_code == 200
     url = r.json()["wallpaper_url"]
-    assert url.startswith(PATH + "/wallpaper?workspace_id=")
+    assert (
+        url
+        == PATH
+        + "/wallpaper?workspace_id="
+        + A
+        + "&v="
+        + hashlib.sha256(data).hexdigest()
+    )
     for workspace in (A, B):
         got = appearance.client.get(
             PATH + "/wallpaper?workspace_id=" + workspace, headers=appearance.headers()
@@ -168,6 +176,16 @@ def test_workspace_wallpaper_snapshot_is_independent(appearance):
             PATH + "/wallpaper?workspace_id=" + B, headers=appearance.headers()
         ).content
         == second
+    )
+
+    assert (
+        save(appearance, {"clear_wallpaper": True}, A).json()["wallpaper_url"] is None
+    )
+    assert read(appearance, A).json()["wallpaper_url"] is None
+    assert (
+        read(appearance, B)
+        .json()["wallpaper_url"]
+        .endswith(hashlib.sha256(second).hexdigest())
     )
 
 
@@ -297,3 +315,93 @@ def test_exact_native_route_admission():
         for method in ("GET", "PATCH", "PUT", "POST", "DELETE", "HEAD", "OPTIONS"):
             assert account_route(path, method) is (method in allowed)
         assert not account_route(path + "/foreign", "GET")
+
+
+disposable_profile_db = greeting.disposable_profile_db
+
+
+def test_postgres_metadata_poll_transfers_digest_not_image(
+    disposable_profile_db, profile, monkeypatch
+):
+    from random import Random
+    from types import SimpleNamespace
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from guardian.db.models import User
+    from guardian.routes import scout_auth
+
+    _, engine = disposable_profile_db
+    User.__table__.create(engine)
+    UserPresentation.__table__.create(engine)
+    factory = sessionmaker(engine, autoflush=False)
+    random = Random(1093)
+    account_bytes = random.randbytes(MAX_WALLPAPER_BYTES)
+    workspace_bytes = random.randbytes(MAX_WALLPAPER_BYTES)
+    with factory.begin() as session:
+        session.add(
+            User(id=FIRST, username=FIRST, password_hash="fixture", role="guest")
+        )
+        session.flush()
+        session.add_all(
+            [
+                UserPresentation(
+                    user_id=FIRST,
+                    workspace_id=scope,
+                    settings={"theme_mode": theme},
+                    is_unique=False,
+                    wallpaper_data=data,
+                    wallpaper_mime="image/png",
+                )
+                for scope, theme, data in (
+                    ("account", "dark", account_bytes),
+                    (A, "light", workspace_bytes),
+                )
+            ]
+        )
+
+    observed = []
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def record(_conn, cursor, statement, _params, _context, _executemany):
+        if cursor.description and "user_presentation" in statement:
+            observed.append(
+                (statement, tuple(col.type_code for col in cursor.description))
+            )
+
+    monkeypatch.setattr(
+        scout_auth,
+        "load_guardian_db_from_env",
+        lambda: SimpleNamespace(get_session=factory),
+    )
+    for unique, theme, data in (
+        (False, "dark", account_bytes),
+        (True, "light", workspace_bytes),
+    ):
+        if unique:
+            with factory.begin() as session:
+                session.get(UserPresentation, (FIRST, A)).is_unique = True
+        observed.clear()
+        result = read(profile)
+        assert result.status_code == 200
+        payload = result.json()
+        assert payload["workspace_unique"] is unique
+        assert payload["settings"]["theme_mode"] == theme
+        assert payload["wallpaper_url"].endswith(
+            "&v=" + hashlib.sha256(data).hexdigest()
+        )
+        [(statement, types)] = observed
+        assert "encode(sha256(" in statement
+        assert types == (
+            114,
+            16,
+            25,
+        )  # Actual driver results: JSON, bool, text; no bytea (17).
+        assert (
+            profile.client.get(
+                payload["wallpaper_url"], headers=profile.headers()
+            ).content
+            == data
+        )
+        assert any(17 in types for _, types in observed[1:])

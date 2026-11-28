@@ -6,7 +6,7 @@ from io import BytesIO
 
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from guardian.db.models import User, UserPresentation
 from guardian.presentation_tokens import (
@@ -37,20 +37,40 @@ def effective(account, workspace):
 
 
 def payload(session, owner, workspace):
-    account, local = rows(session, owner, workspace)
-    row = effective(account, local)
-    stored = row.settings if row else {}
+    # Select only the effective scope; the retained inactive workspace row
+    # must not load or hash its image. Compute PostgreSQL's bytea SHA-256 inside
+    # the database so polling transfers only the hex digest, not the image.
+    p = UserPresentation
+    unique_here = and_(p.workspace_id == str(workspace), p.is_unique.is_(True))
+    postgres = session.get_bind().dialect.name == "postgresql"
+    chosen = (
+        select(p.settings, unique_here.label("workspace_unique"), p.wallpaper_data)
+        .where(
+            p.user_id == owner,
+            or_(p.workspace_id == ACCOUNT_PRESENTATION_SCOPE, unique_here),
+        )
+        .order_by(unique_here.desc())
+        .limit(1)
+        .subquery()
+    )
+    version_column = (
+        func.encode(func.sha256(chosen.c.wallpaper_data), "hex")
+        if postgres
+        else chosen.c.wallpaper_data
+    )
+    row = session.execute(
+        select(chosen.c.settings, chosen.c.workspace_unique, version_column)
+    ).one_or_none()
+    stored, workspace_unique, version = row if row is not None else ({}, False, None)
     settings = {
         key: stored.get(key, default) for key, default in PRESENTATION_DEFAULTS.items()
     }
-    version = (
-        hashlib.sha256(row.wallpaper_data).hexdigest()
-        if row is not None and row.wallpaper_data is not None
-        else None
-    )
+    if not postgres and version is not None:
+        # The portable SQLite/test path reads only the effective row.
+        version = hashlib.sha256(version).hexdigest()
     return {
         "workspace_id": str(workspace),
-        "workspace_unique": bool(local is not None and local.is_unique),
+        "workspace_unique": workspace_unique,
         "settings": settings,
         "wallpaper_url": (
             "/api/auth/scout/profile/presentation/wallpaper"

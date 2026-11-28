@@ -25,12 +25,12 @@ export type AccountAppearanceState = {
   epoch: number; ready: boolean; saving: boolean; error: string | null;
   greetingName: string | null; greetingReady: boolean; greetingError: string | null;
   deviceLocal: boolean; settings: Appearance; workspaceUnique: boolean;
-  wallpaperSrc: string | null;
+  wallpaperSrc: string | null; wallpaperPending: boolean;
 };
 const EMPTY: AccountAppearanceState = {
   epoch: 0, ready: false, saving: false, error: null, greetingName: null,
   greetingReady: false, greetingError: null, deviceLocal: false,
-  settings: DEFAULT_APPEARANCE, workspaceUnique: false, wallpaperSrc: null,
+  settings: DEFAULT_APPEARANCE, workspaceUnique: false, wallpaperSrc: null, wallpaperPending: false,
 };
 const ROOT = "/api/auth/scout/profile";
 const PRESENTATION = ROOT + "/presentation";
@@ -86,6 +86,9 @@ export class AccountPresentationController {
   private token: string | null = null;
   private deviceLocal = false;
   private wallpaperSequence = 0;
+  private wallpaperIntent = 0;
+  private wallpaperWrites = Promise.resolve();
+  private workspaceWritePending = false;
   private epoch = 0;
   private abort = new AbortController();
   private workspace = "";
@@ -108,7 +111,9 @@ export class AccountPresentationController {
     this.listeners.forEach((listener) => listener());
   }
   private headers() { return { Authorization: `Bearer ${this.token}` }; }
-  private busy() { this.emit({ saving: this.writes > 0 || this.draining }); }
+  private busy(wallpaperPending = this.state.wallpaperPending) {
+    this.emit({ saving: this.writes > 0 || this.draining || wallpaperPending, wallpaperPending });
+  }
   private revokeWallpaper() {
     if (this.state.wallpaperSrc?.startsWith("blob:")) URL.revokeObjectURL(this.state.wallpaperSrc);
     this.wallpaperPath = null;
@@ -120,7 +125,7 @@ export class AccountPresentationController {
     this.abort.abort(); this.abort = new AbortController();
     this.token = token; this.deviceLocal = deviceLocal; this.epoch += 1;
     this.revokeWallpaper(); this.pending = {}; this.retryPatch = null; this.retryAction = null; this.revision += 1;
-    this.draining = false; this.writes = 0; this.confirmed = DEFAULT_APPEARANCE;
+    this.draining = false; this.writes = 0; this.wallpaperWrites = Promise.resolve(); this.workspaceWritePending = false; this.confirmed = DEFAULT_APPEARANCE;
     this.state = {
       ...EMPTY, epoch: this.epoch,
       ...(deviceLocal ? { ...readDeviceAppearance(), deviceLocal: true, ready: true } : {}),
@@ -149,7 +154,7 @@ export class AccountPresentationController {
   }
 
   async refresh() {
-    if (!this.token || this.draining || this.writes) return;
+    if (!this.token || this.state.saving) return;
     const epoch = this.epoch, revision = this.revision, sequence = ++this.refreshSequence;
     const isCurrent = () => epoch === this.epoch && revision === this.revision && sequence === this.refreshSequence;
     const config = { signal: this.abort.signal, headers: this.headers() };
@@ -249,74 +254,94 @@ export class AccountPresentationController {
   async setWorkspaceUnique(unique: boolean, expectedEpoch = this.epoch) {
     if (expectedEpoch !== this.epoch) return;
     if (!this.token || !this.state.ready || this.state.saving) return;
-    const epoch = this.epoch; this.revision += 1; this.retryAction = null; this.writes += 1; this.busy();
+    const epoch = this.epoch; this.revision += 1; this.retryAction = null; this.workspaceWritePending = true; this.writes += 1; this.busy();
     try {
       const response = await this.client.patch<Presentation>(PRESENTATION, { workspace_id: this.workspace, workspace_unique: unique }, { signal: this.abort.signal, headers: this.headers() });
       await this.adopt(response.data, epoch);
       if (epoch === this.epoch) this.emit({ error: null });
     } catch { if (epoch === this.epoch) { this.retryAction = () => { void this.setWorkspaceUnique(unique, epoch); }; this.emit({ error: "Couldn’t change appearance sync. Try again." }); } }
-    finally { if (epoch === this.epoch) { this.writes -= 1; this.busy(); } }
+    finally { if (epoch === this.epoch) { this.workspaceWritePending = false; this.writes -= 1; this.busy(); } }
   }
 
-  async uploadWallpaper(blob: Blob | null, expectedEpoch = this.epoch) {
-    if (expectedEpoch !== this.epoch) return;
-    if (!this.state.ready || this.state.saving) return;
-    if (this.deviceLocal) {
-      if (!blob) { this.saveDeviceWallpaper(null); return; }
-      if (!/^image\//i.test(blob.type) || blob.size > 5 * 1024 * 1024) {
+  // Downloads can overlap, but writes must settle in order. Aborting a request
+  // would not undo a server commit. Skip superseded intents before dispatch and
+  // never let their responses or retries replace a newer selection.
+  private async selectWallpaper(
+    prepare: () => Promise<Blob | null>,
+    epoch: number,
+    sourceError = "Couldn’t read the selected wallpaper.",
+  ) {
+    if (epoch !== this.epoch || !this.state.ready || this.workspaceWritePending || (!this.deviceLocal && !this.token)) return;
+    const intent = ++this.wallpaperIntent;
+    const current = () => epoch === this.epoch && intent === this.wallpaperIntent;
+    this.revision += 1; this.retryAction = null; this.busy(true);
+    try {
+      let blob: Blob | null;
+      try { blob = await prepare(); }
+      catch { if (current()) this.emit({ error: sourceError }); return; }
+      if (!current()) return;
+      if (blob && (blob.size > 5 * 1024 * 1024 || (this.deviceLocal && !/^image\//i.test(blob.type)))) {
         this.emit({ error: "Choose an image up to 5 MB." });
         return;
       }
-      this.emit({ saving: true });
-      try {
-        const src = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject();
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
-        if (this.epoch === expectedEpoch && this.deviceLocal) this.saveDeviceWallpaper(src);
-      } catch {
-        if (this.epoch === expectedEpoch) this.emit({ error: "Couldn’t read the selected wallpaper." });
-      } finally {
-        if (this.epoch === expectedEpoch) this.emit({ saving: false });
+      if (this.deviceLocal) {
+        if (!blob) { this.saveDeviceWallpaper(null); return; }
+        try {
+          const src = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject();
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          if (current()) this.saveDeviceWallpaper(src);
+        } catch { if (current()) this.emit({ error: sourceError }); }
+        return;
       }
-      return;
-    }
-    if (!this.token) return;
-    if (blob && blob.size > 5 * 1024 * 1024) { this.emit({ error: "Choose an image up to 5 MB." }); return; }
-    const epoch = this.epoch; this.revision += 1; this.retryAction = null; this.writes += 1; this.busy();
-    try {
-      const response = blob
-        ? await this.client.put<Presentation>(PRESENTATION + "/wallpaper", blob, { params: { workspace_id: this.workspace }, signal: this.abort.signal, headers: { ...this.headers(), "Content-Type": blob.type || "application/octet-stream" } })
-        : await this.client.patch<Presentation>(PRESENTATION, { workspace_id: this.workspace, clear_wallpaper: true }, { signal: this.abort.signal, headers: this.headers() });
-      await this.adopt(response.data, epoch);
-      if (epoch === this.epoch) this.emit({ error: null });
-    } catch { if (epoch === this.epoch) { this.retryAction = () => { void this.uploadWallpaper(blob, epoch); }; this.emit({ error: "Couldn’t save wallpaper. Choose a still PNG, JPEG or WebP up to 5 MB." }); } }
-    finally { if (epoch === this.epoch) { this.writes -= 1; this.busy(); } }
+      const write = this.wallpaperWrites.then(async () => {
+        if (!current()) return;
+        this.writes += 1; this.busy();
+        try {
+          const response = blob
+            ? await this.client.put<Presentation>(PRESENTATION + "/wallpaper", blob, { params: { workspace_id: this.workspace }, signal: this.abort.signal, headers: { ...this.headers(), "Content-Type": blob.type || "application/octet-stream" } })
+            : await this.client.patch<Presentation>(PRESENTATION, { workspace_id: this.workspace, clear_wallpaper: true }, { signal: this.abort.signal, headers: this.headers() });
+          await this.adopt(response.data, epoch, current);
+          if (current()) this.emit({ error: null });
+        } catch {
+          if (current()) {
+            this.retryAction = () => { void this.uploadWallpaper(blob, epoch); };
+            this.emit({ error: "Couldn’t save wallpaper. Choose a still PNG, JPEG or WebP up to 5 MB." });
+          }
+        } finally { if (epoch === this.epoch) { this.writes -= 1; this.busy(); } }
+      });
+      this.wallpaperWrites = write;
+      await write;
+    } finally { if (current()) this.busy(false); }
+  }
+
+  async uploadWallpaper(blob: Blob | null, expectedEpoch = this.epoch) {
+    return this.selectWallpaper(async () => blob, expectedEpoch);
   }
 
   async wallpaperFromSource(src: string | null, expectedEpoch = this.epoch) {
-    if (expectedEpoch !== this.epoch) return;
+    if (expectedEpoch !== this.epoch || !this.state.ready) return;
     if (src === null) return this.uploadWallpaper(null, expectedEpoch);
     if (this.deviceLocal) {
-      if (this.state.saving) return;
       const normalized = normalizeWallpaperAssetUrl(src);
-      if (normalized) this.saveDeviceWallpaper(normalized);
+      if (normalized) {
+        this.wallpaperIntent += 1;
+        this.saveDeviceWallpaper(normalized);
+        this.busy(false);
+      }
       return;
     }
-    if (!this.token || !this.state.ready) return;
-    const epoch = this.epoch;
-    try {
+    return this.selectWallpaper(async () => {
       const url = new URL(src, window.location.href);
       if (url.origin === window.location.origin && url.pathname.startsWith("/peekaboo-demo/")) {
         // Bundled demo images remain selectable; send no account credential to
         // the static asset server, then use the same validated account upload.
         const response = await fetch(url.href, { signal: this.abort.signal, credentials: "omit", cache: "no-store", redirect: "error" });
         if (!response.ok) throw new Error("Image unavailable");
-        const blob = await response.blob();
-        if (epoch === this.epoch) await this.uploadWallpaper(blob, epoch);
-        return;
+        return response.blob();
       }
       // Never attach credentials to arbitrary image hosts or persist signed URLs.
       const apiOrigin = new URL(this.client.defaults.baseURL || "/", window.location.href).origin;
@@ -327,8 +352,8 @@ export class AccountPresentationController {
       // An absolute URL keeps the signed FILE route separate from /api/media.
       url.hash = "";
       const response = await this.client.get<Blob>(url.href, { responseType: "blob", signal: this.abort.signal, headers: this.headers() });
-      if (epoch === this.epoch) await this.uploadWallpaper(response.data);
-    } catch { if (epoch === this.epoch) this.emit({ error: "Choose a wallpaper from your images or upload a file." }); }
+      return response.data;
+    }, expectedEpoch, "Choose a wallpaper from your images or upload a file.");
   }
 
   retryGreeting(expectedEpoch = this.epoch) {

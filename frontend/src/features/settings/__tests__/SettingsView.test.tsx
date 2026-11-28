@@ -125,6 +125,16 @@ describe("SettingsView", () => {
     });
   });
 
+  test("allows a newer wallpaper selection or clear while keeping other appearance controls locked", async () => {
+    const user = userEvent.setup();
+    setAccountAppearanceFixture({ saving: true, wallpaperPending: true });
+    render(<SettingsView {...createSettingsViewProps()} />);
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("button", { name: "Choose Image" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+  });
+
   test("provides a quiet Feedback workspace with an explicit Guardian handoff", async () => {
     const user = userEvent.setup();
     const onStartFeedbackConversation = vi.fn();
