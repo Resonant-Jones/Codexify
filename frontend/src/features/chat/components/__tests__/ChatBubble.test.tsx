@@ -34,6 +34,26 @@ describe("ChatBubble", () => {
     vi.restoreAllMocks();
   });
 
+  it("renders an inline GitHub Link tag and preserves the code example", () => {
+    const tag = '<Link url="https://github.com/u2ku/GENESIS" title="u2ku/GENESIS"/>';
+    render(<ChatBubble isGuardian message={{
+      id: "repo", authorId: "bot", authorName: "Guardian", createdAt: Date.now(),
+      content: "I opened " + tag + " and found it. Example: `" + tag + "`.",
+    }} />);
+    expect(screen.getByRole("link", { name: "u2ku/GENESIS" })).toHaveAttribute("href", "https://github.com/u2ku/GENESIS");
+    expect(screen.getByText(tag, { selector: "code" })).toBeInTheDocument();
+  });
+
+  it("renders a Markdown comparison as a table with separate headers and cells", () => {
+    render(<ChatBubble isGuardian message={{
+      id: "comparison", authorId: "bot", authorName: "Guardian", createdAt: Date.now(),
+      content: "| Stage | What to log |\n| --- | --- |\n| Routing | Resolved route |",
+    }} />);
+    expect(screen.getByRole("table")).toHaveClass("guardian-markdown-table");
+    expect(screen.getByRole("columnheader", { name: "What to log" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Resolved route" })).toBeInTheDocument();
+  });
+
   it("uses the desktop media fetch contract for backend-owned attachment images in Tauri", async () => {
     runtimeState.tauriRuntime = true;
     runtimeState.invokeTauriCommandMock.mockResolvedValue({
@@ -439,6 +459,48 @@ describe("ChatBubble", () => {
     expect(screen.getByText("Normal prose: →")).toBeInTheDocument();
     expect(screen.getByText("$\\rightarrow$", { selector: "code" })).toBeInTheDocument();
     expect(screen.getByText('const arrow = "$\\rightarrow$";')).toBeInTheDocument();
+  });
+
+  it("hides only private-use OpenAI file citation tokens in assistant prose", () => {
+    const artifact = "\uE200filecite\uE202turn1file0\uE202L53-L60\uE201";
+    const singleLine = "\uE200filecite\uE202turn2file3\uE202L9\uE201";
+    const unclosed = "\uE200filecite\uE202turn1file0\uE202L53-L60";
+    const otherMarker = "\uE200cite\uE202turn1search0\uE201";
+    const { container } = render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-file-citation",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: [
+            "Interactive HTML, rather than static graphics." + artifact + singleLine,
+            "Keep [the source link](https://example.org/guide), filecite turn1file0 L53-L60, " + unclosed + " and " + otherMarker,
+            'Literal code: `' + artifact + '`',
+            "```txt\n" + artifact + "\n```",
+          ].join("\n\n"),
+          createdAt: Date.now(),
+        }}
+      />
+    );
+    const paragraphs = Array.from(container.querySelectorAll(".prose p"));
+    expect(paragraphs[0]?.textContent).toBe("Interactive HTML, rather than static graphics.");
+    expect(paragraphs[1]?.textContent).toContain(unclosed);
+    expect(paragraphs[1]?.textContent).toContain(otherMarker);
+    expect(paragraphs[1]?.textContent).toContain("filecite turn1file0 L53-L60");
+    expect(screen.getByRole("link", { name: "the source link" })).toHaveAttribute("href", "https://example.org/guide");
+    expect(screen.getAllByText(artifact, { selector: "code" })).toHaveLength(2);
+  });
+
+  it("leaves citation tokens in user-authored text untouched", () => {
+    const content = "Quoted literal: \uE200filecite\uE202turn1file0\uE202L53-L60\uE201";
+    render(
+      <ChatBubble
+        isGuardian={false}
+        message={{ id: "msg-user-file-citation", authorId: "me", authorName: "You", content, createdAt: Date.now() }}
+      />
+    );
+    expect(screen.getByText(content)).toBeInTheDocument();
   });
 
   it("renders user multiline code as plaintext without copy affordances", () => {

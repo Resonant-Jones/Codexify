@@ -1,0 +1,22 @@
+.guardian-markdown-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.guardian-markdown-table :is(th, td) {
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
+}
+
+.guardian-markdown-table th {
+  background: var(--surface-soft);
+  font-weight: 600;
+}
+
+.guardian-markdown-table th:not([align]) {
+  text-align: start;
+}
+
+.guardian-markdown-table :is(tbody, tr + tr) {
+  border-top: 1px solid var(--panel-border);
+}
