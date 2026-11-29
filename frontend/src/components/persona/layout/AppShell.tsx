@@ -40,6 +40,7 @@ import { SETTINGS_DENSITY } from "@/features/settings/settingsDensityContract";
 import PersonaStudioPage from "@/features/personaStudio/PersonaStudioPage";
 import TtsConsoleLauncher from "@/features/ttsConsole/TtsConsoleLauncher";
 import ContactsLauncher from "@/features/contacts/ContactsLauncher";
+import ResponsiveUtilityActions from "./ResponsiveUtilityActions";
 import FloatingConversation from "@/features/contacts/FloatingConversation";
 import { usePeopleMessagingState } from "@/features/contacts/usePeopleMessagingState";
 import FlowBuilderPage from "@/features/flowBuilder/FlowBuilderPage";
@@ -2298,7 +2299,10 @@ export default function AppShell({
   ]);
   const viewportInsets = useViewportInsets(isPhoneShell);
   const mobileTopNavDockStyle = useMemo<React.CSSProperties>(
-    () => getMobileTopNavDockStyle(mobileShellProfile),
+    () => ({
+      ...getMobileTopNavDockStyle(mobileShellProfile),
+      width: mobileShellProfile.topNav.scrollable ? mobileShellProfile.topNav.width : "fit-content",
+    }),
     [mobileShellProfile]
   );
   const mobileTopNavRailMotionState = useMemo(
@@ -2318,10 +2322,13 @@ export default function AppShell({
         ? mobileTopNavRailStyle
         : {
             ...mobileTopNavRailStyle,
-            flex: "0 0 auto",
+            flex: "0 1 auto",
             display: "inline-flex",
             width: "fit-content",
-            maxWidth: "fit-content",
+            maxWidth: "100%",
+            paddingInline: "4px",
+            overflowX: "auto",
+            overflowY: "hidden",
           },
     [isPhoneShell, mobileTopNavRailStyle]
   );
@@ -3081,7 +3088,7 @@ export default function AppShell({
       : {
           display: canvasPane === "workspace" ? "none" : undefined,
           flexBasis: docked ? 0 : primaryPaneBasis,
-          flexGrow: canvasPane ? 1 : primaryPaneRatio,
+          flexGrow: docked || canvasPane ? 1 : primaryPaneRatio,
           flexShrink: 1,
           minWidth: docked ? 0 : primaryPaneMinWidth,
           minHeight: 0,
@@ -3109,7 +3116,7 @@ export default function AppShell({
             : undefined,
       }
     : {
-        padding: "var(--board-edge)",
+        padding: docked && !canvasPane ? "var(--board-edge) var(--board-edge) var(--board-edge) 0" : "var(--board-edge)",
         marginLeft: "auto",
         display: canvasPane === "chat" ? "none" : undefined,
         width: canvasPane ? "100%" : undefined,
@@ -3475,15 +3482,18 @@ export default function AppShell({
     />
   );
   const desktopHeaderUtilityActions = (
-    <>
-      {systemStatusUtilityAction}
-      {settingsUtilityAction}
-      {ttsConsoleUtilityAction}
-      {contactsUtilityAction}
-      {workspaceDrawerToggle}
-      {documentsSidebarToggle}
-      {shareUtilityAction}
-    </>
+    <ResponsiveUtilityActions
+      containerRef={topChromeRef}
+      actions={[
+        { label: "System status", control: systemStatusUtilityAction },
+        { label: "Settings", control: settingsUtilityAction },
+        { label: "TTS Console", control: ttsConsoleUtilityAction },
+        { label: "People", control: contactsUtilityAction },
+        { label: "Workspace", control: workspaceDrawerToggle },
+        { label: "Sidebar", control: documentsSidebarToggle },
+        { label: "Share", control: shareUtilityAction },
+      ]}
+    />
   );
   const mobileHeaderUtilityActions = (
     <>
@@ -3742,7 +3752,7 @@ export default function AppShell({
         <div
         ref={topChromeRef}
         data-testid="app-shell-top-chrome"
-        className={`codexify-shell__top-chrome relative z-10 w-full ${isPhoneShell ? "flex flex-col gap-[var(--shell-gap)]" : "grid items-start"}`}
+        className={`codexify-shell__top-chrome relative z-20 w-full ${isPhoneShell ? "flex flex-col gap-[var(--shell-gap)]" : "grid items-start"}`}
         data-dock-collapsed={dockCollapsed ? "true" : "false"}
         data-dock-engaged={dockEngaged ? "true" : "false"}
         onPointerEnter={handleDockPointerEnter}
@@ -3753,7 +3763,8 @@ export default function AppShell({
           isPhoneShell
             ? undefined
             : {
-                gridTemplateColumns: "auto minmax(var(--shell-gap), 1fr) auto",
+                gridTemplateColumns: "minmax(0, 1fr) auto",
+                columnGap: "max(var(--shell-gap), 20px)",
               }
         }
       >
@@ -3766,6 +3777,8 @@ export default function AppShell({
               : {
                   gridColumn: "1",
                   justifySelf: "start",
+                  width: "100%",
+                  maxWidth: "100%",
                 }
           }
         >
@@ -3883,8 +3896,9 @@ export default function AppShell({
             isPhoneShell
               ? undefined
               : {
-                  gridColumn: "3",
+                  gridColumn: "2",
                   justifySelf: "end",
+                  alignSelf: "center",
                 }
           }
         >

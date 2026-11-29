@@ -697,3 +697,18 @@ Provider default omits the native `reasoning_effort` field. Earlier clients
 that omit the completion option retain their existing serializer behavior.
 The setting is scoped to a turn and grants no egress, model, tool, or budget
 authority. [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+The Air preview also advertises positive native effort levels for authorized,
+provisioned OpenAI GPT-6 Luna, GPT-6.1 Terra, and GPT-6, 6.1 and 6.2 Sol
+on the direct Chat Completions endpoint. In Think mode these routes accept
+low, medium, high, xhigh, and max. Provider default omits the override.
+The admitted model and provider remain bound across retries and fallbacks.
+[OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
+
+For discovered MiniMax-M3.1-Flash on MiniMax's native endpoints, the Air
+preview exposes low, medium, high, xhigh, and max in Think mode. Default
+omits the override (MiniMax currently defaults to max). The OpenAI-compatible
+endpoint takes `reasoning_effort` and the Anthropic-compatible endpoint takes
+`output_config.effort`. Degraded discovery does not grant effort controls.
+[MiniMax OpenAI API](https://platform.minimax.io/docs/api-reference/text-openai-api)
+and [MiniMax Anthropic API](https://platform.minimax.io/docs/api-reference/text-anthropic-api).

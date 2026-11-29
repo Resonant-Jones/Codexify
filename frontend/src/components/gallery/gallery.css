@@ -16,7 +16,9 @@
   padding-right: 1px;
 }
 
-.codexifyMediaGrid--gallery > * {
-  position: static;
+.codexifyMediaGrid--gallery > .codexifyGalleryCell {
+  position: relative;
   min-width: 0;
+  aspect-ratio: 1;
+  content-visibility: auto;
 }

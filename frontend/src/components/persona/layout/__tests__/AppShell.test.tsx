@@ -1196,18 +1196,18 @@ describe("AppShell settings utility trigger", () => {
     render(<AppShell />);
 
     expect(screen.getByTestId("app-shell-top-chrome")).toHaveStyle(
-      "grid-template-columns: auto minmax(var(--shell-gap), 1fr) auto"
+      "grid-template-columns: minmax(0, 1fr) auto"
     );
     expect(screen.getByTestId("app-shell-nav-anchor")).toHaveStyle({
       gridColumn: "1",
       justifySelf: "start",
     });
     expect(screen.getByTestId("app-shell-top-nav-rail")).toHaveStyle({
-      flex: "0 0 auto",
+      flex: "0 1 auto",
       width: "fit-content",
     });
     expect(screen.getByTestId("app-shell-utility-cluster")).toHaveStyle({
-      gridColumn: "3",
+      gridColumn: "2",
       justifySelf: "end",
     });
     expect(screen.getByTestId("app-shell-top-nav")).toHaveClass(
@@ -2008,6 +2008,8 @@ describe("AppShell workspace drawer shell", () => {
     const splitWidth = screen.getByRole("separator", { name: "Resize Chat and Workspace" });
     fireEvent.keyDown(splitWidth, { key: "ArrowLeft" });
     const preferred = splitWidth.getAttribute("aria-valuenow");
+    expect(screen.getByTestId("workspace-primary-pane")).toHaveStyle({ flexGrow: "1" });
+    expect(Math.round(parseFloat(screen.getByTestId("workspace-drawer-pane").style.flexBasis))).toBe(Number(preferred));
     // Sidebar has already yielded. Hover and focus alone must not select Workspace.
     fireEvent.mouseOver(item);
     fireEvent.focus(item);
@@ -2194,7 +2196,7 @@ describe("AppShell workspace drawer shell", () => {
     );
     expect(screen.getByTestId("workspace-drawer-pane")).toHaveStyle({
       marginLeft: "auto",
-      padding: "var(--board-edge)",
+      padding: "var(--board-edge) var(--board-edge) var(--board-edge) 0",
     });
     expect(screen.queryAllByTestId("workspace-drawer")).toHaveLength(1);
     expect(screen.queryAllByTestId("workspace-drawer-pane")).toHaveLength(1);

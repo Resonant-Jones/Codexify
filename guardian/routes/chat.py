@@ -660,7 +660,9 @@ class ChatCompletionRequest(BaseModel):
     max_context: Optional[int] = 50
     provider: Optional[str] = None
     reasoning_mode: Optional[str] = None
-    thinking_effort: Literal["default", "low", "high", "max"] | None = None
+    thinking_effort: (
+        Literal["default", "low", "medium", "high", "xhigh", "max"] | None
+    ) = None
     expected_message_id: int | None = Field(default=None, strict=True, gt=0)
     system_override: Optional[str] = None
     preferred_name: Optional[str] = None

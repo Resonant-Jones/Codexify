@@ -27,12 +27,13 @@ import {
 type ProjectAction = "rename" | "archive" | "restore" | "delete";
 
 type Props = {
+  scrollRef?: React.Ref<HTMLDivElement>;
   projects: Project[];
   search: string;
   currentId: string | null;
   onPick: (id: string | null) => void;
   onOpenNewProject?: () => void;
-  onRenameProject?: (id: string, name: string) => Promise<void> | void;
+  onRequestRename?: (project: Project) => void;
   onArchiveProject?: (id: string) => Promise<void> | void;
   onRestoreProject?: (id: string) => Promise<void> | void;
   onDeleteProject?: (id: string) => Promise<void> | void;
@@ -40,12 +41,13 @@ type Props = {
 };
 
 export default function ProjectList({
+  scrollRef,
   projects,
   search,
   currentId,
   onPick,
   onOpenNewProject,
-  onRenameProject,
+  onRequestRename,
   onArchiveProject,
   onRestoreProject,
   onDeleteProject,
@@ -71,11 +73,10 @@ export default function ProjectList({
       let operation: Promise<void> | void;
 
       if (action === "rename") {
-        if (!onRenameProject) return;
-        const nextName = window.prompt("Rename Project", projectName)?.trim();
-        if (!nextName || nextName === projectName) return;
-        operation = onRenameProject(projectId, nextName);
-      } else if (action === "archive") {
+        onRequestRename?.(project);
+        return;
+      }
+      if (action === "archive") {
         if (!onArchiveProject) return;
         operation = onArchiveProject(projectId);
       } else if (action === "restore") {
@@ -99,11 +100,17 @@ export default function ProjectList({
         );
       }
     },
-    [onArchiveProject, onDeleteProject, onRenameProject, onRestoreProject]
+    [onArchiveProject, onDeleteProject, onRequestRename, onRestoreProject]
   );
 
   return (
-    <div className={clsx("flex-1 min-h-0 overflow-auto pt-[5px]", className)}>
+    <div
+      ref={scrollRef}
+      role="region"
+      aria-label="Project list"
+      tabIndex={0}
+      className={clsx("flex-1 min-h-0 overflow-auto pt-[5px]", className)}
+    >
       <div className="flex flex-col gap-2">
         {filtered.map((project) => (
           <ProjectTileCard
@@ -116,7 +123,7 @@ export default function ProjectList({
               pending?.id === String(project.id) ? pending.action : null
             }
             enabledActions={{
-              rename: Boolean(onRenameProject),
+              rename: Boolean(onRequestRename),
               archive: Boolean(onArchiveProject),
               restore: Boolean(onRestoreProject),
               delete: Boolean(onDeleteProject),
