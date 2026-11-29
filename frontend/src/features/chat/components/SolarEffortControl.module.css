@@ -235,7 +235,8 @@
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
-  inline-size: var(--solar-position-offset);
+  /* Extend the fill to the end of the rail at the last supported stop. */
+  inline-size: calc(var(--solar-position-offset) + var(--solar-thumb-size) / 2 * var(--solar-position));
   border-radius: var(--solar-channel-radius) 0 0 var(--solar-channel-radius);
   opacity: 0;
   background-color: var(--solar-base);
