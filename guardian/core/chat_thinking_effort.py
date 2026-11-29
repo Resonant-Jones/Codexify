@@ -21,7 +21,7 @@ _OPENAI_MODELS = {
     "gpt-6.1-sol",
     "gpt-6.2-sol",
 }
-_OPENAI_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_FIVE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 def effort_levels(
@@ -45,7 +45,18 @@ def effort_levels(
             != "https://api.openai.com"
         ):
             return ()
-        levels = _OPENAI_LEVELS
+        levels = _FIVE_EFFORT_LEVELS
+    elif provider == "minimax":
+        flavor = str(settings.MINIMAX_API_FLAVOR).strip().lower()
+        path = {"openai": "/v1", "anthropic": "/anthropic"}.get(flavor)
+        if (
+            model != "MiniMax-M3.1-Flash"
+            or path is None
+            or str(settings.MINIMAX_API_BASE).strip().rstrip("/")
+            not in {f"https://api.minimax.io{path}", f"https://api.minimaxi.com{path}"}
+        ):
+            return ()
+        levels = _FIVE_EFFORT_LEVELS
     elif provider == "deepseek":
         if (
             model != "deepseek-flash"

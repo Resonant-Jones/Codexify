@@ -544,3 +544,57 @@ def test_worker_denies_switch_between_two_eligible_openai_models(monkeypatch):
             messages_for_llm=MESSAGES,
             bundle=None,
         )
+
+
+@pytest.mark.parametrize("flavor", ["openai", "anthropic"])
+def test_minimax_granted_effort_catalog_and_dispatch(flavor, monkeypatch, capture):
+    from guardian.tests.core.test_ai_router import _fake_settings, _FakeResponse
+
+    monkeypatch.delenv("CODEXIFY_SUPPORTED_PROFILE", raising=False)
+    settings = _fake_settings("minimax")
+    model = "MiniMax-M3.1-Flash"
+    settings.MINIMAX_MODEL = model
+    settings.MINIMAX_API_FLAVOR = flavor
+    settings.MINIMAX_API_BASE = "https://api.minimax.io" + (
+        "/v1" if flavor == "openai" else "/anthropic"
+    )
+    settings.MINIMAX_MODEL_DISCOVERY_URL = "https://api.minimax.io/v1/models"
+    monkeypatch.setattr(
+        ai_router.requests,
+        "get",
+        lambda *a, **kw: httpx.Response(
+            200, json={"data": [{"id": model}, {"id": "MiniMax-M2.7"}]}
+        ),
+    )
+    payloads = []
+
+    def post(url, json, **kwargs):
+        suffix = "/chat/completions" if flavor == "openai" else "/v1/messages"
+        assert url == settings.MINIMAX_API_BASE + suffix
+        payloads.append(json)
+        return _FakeResponse(
+            {
+                "choices": [{"message": {"content": "ok"}}],
+                "content": [{"type": "text", "text": "ok"}],
+            }
+        )
+
+    monkeypatch.setattr(ai_router.requests, "post", post)
+    rows = {row["id"]: row for row in _cloud_models("minimax", settings)}
+    levels = ["low", "medium", "high", "xhigh", "max"]
+    assert rows[model]["thinking_effort"]["levels"] == levels
+    assert "thinking_effort" not in rows["MiniMax-M2.7"]
+    for choice in ["default", *levels]:
+        dispatch(("minimax", model), choice, "think", settings, None)
+        payload = payloads.pop()
+        assert payload.get("reasoning_effort") == (
+            choice if flavor == "openai" and choice != "default" else None
+        )
+        assert payload.get("output_config") == (
+            {"effort": choice}
+            if flavor == "anthropic" and choice != "default"
+            else None
+        )
+    with pytest.raises(HTTPException):
+        dispatch(("minimax", "MiniMax-M2.7"), "max", "think", settings, None)
+    assert not payloads

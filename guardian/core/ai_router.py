@@ -2187,6 +2187,11 @@ def chat_with_ai(
         return call_minimax(
             messages,
             target_model,
+            **(
+                {"thinking_effort": thinking_effort}
+                if thinking_effort is not None
+                else {}
+            ),
             **_filter_callable_kwargs(
                 call_minimax,
                 {
@@ -4501,6 +4506,7 @@ def call_minimax(
     messages,
     model: str,
     *,
+    thinking_effort: str | None = None,
     reasoning_mode: Optional[str] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
@@ -4555,6 +4561,7 @@ def call_minimax(
             detail="MINIMAX_API_FLAVOR must be one of: openai, anthropic",
         )
 
+    validate_effort(thinking_effort, "minimax", model, reasoning_mode, settings)
     if api_flavor == "anthropic":
         (
             anthropic_messages,
@@ -4581,10 +4588,14 @@ def call_minimax(
             "Content-Type": "application/json",
         }
         if str(reasoning_mode or "").strip().lower() in {"think", "/think"}:
-            payload["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": 1024,
-            }
+            payload["thinking"] = (
+                {"type": "adaptive"}
+                if model == "MiniMax-M3.1-Flash"
+                else {
+                    "type": "enabled",
+                    "budget_tokens": 1024,
+                }
+            )
         if base_url.endswith("/v1"):
             url = f"{base_url}/messages"
         else:
@@ -4603,6 +4614,12 @@ def call_minimax(
             "Content-Type": "application/json",
         }
         url = f"{base_url}/chat/completions"
+
+    if thinking_effort not in (None, "default"):
+        if api_flavor == "anthropic":
+            payload["output_config"] = {"effort": thinking_effort}
+        else:
+            payload["reasoning_effort"] = thinking_effort
 
     timeout = float(
         getattr(
