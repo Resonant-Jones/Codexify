@@ -89,7 +89,7 @@ tested revisions.
 
 ## Getting Started
 
-On macOS or Linux, start Docker with Compose v2 and have Python 3 available.
+On macOS or Linux, start Docker with Compose v2 and have Python 3.10 or newer available.
 Clone the repository and run the source setup entrypoint from its root.
 
 ```sh
