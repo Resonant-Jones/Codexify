@@ -1,0 +1,45 @@
+name: Scout iOS CI
+
+on:
+  pull_request:
+    branches: [main, codex/scout-siri-capture]
+    paths:
+      - 'mobile/scout-ios/**'
+      - 'docs/architecture/generative-ui-marker-corpus.json'
+      - '.github/workflows/scout-ios-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/scout-ios/**'
+      - 'docs/architecture/generative-ui-marker-corpus.json'
+      - '.github/workflows/scout-ios-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Scout tests and iOS build
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+
+      - name: Fetch Scout and shared test fixtures
+        run: git lfs pull --include='mobile/scout-ios/**,docs/architecture/generative-ui-marker-corpus.json' --exclude=''
+
+      - name: Swift package tests
+        run: swift test --package-path mobile/scout-ios
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild -version
+          xcodebuild -project mobile/scout-ios/CodexifyScout.xcodeproj \
+            -scheme 'Codexify Scout' -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build

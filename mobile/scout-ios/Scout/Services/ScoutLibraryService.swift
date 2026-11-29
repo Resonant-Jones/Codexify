@@ -110,6 +110,7 @@ struct ScoutLibraryService {
     static let widgetsMessage = "Saved widgets are not available in the hosted Library yet. Interactive widgets in conversations remain available from Guardian."
     let endpoint: ScoutEndpointProfile
     let apiKey: String?
+    var accountSession: ScoutAccountSession? = nil
     var session: URLSession = .scoutAuthenticated
 
     func load(_ filter: ScoutLibraryFilter) async -> ScoutLibrarySnapshot {
@@ -247,7 +248,7 @@ struct ScoutLibraryService {
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+        try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw ScoutLibraryError.invalidResponse }
         try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)
