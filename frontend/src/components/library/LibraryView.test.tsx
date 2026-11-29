@@ -1,15 +1,21 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import type { GalleryItem } from "@/components/gallery/GalleryView";
 import LibraryView from "@/components/library/LibraryView";
 import type { LibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 
 const buildProjection = vi.fn();
+const loadNextPage = vi.fn();
 vi.mock("@/components/library/SavedWidgets", () => ({ SavedWidgetLibrary: () => <div data-testid="saved-widget-library">Saved widgets</div> }));
 vi.mock("@/components/library/libraryResourceProjection", async () => {
   const actual = await vi.importActual<typeof import("@/components/library/libraryResourceProjection")>(
     "@/components/library/libraryResourceProjection"
   );
-  return { ...actual, buildLibraryResourceProjection: (...args: unknown[]) => buildProjection(...args) };
+  return {
+    ...actual,
+    buildLibraryResourceProjection: (...args: unknown[]) => buildProjection(...args),
+    loadNextLibraryImagePage: (...args: unknown[]) => loadNextPage(...args),
+  };
 });
 vi.mock("@/hooks/useUploader", () => ({
   default: () => ({
@@ -25,8 +31,15 @@ vi.mock("@/components/documents/DocumentTile", () => ({
   default: () => <div data-testid="document-tile-mock">Document tile</div>,
 }));
 vi.mock("@/components/gallery/GalleryGrid", () => ({
-  default: ({ items }: { items: unknown[] }) => (
-    <div data-testid="gallery-grid-mock">{items.length} images</div>
+  default: ({ items, onOpen }: { items: GalleryItem[]; onOpen: (item: GalleryItem) => void }) => (
+    <div data-testid="gallery-grid-mock">
+      {items.length} images
+      {items.map((item, index) => (
+        <button key={item.id} type="button" onClick={() => onOpen(item)}>
+          Open tile {index + 1}
+        </button>
+      ))}
+    </div>
   ),
 }));
 
@@ -106,12 +119,178 @@ function projection(filter: LibraryResourceProjection["filter"]): LibraryResourc
   };
 }
 
+function withMoreImages(filter: "all" | "images" = "all"): LibraryResourceProjection {
+  return {
+    ...projection(filter),
+    sources: [{
+      source: "uploaded_image",
+      families: ["uploaded_image"],
+      status: "more",
+      nextOffset: 100,
+      limit: 100,
+      returnedCount: 1,
+      reportedCount: 1,
+      rejectedCount: 0,
+      detail: null,
+      error: null,
+    }],
+    completeness: {
+      ...projection(filter).completeness,
+      complete: false,
+      incompleteSources: ["uploaded_image"],
+    },
+  };
+}
+
+function withSecondImage(filter: "all" | "images"): LibraryResourceProjection {
+  const last = projection(filter);
+  return {
+    ...last,
+    resources: [...last.resources, { ...image, presentationKey: "uploaded_image:img-2" }],
+  };
+}
+
 describe("LibraryView", () => {
   beforeEach(() => {
     buildProjection.mockReset();
+    loadNextPage.mockReset();
     buildProjection.mockImplementation(({ filter }: { filter: LibraryResourceProjection["filter"] }) =>
       Promise.resolve(projection(filter))
     );
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("retries a failed initial load in the selected filter without showing a false empty state", async () => {
+    const failed = projection("images");
+    let finish: (result: LibraryResourceProjection) => void = () => {};
+    buildProjection.mockResolvedValueOnce(projection("all"));
+    buildProjection.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    await screen.findByRole("button", { name: "Open tile 1" });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Images" }));
+    expect(screen.getByRole("tab", { name: "Images" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Loading Library…")).toBeInTheDocument();
+    expect(screen.queryByText(/No images yet/)).toBeNull();
+
+    await act(async () => finish({
+      ...failed,
+      resources: [],
+      completeness: {
+        ...failed.completeness,
+        complete: false,
+        detail: "uploaded_image: request timed out",
+        incompleteSources: ["uploaded_image"],
+        failedSources: ["uploaded_image"],
+      },
+    }));
+    expect(screen.queryByText(/No images yet/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading Library" }));
+    expect(await screen.findByRole("button", { name: "Open tile 1" })).toBeInTheDocument();
+    expect(buildProjection).toHaveBeenLastCalledWith(expect.objectContaining({ filter: "images", scope }));
+  });
+
+  it.each(["all", "images"] as const)("appends images in %s as the next-page control enters view", async (filter) => {
+    let enterViewport: IntersectionObserverCallback | undefined;
+    const observe = vi.fn();
+    vi.stubGlobal("IntersectionObserver", vi.fn(function (callback: IntersectionObserverCallback) {
+      enterViewport = callback;
+      return { observe, disconnect: vi.fn() };
+    }));
+    buildProjection.mockImplementation(({ filter: active }) => Promise.resolve(withMoreImages(active)));
+    loadNextPage.mockResolvedValue(withSecondImage(filter));
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    if (filter === "images") fireEvent.click(screen.getByRole("tab", { name: "Images" }));
+    const button = await screen.findByRole("button", { name: "Load more images" });
+    expect(screen.queryByTestId("library-incomplete")).toBeNull();
+    await waitFor(() => expect(observe).toHaveBeenCalledWith(button));
+    const entries = [{ isIntersecting: true }] as IntersectionObserverEntry[];
+    act(() => {
+      enterViewport?.(entries, {} as IntersectionObserver);
+      enterViewport?.(entries, {} as IntersectionObserver);
+    });
+    await waitFor(() => expect(screen.getByTestId("gallery-grid-mock")).toHaveTextContent("2 images"));
+    expect(loadNextPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Load more images" })).toBeNull();
+  });
+
+  it("ignores an old page after the selected Project changes", async () => {
+    let finish: ((result: LibraryResourceProjection) => void) | undefined;
+    buildProjection.mockResolvedValueOnce(withMoreImages());
+    loadNextPage.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { rerender } = render(<LibraryView scope={scope} extColors={extColors} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more images" }));
+    const nextScope = { ...scope, projectId: 9 };
+    rerender(<LibraryView scope={nextScope} extColors={extColors} />);
+    await waitFor(() => expect(buildProjection).toHaveBeenLastCalledWith(expect.objectContaining({ scope: nextScope })));
+    await act(async () => { finish?.(withSecondImage("all")); });
+    expect(screen.getByTestId("gallery-grid-mock")).toHaveTextContent("1 images");
+    expect(loadNextPage.mock.calls[0][2].aborted).toBe(true);
+  });
+
+  it("opens a scoped filmstrip and browses or zooms without closing it", async () => {
+    const images = withSecondImage("images");
+    buildProjection.mockResolvedValueOnce({
+      ...images,
+      filter: "all",
+      resources: [image, { ...image, presentationKey: "uploaded_image:img-2", title: "two.png", srcUrl: "/media/images/two.png" }],
+    });
+    const onImageSelect = vi.fn();
+    render(<LibraryView scope={scope} extColors={extColors} onImageSelect={onImageSelect} />);
+    const firstTile = await screen.findByRole("button", { name: "Open tile 1" });
+    fireEvent.click(firstTile);
+    const dialog = screen.getByRole("dialog", { name: "one.png" });
+    expect(onImageSelect).not.toHaveBeenCalled();
+    const strip = within(dialog).getByRole("group", { name: "Image filmstrip" });
+    expect(within(strip).getByRole("button", { name: /image 1/i })).toHaveAttribute("aria-current", "true");
+
+    fireEvent.wheel(strip, { deltaY: 80 });
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
+    expect(within(dialog).getByTestId("workspace-image-zoom")).toHaveTextContent("125%");
+    fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog", { name: "one.png" })).toBe(dialog);
+    expect(within(dialog).getByTestId("workspace-image-zoom")).toHaveTextContent("100%");
+    fireEvent.click(within(strip).getByRole("button", { name: /image 2/i }));
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("honors Next at the page boundary while prefetch is still running", async () => {
+    const firstPage = withMoreImages();
+    const secondImage = {
+      ...image,
+      presentationKey: "uploaded_image:img-2",
+      title: "two.png",
+      srcUrl: "/media/images/two.png",
+    };
+    buildProjection.mockResolvedValueOnce(firstPage);
+    let finishPage!: (value: LibraryResourceProjection) => void;
+    loadNextPage.mockImplementationOnce(() => new Promise((resolve) => {
+      finishPage = resolve;
+    }));
+
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open tile 1" }));
+    const dialog = screen.getByRole("dialog", { name: "one.png" });
+    await waitFor(() => expect(loadNextPage).toHaveBeenCalledTimes(1));
+    const next = within(dialog).getByRole("button", { name: "Next image" });
+    expect(next).toBeEnabled();
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(within(dialog).getByText("Loading more images…")).toHaveAttribute("role", "status");
+    expect(loadNextPage).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishPage({
+      ...projection("all"),
+      resources: [...firstPage.resources, secondImage],
+    }));
+    expect(screen.getByRole("dialog", { name: "two.png" })).toBe(dialog);
+    expect(within(dialog).getByRole("button", { name: /Image 2/ })).toHaveAttribute("aria-current", "true");
+    expect(next).toBeDisabled();
   });
 
   it("renders the approved four filters as accessible tabs", async () => {

@@ -24,6 +24,7 @@ type MediaTileProps = {
   onOpen?: () => void;
   onDeleted?: () => void;
   sizeVariant?: TileShellSizeVariant;
+  fillCell?: boolean;
 };
 
 export function MediaTile({
@@ -34,6 +35,7 @@ export function MediaTile({
   onOpen,
   onDeleted,
   sizeVariant = "gallery-image",
+  fillCell = false,
 }: MediaTileProps) {
   const resolvedSrc = React.useMemo(() => normalizeMediaUrl(src), [src]);
   const renderableSrc = useRenderableMediaSrc(src);
@@ -106,6 +108,7 @@ export function MediaTile({
       src={renderableSrc.src}
       alt={alt ?? ""}
       loading="lazy"
+      decoding={fillCell ? "async" : undefined}
       onError={() => setHasLoadError(true)}
     />
   ) : (
@@ -115,6 +118,10 @@ export function MediaTile({
       </span>
     </div>
   );
+
+  const tileStyle: React.CSSProperties = fillCell
+    ? { padding: 0, width: "100%", height: "100%", minWidth: 0, minHeight: 0 }
+    : { padding: 0 };
 
   if (onOpen) {
     return (
@@ -128,7 +135,7 @@ export function MediaTile({
         contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
         onClick={onOpen}
         aria-label={alt ?? `Open media ${id}`}
-        style={{ padding: 0 }}
+        style={tileStyle}
       >
         {content}
       </TileShell>
@@ -143,7 +150,7 @@ export function MediaTile({
       contextMenuItems={contextMenuItems}
       contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
       aria-label={alt ?? `Open media ${id}`}
-      style={{ padding: 0 }}
+      style={tileStyle}
     >
       {content}
     </TileShell>

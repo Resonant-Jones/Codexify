@@ -72,17 +72,22 @@
   --solar-panel-inset: var(--card-pad);
   --solar-panel-viewport-width: calc(100vw - var(--card-pad) * 2);
   --solar-housing-size: calc(var(--card-pad) * 3);
-  --solar-housing-inset: calc(var(--bezel) / 2);
-  --solar-channel-size: calc(var(--card-pad) * 0.75);
+  --solar-housing-inset: var(--bezel);
   --solar-thumb-size: calc(var(--card-pad) * 2);
-  --solar-channel-lead: var(--card-pad);
+  --solar-channel-size: calc(var(--solar-thumb-size) * 0.9);
+  --solar-channel-lead: var(--solar-channel-size);
+  --solar-housing-radius: calc(var(--solar-housing-size) / 2);
+  --solar-channel-radius: calc(var(--solar-channel-size) / 2);
+  --solar-thumb-radius: calc(var(--solar-thumb-size) / 2);
   --solar-thumb-ring: var(--rim);
   --solar-stop-size: calc(var(--rim) * 2);
   --solar-settle: 150ms ease-out;
-  --solar-recess-shadow: rgb(0 0 0 / 76%);
-  --solar-inner-shadow: rgb(0 0 0 / 52%);
-  --solar-recess-edge: rgb(255 255 255 / 17%);
-  --solar-track-surface: rgb(0 0 0 / 39%);
+  --solar-recess-shadow: rgb(0 0 0 / 40%);
+  --solar-inner-shadow: rgb(0 0 0 / 24%);
+  --solar-recess-edge: color-mix(in oklab, var(--text) 14%, transparent);
+  --solar-housing-surface: color-mix(in oklab, var(--panel-bg) 88%, var(--text));
+  --solar-housing-edge: color-mix(in oklab, var(--panel-border) 88%, var(--text));
+  --solar-track-surface: color-mix(in oklab, var(--panel-bg) 80%, black);
   --solar-light-falloff: linear-gradient(black, transparent);
   --solar-neutral-light: color-mix(in oklab, var(--text) 66%, var(--panel-bg));
   --solar-neutral-base: color-mix(in oklab, var(--text) 44%, var(--panel-bg));
@@ -162,11 +167,13 @@
 .housing {
   --solar-highlight: var(--solar-neutral-light);
   --solar-base: var(--solar-neutral-base);
+  --solar-light-rim: color-mix(in oklab, var(--solar-highlight) 72%, white);
+  --solar-light-halo: color-mix(in oklab, var(--solar-highlight) 46%, transparent);
   position: relative;
   block-size: var(--solar-housing-size);
-  border: var(--rim) solid color-mix(in oklab, var(--panel-border) 75%, var(--text));
-  border-radius: var(--radius-micro);
-  background: color-mix(in oklab, var(--panel-bg) 26%, var(--solar-recess-shadow));
+  border: var(--rim) solid var(--solar-housing-edge);
+  border-radius: var(--solar-housing-radius);
+  background: var(--solar-housing-surface);
   box-shadow: inset 0 var(--rim) var(--bezel) var(--solar-inner-shadow),
     inset 0 calc(-1 * var(--rim)) 0 var(--solar-recess-edge);
 }
@@ -209,7 +216,7 @@
   block-size: var(--solar-channel-size);
   overflow: hidden;
   transform: translateY(-50%);
-  border-radius: var(--radius-micro);
+  border-radius: var(--solar-channel-radius);
   background: var(--solar-track-surface);
   box-shadow: inset 0 var(--rim) 0 var(--solar-inner-shadow),
     0 var(--rim) 0 var(--solar-recess-edge);
@@ -228,10 +235,13 @@
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
-  inline-size: var(--solar-position-offset);
+  /* Extend the fill to the end of the rail at the last supported stop. */
+  inline-size: calc(var(--solar-position-offset) + var(--solar-thumb-size) / 2 * var(--solar-position));
+  border-radius: var(--solar-channel-radius) 0 0 var(--solar-channel-radius);
   opacity: 0;
   background-color: var(--solar-base);
-  box-shadow: 0 0 var(--bezel) var(--solar-highlight);
+  box-shadow: 0 0 var(--bezel) var(--solar-light-halo),
+    inset 0 0 calc(var(--bezel) / 2) var(--solar-light-rim);
   transition: inline-size var(--solar-settle), background-color var(--solar-settle),
     box-shadow var(--solar-settle);
 }
@@ -240,8 +250,9 @@
   position: absolute;
   inset: 0;
   content: "";
+  border-radius: inherit;
   background-color: var(--solar-highlight);
-  box-shadow: inset 0 var(--rim) 0 color-mix(in oklab, var(--solar-highlight) 75%, white);
+  box-shadow: inset 0 var(--rim) 0 var(--solar-light-rim);
   mask-image: var(--solar-light-falloff);
   transition: background-color var(--solar-settle), box-shadow var(--solar-settle);
 }
@@ -264,7 +275,7 @@
 .thumb {
   inline-size: var(--solar-thumb-size);
   block-size: var(--solar-thumb-size);
-  border-radius: var(--radius-micro);
+  border-radius: var(--solar-thumb-radius);
   opacity: 0;
   background: var(--solar-metal-light), var(--solar-metal-grain), var(--solar-metal-brush);
   box-shadow: inset 0 0 0 var(--solar-thumb-ring) var(--solar-metal-edge),
@@ -334,6 +345,7 @@
 @media (pointer: coarse) {
   .panel[role="dialog"] {
     --solar-housing-size: calc(var(--card-pad) * 4);
+    --solar-thumb-size: calc(var(--card-pad) * 2.5);
   }
 
   .reset {
