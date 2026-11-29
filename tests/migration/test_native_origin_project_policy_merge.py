@@ -1,8 +1,10 @@
-"""Exercise both published migration lineages on disposable PostgreSQL."""
+"""Exercise native, Project policy, and presentation convergence on PostgreSQL."""
 
 import pytest
 from alembic import command
+from alembic.runtime.environment import EnvironmentContext
 from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
@@ -14,6 +16,7 @@ from guardian.core.project_memory_policy import (
     read_project_memory_policy,
     write_project_memory_policy,
 )
+from tests.migration import test_profile_main_history_merge as profile
 from tests.migration import test_project_memory_policy_postgres
 from tests.migration.test_native_message_origin_custody_postgres import (
     ACCOUNT,
@@ -32,11 +35,43 @@ policy_database = test_project_memory_policy_postgres.policy_database
 COMMON = "e4b7c2d9a601"
 POLICY = "8db7efa11401"
 NATIVE = "f6d9b2c4a701"
-MERGE = "b70a1d9e2c64"
+CUSTODY_POLICY_MERGE = "b70a1d9e2c64"
+PRESENTATION_MERGE = "57d4c1a98e26"
+CONVERGENCE = "c4e9b1a7d263"
 
 POLICY_BASELINE = ("global", 1, 1, None)
 POLICY_HISTORY = ("global", 1, 3, 2)
 UNRESOLVED = (None, None, None, None)
+PRESENTATION_TABLES = (
+    "user_profiles",
+    "user_presentation",
+    "openai_import_sources",
+    "openai_import_project_groups",
+)
+
+
+def _converged_head(config):
+    scripts = ScriptDirectory.from_config(config)
+    head = scripts.get_current_head()
+    assert head is not None
+    assert CONVERGENCE in {item.revision for item in scripts.walk_revisions(head=head)}
+    return head
+
+
+def _upgrade_steps(monkeypatch, config, target):
+    applied = []
+    configure = EnvironmentContext.configure
+
+    def record(*, step, **_):
+        applied.extend(step.up_revision_ids)
+
+    def configure_with_observer(context, *args, **kwargs):
+        return configure(context, *args, on_version_apply=record, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EnvironmentContext, "configure", configure_with_observer)
+        command.upgrade(config, target)
+    return applied
 
 
 def _heads(engine):
@@ -174,12 +209,123 @@ def _assert_native(engine, legacy, witnesses=None):
             """)).one() == (ACCOUNT, user, assistant)
 
 
+def _presentation_records(conn, present):
+    return {
+        name: profile.digest(
+            conn,
+            name,
+            ("greeting_name",) if not present and name == "user_profiles" else None,
+        )
+        for name in PRESENTATION_TABLES
+        if present or name != "user_presentation"
+    }
+
+
+def _assert_presentation(engine, present, before, source):
+    with engine.connect() as conn:
+        assert _presentation_records(conn, present) == before
+        assert conn.execute(
+            text("SELECT greeting_name FROM user_profiles WHERE user_id = :owner"),
+            {"owner": profile.OWNER},
+        ).scalar_one() == ("Chosen greeting" if present else None)
+        assert conn.execute(text("""
+            SELECT a.accepted_account_id, a.accepted_user_message_id,
+                   m.native_origin_custody
+            FROM chat_completion_attempts a
+            JOIN chat_messages m ON m.id = a.accepted_user_message_id
+            WHERE a.request_id = 'synthetic-request'
+        """)).one() == (profile.OWNER, source, None)
+        wallpaper = conn.execute(text("""
+            SELECT user_id, workspace_id, is_unique, settings,
+                   wallpaper_data, wallpaper_mime
+            FROM user_presentation ORDER BY is_unique
+        """)).all()
+        assert wallpaper == (
+            [
+                (
+                    profile.OWNER,
+                    "account",
+                    False,
+                    {"theme_mode": "dark", "base_color": "#123456"},
+                    profile.WALLPAPER,
+                    "image/png",
+                ),
+                (
+                    profile.OWNER,
+                    profile.WORKSPACE,
+                    True,
+                    {"theme_mode": "light"},
+                    profile.WORKSPACE_WALLPAPER,
+                    "image/png",
+                ),
+            ]
+            if present
+            else []
+        )
+        mappings = conn.execute(text("""
+            SELECT g.user_id, g.source_id, g.group_id, g.project_id, t.project_id
+            FROM openai_import_project_groups g
+            JOIN chat_threads t
+              ON t.user_id = g.user_id AND t.openai_import_source_id = g.source_id
+            ORDER BY g.group_id
+        """)).all()
+        assert len(mappings) == 2
+        owner, source_id, group, mapped_project, thread_project = mappings[0]
+        assert (owner, source_id, group) == (
+            profile.OWNER,
+            profile.SOURCE,
+            profile.GROUP,
+        )
+        assert thread_project is not None and thread_project == mapped_project
+        assert mappings[1] == (
+            profile.OWNER,
+            profile.SOURCE,
+            profile.DELETED_GROUP,
+            None,
+            thread_project,
+        )
+
+
+def _application_state(engine):
+    """Snapshot schema and synthetic rows across the contracts being joined."""
+    tables = (
+        *PRESENTATION_TABLES,
+        "chat_threads",
+        "chat_messages",
+        "chat_completion_attempts",
+        "projects",
+    )
+    with engine.connect() as conn:
+        inspector = inspect(conn)
+        return {
+            name: (
+                [
+                    (col["name"], str(col["type"]), col["nullable"], col["default"])
+                    for col in inspector.get_columns(name)
+                ],
+                inspector.get_check_constraints(name),
+                inspector.get_foreign_keys(name),
+                profile.digest(conn, name),
+            )
+            for name in tables
+        }
+
+
 @pytest.mark.parametrize(
     "start",
-    [(COMMON,), (POLICY,), (NATIVE,), (POLICY, NATIVE)],
-    ids=["common-ancestor", "project-policy", "native-custody", "both-siblings"],
+    [
+        pytest.param((COMMON,), id="common-ancestor"),
+        pytest.param((POLICY,), id="project-policy"),
+        pytest.param((NATIVE,), id="native-custody"),
+        pytest.param((POLICY, NATIVE), id="both-siblings"),
+        pytest.param((PRESENTATION_MERGE,), id="presentation-policy-head"),
+        pytest.param((CUSTODY_POLICY_MERGE,), id="custody-policy-head"),
+        pytest.param(
+            (PRESENTATION_MERGE, CUSTODY_POLICY_MERGE), id="both-convergence-heads"
+        ),
+    ],
 )
-def test_all_installed_states_converge(policy_database, start):
+def test_all_installed_states_converge(policy_database, monkeypatch, start):
     config, engine, open_repository = policy_database
     thread, legacy, projects = _seed_message_and_projects(engine)
     for revision in start:
@@ -188,28 +334,55 @@ def test_all_installed_states_converge(policy_database, start):
     assert _heads(engine) == set(start)
 
     repo = open_repository()
+    has_presentation = PRESENTATION_MERGE in start
+    has_policy = has_presentation or POLICY in start or CUSTODY_POLICY_MERGE in start
+    has_native = NATIVE in start or CUSTODY_POLICY_MERGE in start
     policy = POLICY_BASELINE
     witnesses = None
-    if POLICY in start:
+    if has_policy:
         _write_policy_history(repo, projects[0])
         policy = POLICY_HISTORY
-    if NATIVE in start:
+    if has_native:
         witnesses = _create_witnesses(repo, thread)
 
-    command.upgrade(config, MERGE)
-    assert _heads(engine) == {MERGE}
+    with engine.begin() as conn:
+        profile.seed(conn, presentation=has_presentation)
+        presentation = _presentation_records(conn, has_presentation)
+        source = conn.execute(text("""
+            SELECT accepted_user_message_id FROM chat_completion_attempts
+            WHERE request_id = 'synthetic-request'
+        """)).scalar_one()
+        assert source > 0
+    already_converged = (
+        _application_state(engine) if has_presentation and has_native else None
+    )
+    current = _converged_head(config)
+    scripts = ScriptDirectory.from_config(config)
+    installed_revisions = {
+        item.revision for item in scripts.iterate_revisions(start, "base")
+    }
+    applied = _upgrade_steps(monkeypatch, config, "head")
+    assert CONVERGENCE in applied
+    assert len(applied) == len(set(applied))
+    assert installed_revisions.isdisjoint(applied)
+    assert _heads(engine) == {current}
+    if already_converged is not None:
+        assert _application_state(engine) == already_converged
     _assert_policy(engine, projects, policy)
     _assert_native(engine, legacy, witnesses)
+    _assert_presentation(engine, has_presentation, presentation, source)
 
     # Both runtime writers work against the common head. Cases that already
     # exercised one writer assert that its original records survived the join.
-    if POLICY not in start:
+    if not has_policy:
         _write_policy_history(repo, projects[0])
     if witnesses is None:
         witnesses = _create_witnesses(repo, thread)
 
-    command.upgrade(config, MERGE)
-    assert _heads(engine) == {MERGE}
+    state = _application_state(engine)
+    assert _upgrade_steps(monkeypatch, config, "head") == []
+    assert _heads(engine) == {current}
+    assert _application_state(engine) == state
     _assert_policy(engine, projects, POLICY_HISTORY)
     _assert_native(engine, legacy, witnesses)
 
@@ -234,8 +407,13 @@ def test_all_installed_states_converge(policy_database, start):
             {"id": witnesses[0]},
         )
 
-    command.downgrade(config, POLICY)
-    assert _heads(engine) == {POLICY, NATIVE}
+    if current != CONVERGENCE:
+        command.downgrade(config, CONVERGENCE)
+        state = _application_state(engine)
+    command.downgrade(config, PRESENTATION_MERGE)
+    split_heads = {PRESENTATION_MERGE, CUSTODY_POLICY_MERGE}
+    assert _heads(engine) == split_heads
+    assert _application_state(engine) == state
     _assert_policy(engine, projects, POLICY_HISTORY)
     _assert_native(engine, legacy, witnesses)
     for revision, reason in (
@@ -245,16 +423,23 @@ def test_all_installed_states_converge(policy_database, start):
         error_type = RuntimeError if revision == POLICY else IntegrityError
         with pytest.raises(error_type, match=reason):
             command.downgrade(config, f"{revision}@{COMMON}")
-        assert _heads(engine) == {POLICY, NATIVE}
+        assert _heads(engine) == split_heads
+        assert _application_state(engine) == state
         _assert_policy(engine, projects, POLICY_HISTORY)
         _assert_native(engine, legacy, witnesses)
+
+    assert _upgrade_steps(monkeypatch, config, CONVERGENCE) == [CONVERGENCE]
+    assert _heads(engine) == {CONVERGENCE}
+    assert _application_state(engine) == state
 
 
 @pytest.mark.parametrize("removed", [NATIVE, POLICY], ids=["native", "policy"])
 def test_permitted_branch_downgrade_and_reupgrade(policy_database, removed):
     config, engine, open_repository = policy_database
     thread, legacy, projects = _seed_message_and_projects(engine)
-    command.upgrade(config, MERGE)
+    # Exercise the original pair of branches in isolation. The presentation
+    # lineage also inherits Project policy in the current repository graph.
+    command.upgrade(config, CUSTODY_POLICY_MERGE)
     repo = open_repository()
     if removed == NATIVE:
         _write_policy_history(repo, projects[0])
@@ -276,7 +461,7 @@ def test_permitted_branch_downgrade_and_reupgrade(policy_database, removed):
     else:
         _assert_native(engine, legacy, witnesses)
 
-    command.upgrade(config, MERGE)
-    assert _heads(engine) == {MERGE}
+    command.upgrade(config, "head")
+    assert _heads(engine) == {_converged_head(config)}
     _assert_policy(engine, projects, policy)
     _assert_native(engine, legacy, witnesses)

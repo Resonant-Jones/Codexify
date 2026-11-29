@@ -29,6 +29,7 @@ from tests.services.test_memory_vault_read_projection import (
 
 PARENT = "e4b7c2d9a601"
 REVISION = "f6d9b2c4a701"
+PRESENTATION_POLICY = "57d4c1a98e26"
 ACCOUNT = "native-custody@example.invalid"
 OTHER = "other-native-custody@example.invalid"
 FIXTURE = json.loads(
@@ -67,9 +68,9 @@ def database(monkeypatch):
 
 
 @pytest.fixture
-def database_with_project_policy(database):
-    """The history reader loads the current ORM Project columns."""
-    command.upgrade(database[2], "8db7efa11401")
+def database_with_current_orm(database):
+    """Install presentation and policy for cases that open the combined ORM."""
+    command.upgrade(database[2], PRESENTATION_POLICY)
     return database
 
 
@@ -104,12 +105,12 @@ def read_message(url, message):
         ).fetchone()
 
 
-def test_upgrade_creation_immutability_and_downgrade(database):
-    url, migration_url, config = database
+def test_upgrade_creation_immutability_and_downgrade(database_with_current_orm):
+    url, migration_url, config = database_with_current_orm
     thread, other_thread, legacy = seed_parent(url)
     command.upgrade(config, REVISION)
     assert read_message(url, legacy) == ("Same native-looking message", ASSERTION, None)
-    command.downgrade(config, PARENT)
+    command.downgrade(config, f"{REVISION}@{PARENT}")
     command.upgrade(config, REVISION)
 
     pg = PgDB(url)
@@ -215,18 +216,24 @@ def test_upgrade_creation_immutability_and_downgrade(database):
         with pytest.raises(
             Exception, match="Cannot remove existing native message origin custody"
         ):
-            command.downgrade(config, PARENT)
+            command.downgrade(config, f"{REVISION}@{PARENT}")
         assert read_message(url, native_message)[2] == "native_user_v1"
         with psycopg.connect(url) as conn:
-            assert conn.execute(
-                "SELECT version_num FROM alembic_version"
-            ).fetchone() == (REVISION,)
+            installed = conn.execute("SELECT version_num FROM alembic_version")
+            assert {revision for (revision,) in installed} == {
+                PRESENTATION_POLICY,
+                REVISION,
+            }
             conn.execute(
                 "DELETE FROM chat_messages WHERE id=ANY(%s)",
                 ([native_message, orm_message],),
             )
         assert read_message(url, native_message) is None
-        command.downgrade(config, PARENT)
+        command.downgrade(config, f"{REVISION}@{PARENT}")
+        with psycopg.connect(url) as conn:
+            assert conn.execute(
+                "SELECT version_num FROM alembic_version"
+            ).fetchall() == [(PRESENTATION_POLICY,)]
     finally:
         pg._sa_engine.dispose()
         orm.engine.dispose()
@@ -390,13 +397,13 @@ def test_assistant_requires_acceptance_and_never_upgrades_a_legacy_retry(databas
     [None, "replacement", "witness", "contradiction", "import", "thread", "project"],
 )
 def test_reader_screens_canonical_custody_before_fetching_excerpts(
-    database_with_project_policy, monkeypatch, change
+    database_with_current_orm, monkeypatch, change
 ):
     from guardian.core import account_history_recall as recall
     from guardian.core.dependencies import RequestUserScope
     from guardian.workers.chat_embedding_worker import _update_embedding_status
 
-    url, migration_url, config = database_with_project_policy
+    url, migration_url, config = database_with_current_orm
     thread, other_thread, legacy = seed_parent(url)
     command.upgrade(config, REVISION)
     pg = PgDB(url)

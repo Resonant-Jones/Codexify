@@ -7,11 +7,11 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
 
 from guardian.core.db import load_guardian_db_from_env
 from guardian.core.dependencies import RequestUserScope, get_account_user_scope as get_request_user_scope
 from guardian.db.models import User, UserProfile
+from guardian.services.profile_write import get_or_insert_profile
 from guardian.user_profile_tokens import (
     DEFAULT_USER_ACCENT_COLOR,
     USER_ACCENT_COLORS,
@@ -103,16 +103,10 @@ def _require_canonical_user(
 
 
 def _get_or_create_profile(session, owner_id: str) -> UserProfile:
-    profile = session.scalar(
-        select(UserProfile).where(UserProfile.user_id == owner_id)
-    )
-    if profile is not None:
-        return profile
-
-    profile = UserProfile(user_id=owner_id)
-    session.add(profile)
-    session.commit()
-    session.refresh(profile)
+    profile, created = get_or_insert_profile(session, owner_id)
+    if created:
+        session.commit()
+        session.refresh(profile)
     return profile
 
 
