@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { SETTINGS_DENSITY } from "@/features/settings/settingsDensityContract";
 import type { ExtColors, ThemeMode } from "@/types/ui";
+import { resetAccountAppearanceFixture, setAccountAppearanceFixture } from "@/test/accountPresentationHarness";
+
+vi.mock("@/features/settings/accountPresentation", async () => import("@/test/accountPresentationHarness"));
+beforeEach(() => resetAccountAppearanceFixture());
 
 const useConnectorsMock = vi.fn();
 
@@ -119,6 +123,16 @@ describe("SettingsView", () => {
       testConnector: vi.fn(),
       syncConnector: vi.fn(),
     });
+  });
+
+  test("allows a newer wallpaper selection or clear while keeping other appearance controls locked", async () => {
+    const user = userEvent.setup();
+    setAccountAppearanceFixture({ saving: true, wallpaperPending: true });
+    render(<SettingsView {...createSettingsViewProps()} />);
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("button", { name: "Choose Image" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
   });
 
   test("provides a quiet Feedback workspace with an explicit Guardian handoff", async () => {
@@ -516,6 +530,17 @@ describe("SettingsView", () => {
     expect(screen.getByText("Feed Layout")).toBeInTheDocument();
   });
 
+  test("keeps local appearance controls active without showing account sync controls", () => {
+    setAccountAppearanceFixture({ deviceLocal: true, ready: true, greetingReady: false });
+    render(<SettingsView {...createSettingsViewProps()} />);
+
+    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /choose image/i })).toBeEnabled();
+    expect(screen.getByTestId("material-controls-section")).toBeEnabled();
+    expect(screen.queryByLabelText("Greeting name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Keep this workspace/ })).not.toBeInTheDocument();
+  });
+
   test("retains card treatment on Imprint and other non-Appearance tabs", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
@@ -584,6 +609,29 @@ describe("SettingsView", () => {
       expect(slider.style.accentColor).not.toContain("blue");
       expect(slider.style.accentColor).not.toContain("#");
     }
+  });
+
+  test.each([
+    { ready: false, saving: false, phase: "loading" },
+    { ready: true, saving: true, phase: "saving" },
+  ])("keeps interface controls available while account appearance is $phase", async ({ ready, saving }) => {
+    setAccountAppearanceFixture({ ready, saving });
+    const user = userEvent.setup();
+    const props = createSettingsViewProps();
+    render(<SettingsView {...props} />);
+
+    const rows = screen.getByTestId("dashboard-thread-rows-slider");
+    expect(rows).not.toBeDisabled();
+    fireEvent.change(rows, { target: { value: "3" } });
+    expect(props.setDashboardThreadRows).toHaveBeenCalledWith(3);
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+    expect(screen.getByTestId("surface-warmth-slider")).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Advanced Appearance" }));
+    expect(screen.getByTestId("background-treatment-section")).toBeInTheDocument();
+    expect(screen.getByTestId("depth-slider")).toBeDisabled();
+    expect(screen.getByTestId("fade-slider")).toBeDisabled();
+    expect(document.querySelector("#color-pdf")).not.toBeDisabled();
   });
 
   test("groups Depth and Fade under Background Treatment", async () => {
