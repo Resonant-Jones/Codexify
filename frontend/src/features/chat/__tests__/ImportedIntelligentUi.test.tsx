@@ -422,7 +422,7 @@ it("renders typed entities and resolves only exact citation refs, keeping unmatc
   expect(label.closest("strong")?.parentElement).toHaveTextContent("Technology Connections: Context.");
   expect(screen.getByRole("link", { name: "Exact first result" })).toHaveAttribute("href", "https://example.com/first");
   expect(screen.getByRole("link", { name: "Exact second result" })).toHaveAttribute("href", "https://example.com/second");
-  expect(screen.getByText("Source link unavailable")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Source link unavailable")).toBeVisible());
   expect(screen.queryByRole("link", { name: "Archived result without ref" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Archived search results" }));
   expect(screen.getByText("Search results saved with this reply, not matched to this citation.")).toBeVisible();
