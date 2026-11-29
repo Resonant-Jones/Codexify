@@ -61,7 +61,7 @@ final class ScoutSandboxWebSession: NSObject, WKNavigationDelegate, WKUIDelegate
         config.userContentController.add(try await resourceRules.value)
         // Lockdown disables network-capable features outside CSP, including
         // WebRTC peer connections. Local JavaScript stays enabled.
-        if #available(iOS 26.4, macOS 26.4, *) {
+        if #available(iOS 26.5, macOS 26.5, *) {
             config.defaultWebpagePreferences.securityRestrictionMode = .lockdown
         } else {
             config.defaultWebpagePreferences.isLockdownModeEnabled = true
