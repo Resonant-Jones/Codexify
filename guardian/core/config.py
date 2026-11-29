@@ -141,6 +141,10 @@ class Settings(BaseSettings):
         default=None,
         description="Optional explicit chat model for OpenAI completions.",
     )
+    OPENAI_GPT6_MODELS: str = Field(
+        default="",
+        description="Comma-separated GPT-6 Sol, Terra, and Luna chat models enabled for this deployment.",
+    )
     DEFAULT_GROQ_MODEL: str = Field(
         default="moonshotai/kimi-k2-instruct-0905",
         description="Default chat model for Groq completions.",

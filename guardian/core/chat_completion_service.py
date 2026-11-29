@@ -1948,6 +1948,14 @@ def _dispatch_completion_attempt(
     temperature = getattr(task, "temperature", None)
     settings = get_settings()
     effort = getattr(task, "thinking_effort", None)
+    if effort is not None and (
+        getattr(task, "requested_provider", None) or task.provider,
+        getattr(task, "requested_model", None) or task.model,
+    ) != (provider, model):
+        raise HTTPException(
+            status_code=409,
+            detail="Thinking effort route changed. Review the model and retry.",
+        )
     validate_effort(effort, provider, model, reasoning_mode, settings)
     exact_text_model = bool(
         provider == "local"
