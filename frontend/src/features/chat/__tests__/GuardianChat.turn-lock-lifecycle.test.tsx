@@ -262,6 +262,9 @@ vi.mock("@/lib/api", () => ({
   clearInFlightCompletionTurnId: vi.fn(),
   getInFlightCompletionTurnId: vi.fn(() => null),
   getBackendOutageRemainingMs: vi.fn(() => 0),
+  fetchSlashCommandManifest: vi.fn(async () => ({
+    schemaVersion: 1, manifestRevision: "lifecycle-fixture", commands: [],
+  })),
   hasRequestAuthCredential: vi.fn(() => true),
   buildChatThreadsPath: () => "/chat/threads",
   resolveBackendThreadIdFromResponse: (response: { data?: { thread?: { id: number } } }) => ({ threadId: response?.data?.thread?.id ?? null, diagnostics: {} }),
@@ -284,6 +287,9 @@ vi.mock("@/lib/authState", () => ({
 
 vi.mock("@/lib/runtimeConfig", () => ({
   getRuntimeConfigHydrationState: () => "ready",
+  getRuntimeConfigVersion: () => 0,
+  resolveApiUrl: (path: string) => path,
+  subscribeRuntimeConfigState: () => () => {},
   getRuntimeConfigSync: () => ({ authMode: "remote" }),
 }));
 

@@ -67,6 +67,9 @@ vi.mock("@/lib/api", () => ({
   clearInFlightCompletionTurnId: vi.fn(),
   getAuthToken: vi.fn(() => null),
   getBackendOutageRemainingMs: vi.fn(() => 0),
+  fetchSlashCommandManifest: vi.fn(async () => ({
+    schemaVersion: 1, manifestRevision: "lifecycle-fixture", commands: [],
+  })),
   getDevApiKey: vi.fn(() => null),
   getInFlightCompletionTurnId: vi.fn(() => null),
   hasRequestAuthCredential: vi.fn(() => true),
@@ -97,6 +100,9 @@ vi.mock("@/lib/authState", () => ({
 
 vi.mock("@/lib/runtimeConfig", () => ({
   getRuntimeConfigHydrationState: () => "ready",
+  getRuntimeConfigVersion: () => 0,
+  resolveApiUrl: (path: string) => path,
+  subscribeRuntimeConfigState: () => () => {},
   getRuntimeConfigSync: () => ({ authMode: "remote" }),
 }));
 
