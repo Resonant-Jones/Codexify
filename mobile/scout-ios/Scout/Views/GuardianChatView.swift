@@ -553,6 +553,8 @@ struct GuardianChatView: View {
                 break
             case .library:
                 break
+            case .task(let thread, _) where !isNewThread && selectedThread?.id == thread.threadID:
+                break
             default:
                 shortcutConflict = request
                 showShortcutConflict = true
@@ -571,6 +573,9 @@ struct GuardianChatView: View {
         switch request.destination {
         case .thread(let thread):
             selectThread(thread.threadID, title: thread.title)
+        case .task(let thread, let taskID):
+            selectThread(thread.threadID, title: thread.title)
+            navigationPath.append(TaskNav(taskId: taskID, threadId: thread.threadID))
         case .project(let project):
             composer.select(nil)
             selectedThread = nil
@@ -796,7 +801,12 @@ private struct DraftThreadView: View {
                         return .init(httpStatus: nil, taskId: nil, turnId: nil, messagesUrl: nil,
                                      traceUrl: nil, acceptanceStatus: nil, message: "New thread was not confirmed.")
                     }
-                    return await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: id, apiKey: apiKey)
+                    let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: id, apiKey: apiKey)
+                    if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
+                        let reference = context.reference(id: id, title: nil).id
+                        Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference) }
+                    }
+                    return result
                 })
             guard let created, let id = created.threadID, let messageID = created.messageID,
                   composer.acceptedMessageID == messageID, current() else { return }
@@ -1174,7 +1184,14 @@ private struct ThreadMessagesView: View {
                 composerScope == scope && conversation.selection == .init(endpoint: profile, threadID: threadId) &&
                     (try? ScoutThreadActionContext.selected()).map { context.isCurrent($0) } == true
             }
-            let complete = { await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: threadId, apiKey: apiKey) }
+            let complete = {
+                let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: threadId, apiKey: apiKey)
+                if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
+                    let reference = context.reference(id: threadId, title: nil).id
+                    Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference) }
+                }
+                return result
+            }
             if responseOnly {
                 await composer.requestResponse(scope: scope, isCurrent: current, complete: complete)
             } else {

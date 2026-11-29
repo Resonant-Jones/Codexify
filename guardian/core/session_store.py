@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+
+from redis.exceptions import WatchError
 
 from guardian.queue.redis_queue import get_redis_client, run_with_redis_timeout
 
@@ -51,12 +54,54 @@ class SessionStore:
             decoded = str(raw_value or "").strip()
         return decoded or None
 
+    @staticmethod
+    def delivery_key(session_id: str) -> str:
+        return f"scout:push:session:{session_id}"
+
+    def lease_delivery(self, token: str, subject: str, ttl: int) -> str:
+        """Bind delivery to the active session without copying the bearer token."""
+        session_id = sha256(token.encode("utf-8")).hexdigest()
+        client = self._client()
+
+        def write():
+            with client.pipeline() as transaction:
+                session_key = self._key(token)
+                transaction.watch(session_key)
+                if transaction.get(session_key) not in (subject, subject.encode()):
+                    raise ValueError("Account session unavailable")
+                remaining = transaction.ttl(session_key)
+                if remaining <= 0:
+                    raise ValueError("Account session unavailable")
+                transaction.multi()
+                transaction.set(
+                    self.delivery_key(session_id), subject, ex=min(ttl, remaining)
+                )
+                transaction.execute()
+
+        try:
+            run_with_redis_timeout(write)
+        except WatchError as exc:
+            raise ValueError("Account session unavailable") from exc
+        return session_id
+
     def revoke(self, token: str) -> None:
         token_value = str(token or "").strip()
         if not token_value:
             return
         client = self._client()
-        run_with_redis_timeout(lambda: client.delete(self._key(token_value)))
+        delivery_key = self.delivery_key(sha256(token_value.encode("utf-8")).hexdigest())
+
+        def remove():
+            if hasattr(client, "pipeline"):
+                with client.pipeline() as transaction:
+                    transaction.delete(self._key(token_value))
+                    transaction.delete(delivery_key)
+                    transaction.execute()
+            else:
+                # The in-process fallback cannot issue Redis delivery leases.
+                client.delete(self._key(token_value))
+
+        run_with_redis_timeout(remove)
 
 
 _SESSION_STORE: SessionStore | None = None

@@ -112,6 +112,9 @@ struct RequestScoutReplyIntent: AppIntent {
                 try await requestConfirmation(result: .result(dialog: dialog))
             }
         }
+        #if os(iOS) && !SWIFT_PACKAGE
+        await ScoutTaskPush.shared.follow(taskID: task, threadReference: thread.id)
+        #endif
         return .result(value: task, dialog: "Guardian accepted the reply request.")
     }
 }

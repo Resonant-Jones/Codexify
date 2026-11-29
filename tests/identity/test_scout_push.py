@@ -1,0 +1,129 @@
+import time
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
+
+import fakeredis
+import pytest
+from fastapi import HTTPException
+
+from guardian.core import scout_push
+from guardian.core.scout_account_transport import account_route
+from guardian.core.session_store import SessionStore
+
+SUBJECT = "scout@example.invalid"
+
+
+def test_push_transport_is_admitted_only_for_exact_methods():
+    path = "/api/auth/scout/push-watches"
+    assert account_route(path, "PUT")
+    assert account_route(path, "DELETE")
+    assert not account_route(path, "GET")
+    assert not account_route(path, "POST")
+    assert not account_route(path + "/123", "PUT")
+
+
+def test_session_delivery_lease_is_bounded_and_dies_with_logout():
+    redis = fakeredis.FakeRedis()
+    session = SessionStore(redis)
+    token = "synthetic bearer fixture"
+    session.store(token, SUBJECT, 120)
+    identity = session.lease_delivery(token, SUBJECT, 500)
+    key = session.delivery_key(identity)
+    assert token not in key
+    assert redis.get(key) == SUBJECT.encode()
+    assert 0 < redis.ttl(key) <= 120
+
+    session.revoke(token)
+    assert redis.get(key) is None
+    with pytest.raises(ValueError):
+        session.lease_delivery(token, SUBJECT, 120)
+
+
+def test_registration_rejects_the_wrong_thread_before_accessing_redis(monkeypatch):
+    monkeypatch.setattr(
+        scout_push, "authorize_task_event_read",
+        lambda *args, **kwargs: SimpleNamespace(thread_id=5, thread={"user_id": "account-a"}),
+    )
+    redis_client = Mock(side_effect=AssertionError("Redis dispatch crossed the authority boundary"))
+    monkeypatch.setattr(scout_push, "get_redis_client", redis_client)
+    body = scout_push.PushWatchInput(
+        generation=uuid4(), watch_id=uuid4(), task_id="chat-task", thread_id=99, alert_token="ab" * 32,
+    )
+    principal = scout_push.RequestUserScope(account_id="account-a", subject_id=SUBJECT, multi_user_enabled=True)
+    with pytest.raises(HTTPException) as exc:
+        scout_push.register_watch(body, token="unused", expires_at=int(time.time()) + 100,
+                                  principal=principal, chatlog_db=object())
+    assert exc.value.status_code == 404
+    redis_client.assert_not_called()
+
+
+def test_missing_assistant_row_does_not_report_ready(monkeypatch):
+    watch = scout_push.Watch("watch-id", "gen", "account-a", SUBJECT, "scope", "task", 5, 500)
+    monkeypatch.setattr(
+        scout_push, "authorize_task_event_read", lambda *args, **kwargs: SimpleNamespace(thread_id=5)
+    )
+    monkeypatch.setattr(
+        scout_push, "get_chat_completion_attempt_by_task_id",
+        lambda *args: {"thread_id": 5, "completed_message_id": 11},
+    )
+    session = Mock()
+    session.query.return_value.filter.return_value.first.return_value = None
+    db = SimpleNamespace(_sa_session=lambda: nullcontext(session))
+
+    assert scout_push._phase(db, Mock(), watch) == "waiting"
+
+    session.query.return_value.filter.return_value.first.return_value = (11,)
+    assert scout_push._phase(db, Mock(), watch) == "ready"
+
+
+def test_terminal_watch_sends_both_channels_once_and_exposes_only_opaque_id(monkeypatch):
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    monkeypatch.setattr(redis, "lock", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(scout_push, "role_for_preview_email", lambda _: "guest")
+    monkeypatch.setattr(scout_push, "_phase", lambda *args: "ready")
+    watch = scout_push.Watch(
+        str(uuid4()), str(uuid4()), "account-a", SUBJECT, "scoped-session", "private-task", 5,
+        now + 100, "ab" * 32, "cd" * 32,
+    )
+    redis.set(SessionStore.delivery_key(watch.session_id), SUBJECT)
+    scout_push._save(redis, watch, now)
+    sender = Mock()
+    sender.send.return_value = "accepted"
+    client = Mock()
+
+    scout_push._poll_watch(redis, sender, client, None, watch.watch_id, now)
+    scout_push._poll_watch(redis, sender, client, None, watch.watch_id, now + 12)
+
+    assert sender.send.call_count == 2
+    live, alert = (call.args for call in sender.send.call_args_list)
+    assert live[2] == "liveactivity"
+    assert live[3]["aps"]["event"] == "end"
+    assert live[3]["aps"]["content-state"] == {"phase": "ready"}
+    assert alert[2] == "alert"
+    assert alert[3]["watch_id"] == watch.watch_id
+    assert watch.task_id not in str(alert[3])
+    assert SUBJECT not in str(alert[3])
+    assert redis.zscore(scout_push._DUE, watch.watch_id) is None
+
+
+def test_opt_out_suppresses_already_registered_delivery(monkeypatch):
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    monkeypatch.setattr(redis, "lock", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    monkeypatch.setattr(scout_push, "role_for_preview_email", lambda _: "guest")
+    generation = uuid4()
+    watch = scout_push.Watch(
+        str(uuid4()), str(generation), "account-a", SUBJECT, "scoped-session", "task", 5, now + 100,
+        "ab" * 32,
+    )
+    redis.set(SessionStore.delivery_key(watch.session_id), SUBJECT)
+    scout_push._save(redis, watch, now)
+    scout_push.retire_generation(watch.owner, generation)
+    sender = Mock()
+    scout_push._poll_watch(redis, sender, Mock(), None, watch.watch_id, now)
+    sender.send.assert_not_called()
+    assert redis.get(scout_push._watch_key(watch.watch_id)) is None
