@@ -1,5 +1,6 @@
 import type { ChatExecution } from "@/types/chat";
 import type { ConversationOriginSystem } from "@/contracts/conversationOrigin";
+import type { ImportedIntelligentUi } from "@/features/chat/components/generativeUi/importedIntelligentUi";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -19,6 +20,7 @@ export type Message = {
   status?: "sending" | "sent" | "delivered" | "read";
   attachments?: MessageAttachment[];
   execution?: ChatExecution;
+  importedIntelligentUi?: ImportedIntelligentUi;
 };
 
 export type ProfileMode = "local" | "cloud";

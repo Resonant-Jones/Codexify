@@ -733,3 +733,39 @@ def test_provider_governance_contract_is_internally_consistent():
                 is False
             )
             assert entry["local_only"] is False
+
+
+def test_openai_catalog_lists_only_enabled_approved_gpt6_models():
+    settings = _settings(
+        OPENAI_API_KEY="openai-key",
+        OPENAI_MODEL="gpt-6.2-astra",
+        OPENAI_GPT6_MODELS="gpt-6-luna, GPT-6.1-TERRA, gpt-6-luna, gpt-6.2-astra",
+    )
+    capability = resolve_provider_capability("openai", settings)
+    assert capability["enabled"]
+    assert capability["default_model"] == "gpt-4o"
+    assert [model["id"] for model in capability["models"]] == [
+        "gpt-4o",
+        "gpt-4.1-mini",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+    ]
+    assert (
+        validate_provider_model_selection(
+            provider_id="openai", model_id="gpt-6.2-astra", settings=settings
+        )[0]
+        is False
+    )
+    assert validate_provider_model_selection(
+        provider_id="openai", model_id="gpt-6-luna", settings=settings
+    ) == (True, None)
+
+
+def test_openai_catalog_uses_only_operator_configured_gpt6_default():
+    settings = _settings(OPENAI_API_KEY="openai-key", OPENAI_MODEL="gpt-6.2-sol")
+    assert resolve_provider_capability("openai", settings)["default_model"] == "gpt-4o"
+    settings.OPENAI_GPT6_MODELS = "gpt-6.2-sol"
+    assert (
+        resolve_provider_capability("openai", settings)["default_model"]
+        == "gpt-6.2-sol"
+    )
