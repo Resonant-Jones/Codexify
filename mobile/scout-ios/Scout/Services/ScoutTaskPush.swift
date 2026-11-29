@@ -13,6 +13,7 @@ final class ScoutTaskPush: ObservableObject {
         let id: UUID
         let generation: UUID
         let scope: String
+        let sessionGeneration: Int
         let taskID: String
         let threadID: Int
         let expiresAt: Date
@@ -60,11 +61,15 @@ final class ScoutTaskPush: ObservableObject {
         defaults.string(forKey: Self.appKey).flatMap(UUID.init(uuidString:))
     }
 
+    private var sessionGeneration: Int {
+        defaults.integer(forKey: "scout.accountSessionGeneration")
+    }
+
     private var knownWatches: [Watch] {
         get {
             (defaults.data(forKey: Self.recordsKey)
                 .flatMap { try? JSONDecoder().decode([Watch].self, from: $0) } ?? [])
-                .filter { $0.expiresAt > Date() }
+                .filter { $0.expiresAt > Date() && $0.sessionGeneration == sessionGeneration }
         }
         set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.recordsKey) }
     }
@@ -165,8 +170,9 @@ final class ScoutTaskPush: ObservableObject {
         message = "iOS couldn't register Scout for push. Check signing and notification settings."
     }
 
-    func follow(taskID: String, threadReference: String) async {
-        guard enabled, let generation, let context = hostedContext(),
+    func follow(taskID: String, threadReference: String, acceptedIn acceptedSession: Int) async {
+        guard enabled, sessionGeneration == acceptedSession,
+              let generation, let context = hostedContext(),
               let threadID = context.threadID(for: threadReference) else { return }
         let watch: Watch
         if let existing = knownWatches.first(where: {
@@ -174,8 +180,9 @@ final class ScoutTaskPush: ObservableObject {
         }) {
             watch = existing
         } else {
-            watch = Watch(id: UUID(), generation: generation, scope: context.scope, taskID: taskID,
-                          threadID: threadID, expiresAt: Date().addingTimeInterval(lifetime))
+            watch = Watch(id: UUID(), generation: generation, scope: context.scope,
+                          sessionGeneration: acceptedSession, taskID: taskID, threadID: threadID,
+                          expiresAt: Date().addingTimeInterval(lifetime))
             knownWatches = Array(knownWatches.suffix(63)) + [watch]
         }
 
@@ -218,7 +225,8 @@ final class ScoutTaskPush: ObservableObject {
 
         repeat {
             pending.remove(watch.id)
-            guard enabled, generation == watch.generation, watch.expiresAt > Date(),
+            guard enabled, generation == watch.generation, sessionGeneration == watch.sessionGeneration,
+                  watch.expiresAt > Date(),
                   let context = hostedContext(), context.scope == watch.scope else { return }
             let alerts = authorizedAlerts ? deviceToken().map(hex) : nil
             let liveActivity = currentActivityTokens[watch.id].map(hex)
@@ -228,7 +236,8 @@ final class ScoutTaskPush: ObservableObject {
                 alert_token: alerts, activity_token: liveActivity
             )
             if published[watch.id] == registration { continue }
-            let accepted = await request(method: "PUT", value: registration, context: context, generation: watch.generation)
+            let accepted = await request(method: "PUT", value: registration, context: context,
+                                         generation: watch.generation, acceptedIn: watch.sessionGeneration)
             if accepted {
                 published[watch.id] = registration
             } else if generation == watch.generation {
@@ -249,7 +258,7 @@ final class ScoutTaskPush: ObservableObject {
     }
 
     private func request<T: Encodable>(method: String, value: T, context: ScoutThreadActionContext,
-                                       generation requested: UUID? = nil) async -> Bool {
+                                       generation requested: UUID? = nil, acceptedIn acceptedSession: Int? = nil) async -> Bool {
         let profile = context.endpoint
         let base = profile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -262,11 +271,13 @@ final class ScoutTaskPush: ObservableObject {
             request.httpBody = try JSONEncoder().encode(value)
             try await ScoutRequestAuthentication.prepare(to: &request, endpoint: profile, apiKey: nil, accountSession: account)
             guard !Task.isCancelled, let current = hostedContext(), context.isCurrent(current),
-                  requested == nil || requested == generation else { return false }
+                  requested == nil || requested == generation,
+                  acceptedSession == nil || acceptedSession == sessionGeneration else { return false }
             let (_, response) = try await URLSession.scoutAuthenticated.data(for: request)
             guard let response = response as? HTTPURLResponse else { return false }
             try ScoutRequestAuthentication.validate(response: response, endpoint: profile, request: request)
-            guard let selected = hostedContext(), context.isCurrent(selected) else { return false }
+            guard let selected = hostedContext(), context.isCurrent(selected),
+                  acceptedSession == nil || acceptedSession == sessionGeneration else { return false }
             return response.statusCode == 204
         } catch { return false }
     }
@@ -286,7 +297,8 @@ final class ScoutTaskPush: ObservableObject {
         guard context.scope == watch.scope else { return }
         let reference = context.reference(id: watch.threadID, title: nil)
         guard let destination = try? await ScoutThreadActions().shortcutDestination(threadID: reference.id, projectID: nil),
-              let thread = destination.thread, let current = hostedContext(), context.isCurrent(current) else { return }
+              let thread = destination.thread, let current = hostedContext(), context.isCurrent(current),
+              watch.sessionGeneration == sessionGeneration else { return }
         ScoutShortcutRouter.shared.enqueue(.task(thread, taskID: watch.taskID), scope: destination.scope)
     }
 

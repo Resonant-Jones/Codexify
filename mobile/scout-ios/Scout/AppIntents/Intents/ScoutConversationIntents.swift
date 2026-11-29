@@ -104,6 +104,9 @@ struct RequestScoutReplyIntent: AppIntent {
     @Parameter(title: "Thread") var thread: ScoutThreadEntity
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        #if os(iOS) && !SWIFT_PACKAGE
+        let acceptedSession = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
+        #endif
         let task = try await ScoutThreadActions().requestReply(threadID: thread.id) { target in
             let dialog: IntentDialog = "Request a Guardian reply in \(target.title) on \(target.node)?"
             if #available(iOS 18.0, macOS 15.0, *) {
@@ -113,7 +116,7 @@ struct RequestScoutReplyIntent: AppIntent {
             }
         }
         #if os(iOS) && !SWIFT_PACKAGE
-        await ScoutTaskPush.shared.follow(taskID: task, threadReference: thread.id)
+        await ScoutTaskPush.shared.follow(taskID: task, threadReference: thread.id, acceptedIn: acceptedSession)
         #endif
         return .result(value: task, dialog: "Guardian accepted the reply request.")
     }

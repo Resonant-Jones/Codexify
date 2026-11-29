@@ -804,7 +804,8 @@ private struct DraftThreadView: View {
                     let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: id, apiKey: apiKey)
                     if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
                         let reference = context.reference(id: id, title: nil).id
-                        Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference) }
+                        Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference,
+                                                               acceptedIn: scope.accountGeneration) }
                     }
                     return result
                 })
@@ -1188,7 +1189,8 @@ private struct ThreadMessagesView: View {
                 let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: threadId, apiKey: apiKey)
                 if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
                     let reference = context.reference(id: threadId, title: nil).id
-                    Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference) }
+                    Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference,
+                                                               acceptedIn: scope.accountGeneration) }
                 }
                 return result
             }
