@@ -7,16 +7,23 @@ struct ScoutSendMessageResult {
 }
 
 struct ScoutGuardianSendMessageService {
+    private struct Body: Encodable {
+        let role: String
+        let content: ScoutChatSubmission
+    }
 
     static func send(
         endpoint: ScoutEndpointProfile,
         threadId: Int,
         content: String,
         apiKey: String? = nil,
+        accountSession: ScoutAccountSession? = nil,
+        photo: Data? = nil,
+        beforeDispatch: () throws -> Void = {},
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutSendMessageResult {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty || photo != nil else {
             return ScoutSendMessageResult(
                 httpStatus: nil,
                 messageId: nil,
@@ -53,11 +60,13 @@ struct ScoutGuardianSendMessageService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 5
 
-        let body: [String: String] = ["role": "user", "content": trimmed]
+        let content = photo.map { ScoutChatSubmission.photo($0, caption: trimmed) } ?? .text(trimmed)
+        let body = Body(role: "user", content: content)
         request.httpBody = try? JSONEncoder().encode(body)
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
+            try beforeDispatch()
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)
@@ -133,7 +142,7 @@ struct ScoutFirstMessageResult {
 struct ScoutGuardianFirstMessageService {
     private struct Body: Encodable {
         let role: String
-        let content: String
+        let content: ScoutChatSubmission
         let title: String
         let project_id: Int?
 
@@ -176,10 +185,13 @@ struct ScoutGuardianFirstMessageService {
         content: String,
         projectID: Int?,
         apiKey: String? = nil,
+        accountSession: ScoutAccountSession? = nil,
+        photo: Data? = nil,
+        beforeDispatch: () throws -> Void = {},
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutFirstMessageResult {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty || photo != nil else {
             return .init(httpStatus: 400, threadID: nil, threadTitle: nil, messageID: nil, message: "Message content is empty.")
         }
         var urlString = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,15 +201,17 @@ struct ScoutGuardianFirstMessageService {
             return .init(httpStatus: 400, threadID: nil, threadTitle: nil, messageID: nil, message: "Malformed URL.")
         }
 
-        let initialTitle = title(for: trimmed)
+        let initialTitle = photo != nil && trimmed.isEmpty ? "Photo" : title(for: trimmed)
+        let content = photo.map { ScoutChatSubmission.photo($0, caption: trimmed) } ?? .text(trimmed)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 5
-        request.httpBody = try? JSONEncoder().encode(Body(role: "user", content: trimmed, title: initialTitle, project_id: projectID))
+        request.httpBody = try? JSONEncoder().encode(Body(role: "user", content: content, title: initialTitle, project_id: projectID))
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
+            try beforeDispatch()
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)
