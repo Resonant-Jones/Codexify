@@ -101,21 +101,81 @@ internal class ScoutConversationReads(vault: ScoutCredentialVault, transport: Sc
     fun messages(profile: ScoutEndpointProfile, threadID: Long, offset: Long = 0, expectedAccountSubject: String? = null): ScoutConversationRead<ScoutMessagePage> {
         if (threadID <= 0 || offset !in 0..(Long.MAX_VALUE - 50)) return ScoutConversationRead.InvalidRequest
         return readChat(profile, "/api/chat/$threadID/messages?limit=50&offset=$offset", expectedAccountSubject) { json ->
-            val messages = json.rows("messages", 50) { row ->
-                val persistedThread = row.number("thread_id")
-                val id = row.id()
-                require(persistedThread == null || persistedThread == threadID)
-                val role = row.text("role")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException()
-                ScoutMessage(id, role, row.text("content"), row.text("created_at"), row.text("updated_at"), row.text("turn_id"))
-            }
-            require(messages.map { it.id }.toSet().size == messages.size)
-            val total = json.number("total")?.takeIf { it >= 0 } ?: throw IllegalArgumentException()
-            val next = if (json.flag("has_more")) {
-                require(messages.isNotEmpty())
-                offset + messages.size
-            } else null
-            ScoutMessagePage(messages, next, total)
+            decodeMessages(json, threadID, offset, 50)
         }
+    }
+
+    private fun decodeMessages(json: JsonObject, threadID: Long, offset: Long, limit: Int): ScoutMessagePage {
+        val messages = json.rows("messages", limit) { row ->
+            val persistedThread = row.number("thread_id")
+            val id = row.id()
+            require(persistedThread == null || persistedThread == threadID)
+            val role = row.text("role")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException()
+            ScoutMessage(id, role, row.text("content"), row.text("created_at"), row.text("updated_at"), row.text("turn_id"))
+        }
+        require(messages.map { it.id }.toSet().size == messages.size)
+        val total = json.number("total")?.takeIf { it >= 0 } ?: throw IllegalArgumentException()
+        val next = if (json.flag("has_more")) {
+            require(messages.isNotEmpty())
+            offset + messages.size
+        } else null
+        return ScoutMessagePage(messages, next, total)
+    }
+
+    // The mounted route returns chronological offset pages. Its total also counts
+    // hidden fact-evidence rows, so it is only an upper bound on the visible tail.
+    fun transcript(profile: ScoutEndpointProfile, threadID: Long, olderBeforeOffset: Long? = null,
+        expectedAccountSubject: String? = null): ScoutConversationRead<ScoutMessagePage> {
+        fun page(offset: Long, limit: Int = 50) = readChat(
+            profile, "/api/chat/$threadID/messages?limit=$limit&offset=$offset", expectedAccountSubject,
+        ) { json -> decodeMessages(json, threadID, offset, limit) }
+
+        fun withOlder(result: ScoutConversationRead<ScoutMessagePage>, offset: Long) = when (result) {
+            is ScoutConversationRead.Page -> ScoutConversationRead.Page(
+                ScoutMessagePage(result.value.messages, offset.takeIf { it > 0 }, result.value.total),
+            )
+            else -> result
+        }
+
+        if (threadID <= 0 || (olderBeforeOffset != null && olderBeforeOffset !in 1..(Long.MAX_VALUE - 50)))
+            return ScoutConversationRead.InvalidRequest
+        if (olderBeforeOffset != null) {
+            val start = (olderBeforeOffset - 50).coerceAtLeast(0)
+            return withOlder(page(start, (olderBeforeOffset - start).toInt()), start)
+        }
+
+        val first = page(0)
+        if (first !is ScoutConversationRead.Page || first.value.messages.size < 50) return withOlder(first, 0)
+        var low = 0L
+        var high = (first.value.total - 50).coerceAtLeast(0)
+        var best = first
+        while (low < high) {
+            val offset = high
+            val probe = page(offset)
+            if (probe !is ScoutConversationRead.Page) return probe
+            if (probe.value.messages.size == 50) return withOlder(probe, offset)
+            if (probe.value.messages.isNotEmpty()) {
+                val tail = (offset + probe.value.messages.size - 50).coerceAtLeast(low)
+                return if (tail == low) withOlder(best, low) else withOlder(page(tail), tail)
+            }
+            high = offset - 1
+            // Empty probes can occur when the total is inflated by hidden rows.
+            // Bisect to find a nonempty page instead of scanning history.
+            while (low < high) {
+                val mid = low + (high - low + 1) / 2
+                val candidate = page(mid)
+                if (candidate !is ScoutConversationRead.Page) return candidate
+                when (val count = candidate.value.messages.size) {
+                    0 -> high = mid - 1
+                    50 -> { low = mid; best = candidate }
+                    else -> {
+                        val tail = (mid + count - 50).coerceAtLeast(low)
+                        return if (tail == low) withOlder(best, low) else withOlder(page(tail), tail)
+                    }
+                }
+            }
+        }
+        return withOlder(best, low)
     }
 
     private fun <T> readChat(profile: ScoutEndpointProfile, path: String, expectedAccountSubject: String? = null,

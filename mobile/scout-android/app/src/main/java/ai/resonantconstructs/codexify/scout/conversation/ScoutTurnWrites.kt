@@ -123,7 +123,7 @@ internal class ScoutTurnWrites(vault: ScoutCredentialVault, transport: ScoutHttp
             if (name != null) put("name", name)
             if (version != null) put("base_revision", version.baseRevision)
         }
-        return post(profile, path, body) { json ->
+        return post(profile, path, body, requireOk = version != null) { json ->
             val id = json.string("widget_id")
             val revision = json.id("revision")
             require(id.isSavedWidgetID())

@@ -55,6 +55,19 @@ class ScoutConnectionSettingsTest {
         assertNotNull(state.validate())
     }
 
+    @Test fun lostBrowserAttemptIsVisibleAfterProfileLoadAndDoesNotInterruptWork() {
+        val state = ScoutConnectionSettingsState()
+        assertTrue(state.start())
+        state.hostedCallbackWithoutAttempt()
+        state.loaded(ScoutProfileLoad.Loaded(profile))
+        assertEquals(ScoutHostedNotice.BrowserAttemptLost, state.hostedNotice)
+        assertEquals(0L, state.credentialGeneration)
+        assertTrue(state.start())
+        state.hostedCallbackWithoutAttempt()
+        assertNull(state.hostedNotice)
+        assertTrue(state.busy)
+    }
+
     @Test fun localValidationRejectsMalformedAndNonRootHostedRemoteProfiles() {
         val state = ScoutConnectionSettingsState()
         state.edit(profile.copy(baseURL = "https://preview.codexify.space/scout",

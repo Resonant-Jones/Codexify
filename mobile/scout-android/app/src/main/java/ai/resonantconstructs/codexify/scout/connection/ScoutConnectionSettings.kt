@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 internal enum class ScoutSettingsNotice { Valid, Invalid, Saved, ProfileStorage, KeySaved, KeyRemoved, KeyStorage }
 
 internal enum class ScoutHostedNotice {
-    BrowserForAccess, BrowserForAccount, BrowserUnavailable, Cancelled, AccessRequired, AccessStored,
+    BrowserForAccess, BrowserForAccount, BrowserUnavailable, BrowserAttemptLost, Cancelled, AccessRequired, AccessStored,
     AccessConfirmed, AccessFailed, QualificationFailed, AccountFailed, AccountConfirmed, AccountUnconfirmed,
     StorageFailed, AccountAbsent, AccountRemovedUnconfirmed, AccountRevocationAccepted, AccountDenialConfirmed,
     IngressAbsent, IngressRevoked, IngressRevocationUnconfirmed, CredentialReplaced,
@@ -126,6 +126,10 @@ internal class ScoutConnectionSettingsState {
     }
 
     fun hostedStatus(value: ScoutHostedNotice) { hostedNotice = value }
+
+    fun hostedCallbackWithoutAttempt() {
+        if (!busy || saved == null) hostedNotice = ScoutHostedNotice.BrowserAttemptLost
+    }
 
     fun finishHosted(value: ScoutHostedNotice, credentialsMayHaveChanged: Boolean = false) {
         hostedNotice = value
@@ -235,7 +239,12 @@ internal class ScoutConnectionSettings(application: Application,
     }
 
     fun hostedCallback(value: String) {
-        val attempt = pending ?: return
+        val attempt = pending ?: run {
+            // A recreated process has no verifier or state to exchange. Do not
+            // persist them or disturb an exchange already in progress.
+            state.hostedCallbackWithoutAttempt()
+            return
+        }
         pending = null
         hostedBrowserURL = null
         hostedWaiting = false

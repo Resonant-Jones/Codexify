@@ -67,7 +67,7 @@
     <string name="thread_untitled">Thread %1$d</string>
     <string name="conversation_back_threads">Back to threads</string>
     <string name="conversation_refresh">Refresh</string>
-    <string name="conversation_more">Load more</string>
+    <string name="conversation_more">Load older messages</string>
     <string name="conversation_denied">Check the authentication mode and credential in Connection settings.</string>
     <string name="conversation_credential_changed">The credential changed. Refresh to read with the current credential.</string>
     <string name="conversation_invalid_data">Guardian returned an invalid conversation response.</string>
@@ -213,6 +213,7 @@
     <string name="hosted_browser_access">Complete hosted ingress authorization in your browser.</string>
     <string name="hosted_browser_guardian">Sign in to Guardian in your browser, then choose Continue to Scout.</string>
     <string name="hosted_browser_unavailable">The system browser could not open.</string>
+    <string name="hosted_browser_attempt_lost">The sign-in attempt is no longer available. Start again from Connection settings.</string>
     <string name="hosted_cancelled">Browser sign-in canceled.</string>
     <string name="hosted_access_required">Authorize hosted ingress for this profile to continue.</string>
     <string name="hosted_access_stored">Hosted ingress credential stored. Sign in to Guardian separately.</string>

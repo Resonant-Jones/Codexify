@@ -53,11 +53,12 @@ internal class ScoutPages<T>(private val id: (T) -> Long) {
         return Request(offset).also { pending = it }
     }
 
-    fun complete(request: Request, page: List<T>, next: Long?) {
+    fun complete(request: Request, page: List<T>, next: Long?, prepend: Boolean = false) {
         if (pending !== request) return
         val merged = LinkedHashMap<Long, T>()
+        if (prepend) page.forEach { merged[id(it)] = it }
         rows.forEach { merged[id(it)] = it }
-        page.forEach { merged[id(it)] = it }
+        if (!prepend) page.forEach { merged[id(it)] = it }
         rows = merged.values.toList()
         nextOffset = next
         pending = null
@@ -290,7 +291,7 @@ internal class ScoutConversationBrowser(application: Application, createTranspor
 
     suspend fun saveWidget(profile: ScoutEndpointProfile, generation: Long, source: ScoutWidgetSource,
         message: ScoutMessage, destination: ScoutWidgetDestination): ScoutTurnWrite<ScoutSavedWidgetReceipt> {
-        fun ownsSource() = state.profile == profile && state.credentialGeneration == generation &&
+        fun ownsSource() = state.active(profile, generation) &&
             state.thread?.id == source.threadID && state.messages.rows.any {
                 it.id == source.messageID && it.role == "assistant" && it.content == message.content
             }
@@ -592,23 +593,23 @@ internal class ScoutConversationBrowser(application: Application, createTranspor
         if (evidence.hasPersistedReply(state.messages.rows)) {
             return settleReply(profile, turn, watched, evidence, state.messages.rows)
         }
-        var offset = 0L
-        val messages = linkedMapOf<Long, ScoutMessage>()
+        var olderBefore: Long? = null
+        var messages = emptyList<ScoutMessage>()
         repeat(20) {
             if (!isCurrent(profile, turn, watched)) return false
-            val result = withContext(Dispatchers.IO) { reads.messages(profile, watched.threadID, offset, turn.pendingReply?.scope?.accountSubject) }
+            val result = withContext(Dispatchers.IO) { reads.transcript(profile, watched.threadID, olderBefore, turn.pendingReply?.scope?.accountSubject) }
             if (!isCurrent(profile, turn, watched)) return false
             if (result !is ScoutConversationRead.Page) {
                 if (result.needsFreshConnection()) discardConnectionReadback(result.failureOnly())
                 return false
             }
-            result.value.messages.forEach { messages[it.id] = it }
+            messages = (result.value.messages + messages).distinctBy { it.id }
             if (evidence.hasPersistedReply(result.value.messages)) {
                 val page = state.messages.begin(append = false) ?: return false
-                state.messages.complete(page, messages.values.toList(), result.value.nextOffset)
+                state.messages.complete(page, messages, result.value.nextOffset)
                 return settleReply(profile, turn, watched, evidence, result.value.messages)
             }
-            offset = result.value.nextOffset ?: return false
+            olderBefore = result.value.nextOffset ?: return false
         }
         return false
     }
@@ -677,8 +678,12 @@ internal class ScoutConversationBrowser(application: Application, createTranspor
         val pages = state.messages
         val request = pages.begin(append) ?: return
         viewModelScope.launch {
-            when (val result = withContext(Dispatchers.IO) { reads.messages(profile, thread.id, request.offset) }) {
-                is ScoutConversationRead.Page -> pages.complete(request, result.value.messages, result.value.nextOffset)
+            when (val result = withContext(Dispatchers.IO) {
+                reads.transcript(profile, thread.id, request.offset.takeIf { append })
+            }) {
+                is ScoutConversationRead.Page -> pages.complete(
+                    request, result.value.messages, result.value.nextOffset, prepend = append,
+                )
                 else -> state.reject(pages, request, result.failureOnly())
             }
         }

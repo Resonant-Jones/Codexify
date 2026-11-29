@@ -48,16 +48,24 @@ internal class ScoutInspectorReads(vault: ScoutCredentialVault, transport: Scout
     fun document(profile: ScoutEndpointProfile, id: String, preview: Boolean = true): ScoutConversationRead<ScoutDocumentEvidence> {
         if (id.isBlank() || id == "." || id == ".." || id.any { it.isISOControl() }) return ScoutConversationRead.InvalidRequest
         val segment = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
-        val path = "/api/documents/$segment"
-        val response = if (preview) reads.get(profile, "$path?preview=true") else {
-            val endpoint = ScoutEndpointIdentity.from(profile) ?: return ScoutConversationRead.InvalidRequest
-            reads.asset(profile, endpoint.scope.origin + endpoint.basePath.removeSuffix("/") + path, 16L * 1024 * 1024)
+        fun load(path: String): ScoutConversationRead<ScoutDocumentEvidence> {
+            val response = if (preview) reads.get(profile, path) else {
+                val endpoint = ScoutEndpointIdentity.from(profile) ?: return ScoutConversationRead.InvalidRequest
+                reads.asset(profile, endpoint.scope.origin + endpoint.basePath.removeSuffix("/") + path, 16L * 1024 * 1024)
+            }
+            return readGuardianObject(response) {
+                require((it.evidenceText("id") ?: it.evidenceText("document_id")) == id)
+                ScoutDocumentEvidence(it.evidenceText("title") ?: it.evidenceText("filename"),
+                    it.evidenceText("parsed_text") ?: it.evidenceText("content"),
+                    it["text_preview_truncated"] == JsonPrimitive(true))
+            }
         }
-        return readGuardianObject(response) {
-            require((it.evidenceText("id") ?: it.evidenceText("document_id")) == id)
-            ScoutDocumentEvidence(it.evidenceText("title") ?: it.evidenceText("filename"),
-                it.evidenceText("parsed_text"), it["text_preview_truncated"] == JsonPrimitive(true))
-        }
+        val uploadedPath = "/api/documents/$segment" + if (preview) "?preview=true" else ""
+        val uploaded = load(uploadedPath)
+        // The linked-document list doesn't distinguish artifact types. Preserve
+        // the uploaded preview and only try the scoped generated route on 404.
+        return if (uploaded == ScoutConversationRead.HttpFailure(404))
+            load("/api/media/document-artifacts/$segment?artifact_type=generated") else uploaded
     }
 }
 

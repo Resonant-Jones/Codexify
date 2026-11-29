@@ -133,6 +133,10 @@ internal fun ScoutConnectionRoot(model: ScoutConnectionSettings, conversations: 
         }
     }
 
+    LaunchedEffect(model.state.hostedNotice) {
+        if (model.state.hostedNotice == ScoutHostedNotice.BrowserAttemptLost) openAuxiliary(ScoutAuxiliary.Settings)
+    }
+
     when (auxiliary) {
         ScoutAuxiliary.Settings -> ScoutConnectionSettingsScreen(model, appearance, auxiliaryBack, ::closeAuxiliary)
         ScoutAuxiliary.Server -> key(profile.workspaceScope(generation)) {
@@ -360,6 +364,7 @@ private val ScoutHostedNotice.label get() = when (this) {
     ScoutHostedNotice.BrowserForAccess -> R.string.hosted_browser_access
     ScoutHostedNotice.BrowserForAccount -> R.string.hosted_browser_guardian
     ScoutHostedNotice.BrowserUnavailable -> R.string.hosted_browser_unavailable
+    ScoutHostedNotice.BrowserAttemptLost -> R.string.hosted_browser_attempt_lost
     ScoutHostedNotice.Cancelled -> R.string.hosted_cancelled
     ScoutHostedNotice.AccessRequired -> R.string.hosted_access_required
     ScoutHostedNotice.AccessStored -> R.string.hosted_access_stored

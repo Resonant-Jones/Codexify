@@ -52,6 +52,19 @@ class ScoutInspectorReadsTest {
         assertEquals("/vault/api/documents/doc-a", server.takeRequest(1, TimeUnit.SECONDS)?.path)
     }
 
+    @Test fun generatedDocumentUsesAccountScopedArtifactFallbackOnlyAfterNotFound() = fixture { server, p, reads ->
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("""{"document_id":"generated-1","content":"Fixture"}"""))
+        val result = (reads.document(p, "generated-1") as ScoutConversationRead.Page).value
+        assertEquals("Fixture", result.text)
+        assertEquals("/vault/api/documents/generated-1?preview=true", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+        assertEquals("/vault/api/media/document-artifacts/generated-1?artifact_type=generated",
+            server.takeRequest(1, TimeUnit.SECONDS)?.path)
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertEquals(ScoutConversationRead.HttpFailure(403), reads.document(p, "generated-1"))
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun tracePreservesUnavailableEvidenceAndRejectsCrossThreadData() = fixture { server, p, reads ->
         server.enqueue(MockResponse().setBody(
             """{"thread_id":42,"trace_available":false,"trace_unavailable_reason":"trace_source_unavailable",

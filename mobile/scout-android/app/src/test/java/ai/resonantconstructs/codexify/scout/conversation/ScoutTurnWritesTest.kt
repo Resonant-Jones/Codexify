@@ -167,7 +167,7 @@ class ScoutTurnWritesTest {
             assertEquals(0, server.requestCount)
             vault.saveSession(remote, ScoutAccountSession(scope, "fixture-account-session", "fixture-user", 100_000))
             server.enqueue(MockResponse().setResponseCode(201).setBody(
-                """{"ok":true,"widget_id":"sw_fixture","revision":1,"provenance":{"source_thread_id":42,"source_message_id":62}}"""))
+                """{"widget_id":"sw_fixture","revision":1,"provenance":{"source_thread_id":42,"source_message_id":62}}"""))
             val saved = client.saveWidget(remote, source, new) as ScoutTurnWrite.Confirmed
             assertEquals(ScoutSavedWidgetReceipt("sw_fixture", 1), saved.receipt)
             val posted = server.takeRequest(1, TimeUnit.SECONDS)!!

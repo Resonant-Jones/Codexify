@@ -520,6 +520,14 @@ private fun TranscriptPane(
                 Text(stringResource(R.string.transcript_empty), color = colors.onSurface)
             }
         }
+        if (pages.nextOffset != null) {
+            item {
+                TextButton(enabled = !pages.loading && !browser.state.turnsWorking,
+                    onClick = { browser.loadMessages(append = true) }) {
+                    Text(stringResource(R.string.conversation_more))
+                }
+            }
+        }
         items(pages.rows, key = { it.id }) { message ->
             val user = message.role == "user"
             Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart) {
@@ -562,14 +570,7 @@ private fun TranscriptPane(
                 }
             }
         }
-        if (pages.nextOffset != null) {
-            item {
-                TextButton(enabled = !pages.loading && !browser.state.turnsWorking,
-                    onClick = { browser.loadMessages(append = true) }) {
-                    Text(stringResource(R.string.conversation_more))
-                }
-            }
-        }
+
     }
     widgetToSave?.let { (message, widget) ->
         if (profile != null && widget.markerIndex != null) {

@@ -75,6 +75,33 @@ class ScoutConversationReadsTest {
         }
     }
 
+    @Test fun transcriptFindsVisibleTailWhenTotalIncludesHiddenEvidenceAndLoadsOlderWithoutOverlap() {
+        server().use { server ->
+            val reads = client()
+            val p = profile(server)
+            fun queue(offset: Int, limit: Int = 50) {
+                val rows = (offset + 1..73).take(limit).joinToString(",") {
+                    """{"id":$it,"thread_id":42,"role":"user"}"""
+                }
+                val hasMore = rows.isNotEmpty() && (73 - offset >= limit)
+                server.enqueue(MockResponse().setBody(
+                    """{"ok":true,"total":150,"has_more":$hasMore,"messages":[$rows]}"""
+                ))
+            }
+            listOf(0, 100, 50, 23).forEach { queue(it) }
+            queue(0, 23)
+            val latest = (reads.transcript(p, 42) as ScoutConversationRead.Page).value
+            assertEquals((24L..73L).toList(), latest.messages.map { it.id })
+            assertEquals(23L, latest.nextOffset)
+            val older = (reads.transcript(p, 42, latest.nextOffset) as ScoutConversationRead.Page).value
+            assertEquals((1L..23L).toList(), older.messages.map { it.id })
+            assertNull(older.nextOffset)
+            assertEquals(listOf(0, 100, 50, 23).map { "/vault/api/chat/42/messages?limit=50&offset=$it" } +
+                "/vault/api/chat/42/messages?limit=23&offset=0",
+                List(5) { server.takeRequest(1, TimeUnit.SECONDS)?.path })
+        }
+    }
+
     @Test fun malformedAndCrossThreadResponsesAreNotEmptySuccesses() {
         server().use { server ->
             val reads = client()
