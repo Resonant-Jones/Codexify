@@ -5,3 +5,10 @@
 local.properties
 build/
 !gradle/wrapper/gradle-wrapper.jar
+
+# Keep local screenshot captures and source manifests out of public Git.
+# Intentional APK artwork and synthetic test assets remain trackable.
+/screenshots/
+/design/reference/**/approved/
+/design/reference/**/screenshots/
+/design/reference/**/ASSET_MANIFEST.tsv
