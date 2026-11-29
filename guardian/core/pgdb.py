@@ -27,14 +27,25 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from guardian.core.project_memory_policy import (
+    ProjectMemoryPolicy,
+    ProjectMemoryPolicyError,
+)
+from guardian.core.project_ownership import classify_project_ownership
 from guardian.db.models import (
     EventOutbox,
     InferenceModelOverride,
     PersonalFact,
     PersonalFactEvidence,
     PersonalFactRevision,
+    Project,
+)
+from guardian.protocol_tokens import (
+    ProjectMemoryPolicyErrorCode,
+    ProjectMemoryPolicyMode,
 )
 from guardian.services.openai_account_import import AccountImportError
 
@@ -44,6 +55,7 @@ from guardian.core.db import (
     apply_native_origin_assertion,
     build_native_origin_assertion,
     find_conflicting_source_lineage,
+    resolve_authored_chat_turn,
     strip_reserved_origin,
 )
 from .chat_postgres_deadline import (
@@ -1597,6 +1609,85 @@ class PgDB(ChatDB):
                 rows = cur.fetchall()
                 return [dict(row) for row in rows]
 
+    @contextmanager
+    def _project_memory_policy_session(self):
+        try:
+            with self._sa_session() as session:
+                yield session
+        except (SQLAlchemyError, RecursionError):
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.UNAVAILABLE
+            ) from None
+
+    @staticmethod
+    def _owned_project_for_memory_policy(
+        session: Session, account_id: str, project_id: int, *, for_write: bool
+    ) -> Project:
+        if type(project_id) is not int or project_id < 1:
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.PROJECT_NOT_FOUND
+            )
+        statement = select(Project).where(
+            Project.id == project_id, Project.user_id == account_id
+        )
+        if for_write:
+            statement = statement.with_for_update(key_share=True)
+        project = session.execute(statement).scalar_one_or_none()
+        if project is None:
+            raise ProjectMemoryPolicyError(
+                ProjectMemoryPolicyErrorCode.PROJECT_NOT_FOUND
+            )
+        if classify_project_ownership(project).has_authority_conflict:
+            raise ProjectMemoryPolicyError(ProjectMemoryPolicyErrorCode.UNAVAILABLE)
+        return project
+
+    def read_project_memory_policy(
+        self, account_id: str, project_id: int
+    ) -> ProjectMemoryPolicy:
+        with self._project_memory_policy_session() as session:
+            project = self._owned_project_for_memory_policy(
+                session, account_id, project_id, for_write=False
+            )
+            return ProjectMemoryPolicy.from_project(project)
+
+    def compare_and_set_project_memory_policy(
+        self,
+        account_id: str,
+        project_id: int,
+        *,
+        mode: ProjectMemoryPolicyMode,
+        version: int,
+        expected_revision: int,
+    ) -> ProjectMemoryPolicy:
+        with self._project_memory_policy_session() as session:
+            project = self._owned_project_for_memory_policy(
+                session, account_id, project_id, for_write=True
+            )
+            if project.archived_at is not None:
+                raise ProjectMemoryPolicyError(
+                    ProjectMemoryPolicyErrorCode.PROJECT_ARCHIVED
+                )
+            current = ProjectMemoryPolicy.from_project(project)
+            if (
+                not isinstance(mode, ProjectMemoryPolicyMode)
+                or version != current.version
+            ):
+                raise ProjectMemoryPolicyError(ProjectMemoryPolicyErrorCode.INVALID)
+            if expected_revision != current.revision:
+                raise ProjectMemoryPolicyError(
+                    ProjectMemoryPolicyErrorCode.REVISION_CONFLICT
+                )
+            if mode is current.mode:
+                return current
+
+            project.memory_policy_mode = mode.value
+            project.memory_policy_revision = current.revision + 1
+            if mode is ProjectMemoryPolicyMode.PROJECT_ONLY:
+                project.memory_policy_last_strict_revision = (
+                    project.memory_policy_revision
+                )
+            return ProjectMemoryPolicy.from_project(project)
+
     def get_project_identity_depth(self, project_id: int | None) -> str:
         if not project_id:
             return "light"
@@ -2064,8 +2155,38 @@ class PgDB(ChatDB):
             messages = [row for row in messages if row.get("kind") not in exclude_kinds]
         return messages
 
-    def recent_messages(self, thread_id: int, *, limit: int) -> list[dict[str, Any]]:
-        """Return the newest bounded thread window in chronological order."""
+    def resolve_authored_chat_turn(
+        self, thread_id: int, *, user_id: str, message_id: int | None
+    ) -> dict[str, Any] | None:
+        with self._sa_session() as session:
+            return resolve_authored_chat_turn(
+                session, thread_id=thread_id, user_id=user_id, message_id=message_id
+            )
+
+    def recent_messages(
+        self, thread_id: int, *, limit: int, through_message_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return a chronological thread window, optionally ending at an exact row."""
+        if through_message_id is not None:
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT message.id, message.thread_id, message.role,
+                               message.content, message.created_at,
+                               CASE WHEN message.id = anchor.id THEN message.extra_meta END AS extra_meta
+                        FROM chat_messages AS message
+                        JOIN chat_messages AS anchor
+                          ON anchor.id = %s AND anchor.thread_id = message.thread_id
+                        WHERE message.thread_id = %s
+                          AND message.id <= anchor.id
+                          AND (message.created_at, message.id) <= (anchor.created_at, anchor.id)
+                        ORDER BY message.created_at DESC, message.id DESC
+                        LIMIT %s
+                        """,
+                        (through_message_id, thread_id, limit),
+                    )
+                    return [dict(row) for row in reversed(cur.fetchall())]
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(

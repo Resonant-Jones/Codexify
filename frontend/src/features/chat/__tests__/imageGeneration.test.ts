@@ -41,8 +41,8 @@ describe("image intent", () => {
     "Imagine a floating city",
     "I'd like an image of a fox that's sleeping",
     "Can you generate an illustration of home?",
-  ])("catches direct and passive visual intent: %s", (text) => {
-    expect(resolveImageGenerationIntent(text)).toEqual({ prompt: text });
+   ])("leaves natural language on the ordinary chat path: %s", (text) => {
+    expect(resolveImageGenerationIntent(text)).toBeNull();
   });
   it.each([
     "Don't generate an image",
@@ -79,6 +79,17 @@ describe("image intent", () => {
     });
     expect(imageSelection(catalog, { prompt: "cat" }).model).toBe("small-id");
   });
+  it("requires a new choice for a retired saved model without sending a paid request", async () => {
+    localStorage.setItem("cfy.imagegen.provider", "openai");
+    localStorage.setItem("cfy.imagegen.model", "gpt-image-1-mini");
+    vi.mocked(api.get).mockResolvedValue({ data: catalog });
+    await expect(generateImage({ prompt: "cat" }, { threadId: 17 })).rejects.toThrow(
+      "Your saved image model is no longer offered"
+    );
+    expect(api.post).not.toHaveBeenCalled();
+    expect(imageSelection(catalog, { prompt: "cat", modelAlias: "flare" }).model).toBe("flare-id");
+    expect(imageSelection(catalog, { prompt: "cat", model: "sunburst-id" }).model).toBe("sunburst-id");
+  });
   it("makes one bounded paid request and emits its saved image", async () => {
     vi.mocked(api.get).mockResolvedValue({ data: catalog });
     vi.mocked(api.post).mockResolvedValue({
@@ -111,4 +122,14 @@ describe("image intent", () => {
     await expect(generateImage({ prompt: "cat" }, { threadId: 17 })).rejects.toThrow("Blocked");
     expect(api.post).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  { prompt: "cat", provider: "unknown" },
+  { prompt: "cat", model: "unsupported-model" },
+  { prompt: "cat", modelAlias: "flare", provider: "local" },
+])("rejects incompatible image selections before paid dispatch: %j", async intent => {
+  vi.mocked(api.get).mockResolvedValue({ data: catalog });
+  await expect(generateImage(intent, { threadId: 17 })).rejects.toThrow();
+  expect(api.post).not.toHaveBeenCalled();
 });

@@ -1,3 +1,5 @@
+import { resolveSlashCommand } from "@/contracts/slashCommands";
+import type { SlashCommandLibrary } from "@/features/chat/useSlashCommandLibrary";
 import api from "@/lib/api";
 import { toAbsoluteMediaUrl } from "@/hooks/useUploader";
 
@@ -30,7 +32,7 @@ export type GeneratedImage = {
 };
 
 // Inspect only the authored draft, before attachments or document context are added.
-// Favor recall, while excluding quoted evidence and explicit negation.
+// Only explicit slash commands opt into paid generation. Ordinary prose stays chat.
 export function resolveImageGenerationIntent(input: string): ImageGenerationIntent | null {
   const command = input.trim().match(/^\/(sunburst|flare|image|imagine)\b\s*([\s\S]*)$/i);
   if (command) {
@@ -46,39 +48,21 @@ export function resolveImageGenerationIntent(input: string): ImageGenerationInte
       .trim();
     return { ...intent, prompt };
   }
-  if (input.trimStart().startsWith("/")) return null;
-  const authored = input
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/`[^`]*`/g, "")
-    .replace(/^\s*>.*$/gm, "")
-    .replace(/"[^"\n]*"|“[^”\n]*”/g, "")
-    .replace(/(^|\s)'[^'\n]+'(?=\s|[.,!?]|$)/g, "");
-  const visual =
-    "(?:image|picture|photo|illustration|drawing|painting|artwork|portrait|poster|logo|wallpaper|visual|sketch|render|diagram)";
-  const action =
-    "(?:generat(?:e|ing)|mak(?:e|ing)|creat(?:e|ing)|draw|paint|render|conjur(?:e|ing)|show)";
-  if (
-    new RegExp(
-      `\\b(?:don['’]?t|do not|never|stop|avoid|no need to|without)\\s+(?:\\w+\\s+){0,3}(?:${action}|want|need|like)\\b`,
-      "i"
-    ).test(authored)
-  )
-    return null;
-  const requested =
-    new RegExp(`\\b${action}\\b[^.!?\\n]{0,100}\\b${visual}s?\\b`, "i").test(authored) ||
-    new RegExp(
-      `\\b(?:I['’]?d|I would|I|we|it would be|would be)[^.!?\\n]{0,80}(?:like|love|want|wish|nice|great|cool)[^.!?\\n]{0,80}\\b${visual}s?\\b`,
-      "i"
-    ).test(authored) ||
-    /^(?:please\s+)?(?:draw|paint|sketch|imagine|visualize|conjure)\s+\S/i.test(authored.trim()) ||
-    /\bgenerate me (?:a|an)\s+(?!(?:report|summary|list|essay|poem|story|script|function|test|plan|code|document|email|song|table)\b)\S/i.test(
-      authored
-    );
-  const passiveVisual = new RegExp(
-    `\\bwould (?:look|make)\\b[^.!?\\n]{0,80}\\b${visual}s?\\b`,
-    "i"
-  ).test(authored);
-  return requested || passiveVisual ? { prompt: input.trim() } : null;
+  return null;
+}
+
+export function requireImageCommandDiscovery(
+  library: SlashCommandLibrary | undefined, intent: ImageGenerationIntent
+): void {
+  const id = intent.modelAlias || "image";
+  const command = library?.status === "ready"
+    ? resolveSlashCommand(library.manifest.commands, `/${id}`) : undefined;
+  if (!command || command.id !== id || !command.effects ||
+      !command.interactionModes.includes("chat_intent") || command.availability === "unavailable") {
+    throw new Error("Image commands are unavailable. Reconnect to Guardian and try again.");
+  }
+  // Unknown discovery availability is not an execution grant. The current image
+  // catalog and server policy still decide provider/model eligibility at send.
 }
 
 export async function loadImageCatalog(): Promise<ImageCatalog> {
@@ -106,10 +90,15 @@ export function imageSelection(catalog: ImageCatalog, intent: ImageGenerationInt
     throw new Error("The requested model is not available from the selected image provider.");
   if (!provider.available)
     throw new Error(provider.unavailable_reason || "Image generation is unavailable.");
+  const usingSavedProvider = !savedProvider || provider.id === savedProvider;
+  if (!intent.model && !intent.modelAlias && savedModel && usingSavedProvider &&
+      !provider.models.includes(savedModel)) {
+    throw new Error("Your saved image model is no longer offered. Choose a model in Generate image or use /sunburst or /flare.");
+  }
   const model =
     intent.model ||
     (intent.modelAlias && provider.model_aliases[intent.modelAlias]) ||
-    (savedModel && provider.models.includes(savedModel) ? savedModel : null) ||
+    (usingSavedProvider && savedModel && provider.models.includes(savedModel) ? savedModel : null) ||
     (provider.id === catalog.default_provider && provider.models.includes(catalog.default_model)
       ? catalog.default_model
       : provider.default_model);

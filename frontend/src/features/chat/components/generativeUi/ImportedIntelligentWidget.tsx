@@ -233,7 +233,7 @@ export function ImportedIntelligentWidget({ widget }: { widget: ImportedWidget }
   if (widget.kind === "checklist") return <ImportedChecklistCard widget={widget} />;
   if (widget.kind === "citation") return <ImportedCitationLinks widget={widget} />;
   if (widget.kind === "entity") {
-    const category = widget.category.replaceAll("_", " ");
+    const category = widget.category.replace(/_/g, " ");
     return <span data-archived-entity={widget.category} title={widget.description ? `${category}: ${widget.description}` : category}
       className="rounded-sm underline decoration-dotted underline-offset-2">{widget.label}</span>;
   }

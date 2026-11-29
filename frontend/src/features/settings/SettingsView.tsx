@@ -800,6 +800,7 @@ export function SettingsView({
   function onUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files && e.target.files[0];
     if (!f) return;
+    e.currentTarget.value = "";
     setUploading(true);
     setFileLabel(f.name);
     void accountPresentation.uploadWallpaper(f, accountAppearance.epoch).finally(() => setUploading(false));
@@ -1146,7 +1147,6 @@ export function SettingsView({
           >
             <style>{SETTINGS_APPEARANCE_GRID_LAYOUT_RULES}</style>
             <AccountAppearancePanel />
-            <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="min-w-0">
             <div
               data-testid="settings-appearance-grid"
               data-layout-columns="responsive-two-column"
@@ -1158,30 +1158,30 @@ export function SettingsView({
               data-layout-span="column"
               className="min-w-0 space-y-[var(--shell-gap)]"
             >
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>Theme</div>
               <SegmentedThemeControl mode={mode} onChange={setMode} />
               <div className="text-xs" style={{ color: "var(--muted)" }}>Resolved: {resolved}</div>
-            </div>
+            </fieldset>
 
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || (accountAppearance.saving && !accountAppearance.wallpaperPending)} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>Wallpaper</div>
               <div className="flex items-center gap-2">
                 <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onUpload} />
-                <Button type="button" variant="ghost" size="sm" disabled={!accountAppearance.ready || accountAppearance.saving} className="rounded-[var(--tile-radius,19px)] flex items-center gap-2" onClick={triggerFile}>
+                <Button type="button" variant="ghost" size="sm" className="rounded-[var(--tile-radius,19px)] flex items-center gap-2" onClick={triggerFile}>
                   <ImagePlus className="h-4 w-4" />
                   Choose Image
                 </Button>
-                {wallpaper && (
+                {(wallpaper || accountAppearance.wallpaperPending) && (
                   <Button type="button" variant="ghost" className="rounded-[var(--tile-radius,19px)]" onClick={clearWallpaper}>
                     Clear
                   </Button>
                 )}
                 <span className="text-xs" style={{ color: "var(--muted)" }}>{fileLabel}</span>
               </div>
-            </div>
+            </fieldset>
 
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>System Accent</div>
               <p className="text-xs" style={{ color: "var(--muted)" }}>
                 Primary interface accent and base scene color when no wallpaper is active.
@@ -1193,7 +1193,7 @@ export function SettingsView({
                 aria-label="System Accent"
                 className="color-swatch"
               />
-            </div>
+            </fieldset>
 
             </div>
             <div
@@ -1201,7 +1201,8 @@ export function SettingsView({
               data-layout-span="column"
               className="min-w-0 space-y-[var(--shell-gap)]"
             >
-            <div
+            <fieldset
+              disabled={!accountAppearance.ready || accountAppearance.saving}
               className="space-y-[calc(var(--radius-micro)/2)]"
               data-testid="material-controls-section"
             >
@@ -1381,15 +1382,15 @@ export function SettingsView({
                   in Light mode.
                 </p>
               </div>
-            </div>
+            </fieldset>
 
             <div className="space-y-[calc(var(--radius-micro)/2)]">
-              <div style={SETTINGS_DENSITY.sectionTitle}>Feed Layout (this interface)</div>
+              <div style={SETTINGS_DENSITY.sectionTitle}>Feed Layout</div>
               <div className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]">
                 <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
                   <div className="space-y-[calc(var(--radius-micro)/4)]">
                     <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Recent thread rows</div>
-                    <p className="text-xs" style={{ color: "var(--muted)" }}>Controls the 2 × N grid for Recent Threads.</p>
+                    <p className="text-xs" style={{ color: "var(--muted)" }}>Controls the 2 × N grid for Recent Threads. Saved for this interface.</p>
                   </div>
                   <span className="text-xs font-semibold" style={{ color: "var(--text)" }}>
                     {dashboardThreadRows} {dashboardThreadRows === 1 ? "row" : "rows"}
@@ -1480,7 +1481,8 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    <div
+                    <fieldset
+                      disabled={!accountAppearance.ready || accountAppearance.saving}
                       className="space-y-[calc(var(--radius-micro)/2)]"
                       data-testid="background-treatment-section"
                     >
@@ -1544,12 +1546,11 @@ export function SettingsView({
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </fieldset>
                   </>
                 )}
               </div>
             </div>
-            </fieldset>
           </SettingsSectionCard>
         )}
 

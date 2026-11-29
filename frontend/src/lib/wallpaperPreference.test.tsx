@@ -1,16 +1,17 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const state = vi.hoisted(() => ({ wallpaperSrc: null as string | null }));
+const state = vi.hoisted(() => ({ wallpaperSrc: null as string | null, deviceLocal: false }));
 vi.mock("@/features/settings/accountPresentation", () => ({ useAccountPresentation: () => state }));
 vi.mock("@/lib/runtimeConfig", () => ({
   getRuntimeConfigSync: () => ({ backendBaseUrl: "http://backend.test" }),
+  isTauriRuntime: () => false,
   resolveBackendUrl: (path: string) => `http://backend.test${path}`,
 }));
 import { useWallpaperUrl } from "@/hooks/useWallpaperUrl";
 import { registerWallpaperWriter } from "./wallpaperPreference";
 describe("account wallpaper authority", () => {
   const write = vi.fn();
-  beforeEach(() => { localStorage.clear(); write.mockReset(); registerWallpaperWriter(write); state.wallpaperSrc = null; });
+  beforeEach(() => { localStorage.clear(); write.mockReset(); registerWallpaperWriter(write); state.wallpaperSrc = null; state.deviceLocal = false; });
   afterEach(cleanup);
   it("delegates actions and preserves recoverable legacy browser values", () => {
     localStorage.setItem("cfy.wallpaper", "data:legacy-value");

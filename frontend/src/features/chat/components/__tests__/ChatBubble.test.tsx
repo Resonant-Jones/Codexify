@@ -6,14 +6,15 @@ import { serializeDocumentContextMessage } from "@/lib/documentContext";
 const runtimeState = vi.hoisted(() => ({
   invokeTauriCommandMock: vi.fn(),
   tauriRuntime: false,
+  backendBaseUrl: "http://backend.test",
 }));
 
 vi.mock("@/lib/runtimeConfig", () => ({
   resolveBackendUrl: (path: string) =>
-    `http://backend.test${path.startsWith("/") ? path : `/${path}`}`,
+    `${runtimeState.backendBaseUrl}${path.startsWith("/") ? path : `/${path}`}`,
   getRuntimeConfigSync: () => ({
     mode: runtimeState.tauriRuntime ? "tauri" : "web",
-    backendBaseUrl: "http://backend.test",
+    backendBaseUrl: runtimeState.backendBaseUrl,
     apiBaseUrl: "http://backend.test/api",
     sseUrl: "http://backend.test/api/events",
     sharePublicBaseUrl: "http://share.test",
@@ -28,6 +29,7 @@ import ChatBubble from "@/features/chat/components/ChatBubble";
 describe("ChatBubble", () => {
   afterEach(() => {
     runtimeState.tauriRuntime = false;
+    runtimeState.backendBaseUrl = "http://backend.test";
     runtimeState.invokeTauriCommandMock.mockReset();
     vi.restoreAllMocks();
   });
@@ -181,7 +183,7 @@ describe("ChatBubble", () => {
     );
   });
 
-  it("leaves external assistant markdown image URLs untouched", () => {
+  it("renders assistant markdown images from configured backend URLs", () => {
     render(
       <ChatBubble
         isGuardian
@@ -189,15 +191,154 @@ describe("ChatBubble", () => {
           id: "msg-5",
           authorId: "bot",
           authorName: "Guardian",
-          content: "![External image](https://cdn.example.com/image.jpg?x=1#hero)",
+          content: "![Backend image](http://backend.test/media/images/signed.jpg?sig=abc123#viewer)",
           createdAt: Date.now(),
         }}
       />
     );
 
-    expect(screen.getByRole("img", { name: "External image" })).toHaveAttribute(
+    expect(screen.getByRole("img", { name: "Backend image" })).toHaveAttribute(
       "src",
-      "https://cdn.example.com/image.jpg?x=1#hero"
+      "http://backend.test/media/images/signed.jpg?sig=abc123#viewer"
+    );
+  });
+
+  it("uses the canonical media URL while retaining signed query and fragment", () => {
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-canonical",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: "![Canonical image](media/images/./canonical.jpg?sig=a%2Fb#view)",
+          createdAt: Date.now(),
+        }}
+      />
+    );
+    expect(screen.getByRole("img", { name: "Canonical image" })).toHaveAttribute(
+      "src",
+      "http://backend.test/media/images/canonical.jpg?sig=a%2Fb#view"
+    );
+  });
+
+  it("trusts the browser origin for same-origin proxy media, not other origins", () => {
+    runtimeState.backendBaseUrl = "";
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-proxy",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: [
+            `![Proxy image](${window.location.origin}/media/images/proxy.jpg?sig=p#v)`,
+            "![Relative proxy image](/media/images/proxy-relative.jpg)",
+            "![Outside proxy](https://cdn.example.test/media/images/proxy.jpg)",
+          ].join("\n\n"),
+          createdAt: Date.now(),
+        }}
+      />
+    );
+    expect(screen.getByRole("img", { name: "Proxy image" })).toHaveAttribute(
+      "src", `${window.location.origin}/media/images/proxy.jpg?sig=p#v`
+    );
+    expect(screen.getByRole("img", { name: "Relative proxy image" })).toHaveAttribute(
+      "src", "/media/images/proxy-relative.jpg"
+    );
+    expect(screen.queryByRole("img", { name: "Outside proxy" })).not.toBeInTheDocument();
+  });
+
+  it("validates content-derived assistant image tiles before rendering or opening", () => {
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-markers",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: [
+            "<!-- cfy-media:image:allowed -->",
+            "<!-- cfy-media-src:/media/images/allowed.png?sig=tile -->",
+            "<!-- cfy-media:image:unavailable -->",
+            "<!-- cfy-media-src:/unavailable.png -->",
+            "<!-- cfy-media-name:Unavailable -->",
+          ].join("\n"),
+          createdAt: Date.now(),
+        }}
+      />
+    );
+    expect(screen.getAllByRole("button", { name: "Open image" })).toHaveLength(1);
+    expect(screen.getByRole("img", { name: "uploaded image" })).toHaveAttribute(
+      "src", "http://backend.test/media/images/allowed.png?sig=tile"
+    );
+    expect(screen.getByTestId("blocked-assistant-image")).toHaveTextContent("Unavailable");
+  });
+
+  it("does not render or open non-media structured assistant image tiles", () => {
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-structured-unavailable",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: "",
+          createdAt: Date.now(),
+          attachments: [{ id: "unavailable", kind: "image", src: "/unavailable.png", name: "Unavailable" }],
+        }}
+      />
+    );
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open image" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("blocked-assistant-image")).toHaveTextContent("Unavailable");
+  });
+
+  it("blocks external assistant markdown images before creating image elements", () => {
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-external-images",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: [
+            "![HTTPS image](https://cdn.example.com/image.jpg?secret=conversation)",
+            "![Protocol-relative image](//cdn.example.com/image.jpg)",
+          ].join("\n\n"),
+          createdAt: Date.now(),
+        }}
+      />
+    );
+
+    expect(
+      screen.queryByRole("img", { name: "HTTPS image" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "Protocol-relative image" })
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("blocked-assistant-image")).toHaveLength(2);
+  });
+
+  it("blocks non-media assistant image paths while preserving their alt text nearby", () => {
+    render(
+      <ChatBubble
+        isGuardian
+        message={{
+          id: "msg-untrusted-image-path",
+          authorId: "bot",
+          authorName: "Guardian",
+          content: "![Untrusted image](/untrusted/image.jpg)",
+          createdAt: Date.now(),
+        }}
+      />
+    );
+
+    expect(
+      screen.queryByRole("img", { name: "Untrusted image" })
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("blocked-assistant-image")).toHaveTextContent(
+      "External image blocked: Untrusted image"
     );
   });
 

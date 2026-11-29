@@ -55,7 +55,7 @@ import api, {
   OptionalSurfaceError,
 } from "@/lib/api";
 import { buildChatCompletionPayload } from "@/lib/chatClient";
-import { generateImage, imageGenerationError, resolveImageGenerationIntent } from "@/features/chat/imageGeneration";
+import { generateImage, imageGenerationError, requireImageCommandDiscovery, resolveImageGenerationIntent } from "@/features/chat/imageGeneration";
 import { isRagTraceUIEnabled } from "@/lib/devFlags";
 import { cn } from "@/lib/utils";
 import { useLiveEvents, type LiveEvent } from "@/hooks/useLiveEvents";
@@ -3819,6 +3819,7 @@ export function GuardianChat({
       return;
     }
     if (imageIntent) {
+      requireImageCommandDiscovery(slashCommandLibrary, imageIntent);
       if (!imageIntent.prompt.trim()) throw new Error("Describe the image you want to generate.");
       let imageThreadId = targetThreadId;
       let imageSaved = false;

@@ -263,7 +263,12 @@ vi.mock("@/lib/api", () => ({
   getInFlightCompletionTurnId: vi.fn(() => null),
   getBackendOutageRemainingMs: vi.fn(() => 0),
   fetchSlashCommandManifest: vi.fn(async () => ({
-    schemaVersion: 1, manifestRevision: "lifecycle-fixture", commands: [],
+    schemaVersion: 1, manifestRevision: "lifecycle-fixture", commands: ["image", "sunburst", "flare"].map(id => ({
+      id, token: `/${id}`, scaffold: `/${id}`, label: id, description: "image",
+      aliases: [], keywords: ["image"], interactionModes: ["chat_intent"],
+      effects: { intentKind: "conversation", retrievalHint: "none" },
+      availability: "unknown", availabilityReason: "eligibility_not_evaluated",
+    })),
   })),
   hasRequestAuthCredential: vi.fn(() => true),
   buildChatThreadsPath: () => "/chat/threads",
@@ -625,7 +630,7 @@ describe("GuardianChat turn lock lifecycle", () => {
     liveEventsMock.handlers.clear();
   });
 
-  it.each(["composer-image", "composer-passive-image"])("persists a generated artifact without a chat completion (%s)", async (button) => {
+  it.each(["composer-image"])("persists a generated artifact without a chat completion (%s)", async (button) => {
     renderChat();
     fireEvent.click(await screen.findByTestId(button));
     await waitFor(() => expect(imageMocks.generateImage).toHaveBeenCalledOnce());
@@ -635,6 +640,13 @@ describe("GuardianChat turn lock lifecycle", () => {
     expect(apiMock.post).toHaveBeenCalledWith("/chat/1/messages", expect.objectContaining({ role: "user" }));
     expect(apiMock.post.mock.calls.some(([url]) => String(url).endsWith("/complete"))).toBe(false);
     await waitFor(() => expect(screen.getByTestId("lock-state")).toHaveTextContent("unlocked"));
+  });
+
+  it("keeps passive image preferences on ordinary chat inference", async () => {
+    renderChat();
+    fireEvent.click(await screen.findByTestId("composer-passive-image"));
+    await waitFor(() => expect(apiMock.post.mock.calls.some(([url]) => String(url).endsWith("/complete"))).toBe(true));
+    expect(imageMocks.generateImage).not.toHaveBeenCalled();
   });
 
   it("creates a real thread before the first image request", async () => {

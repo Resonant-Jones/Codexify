@@ -12,7 +12,7 @@ import {
 } from "@/lib/assetActions";
 import { useRenderableMediaSrc } from "@/hooks/useRenderableMediaSrc";
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
-import { useWallpaperUrl } from "@/hooks/useWallpaperUrl";
+import { captureWallpaperSourceAction } from "@/features/settings/accountPresentation";
 import TileShell, { type TileShellSizeVariant } from "@/components/surface/TileShell";
 import "./media.css";
 
@@ -37,7 +37,6 @@ export function MediaTile({
   sizeVariant = "gallery-image",
   fillCell = false,
 }: MediaTileProps) {
-  const { setWallpaper } = useWallpaperUrl();
   const resolvedSrc = React.useMemo(() => normalizeMediaUrl(src), [src]);
   const renderableSrc = useRenderableMediaSrc(src);
   const [hasLoadError, setHasLoadError] = React.useState(false);
@@ -46,6 +45,11 @@ export function MediaTile({
   React.useEffect(() => {
     setHasLoadError(false);
   }, [renderableSrc.src]);
+
+  const wallpaperAction = React.useRef<() => void>(() => {});
+  const captureWallpaperAction = React.useCallback(() => {
+    wallpaperAction.current = captureWallpaperSourceAction(resolvedSrc);
+  }, [resolvedSrc]);
 
   const canDownload = !!resolvedSrc;
   const canDelete = typeof assetId === "string" && assetId.trim().length > 0;
@@ -79,7 +83,7 @@ export function MediaTile({
       {
         label: "Set as wallpaper",
         onSelect: () => {
-          setWallpaper(resolvedSrc);
+          wallpaperAction.current();
         },
       },
       ...(canDownload
@@ -89,7 +93,7 @@ export function MediaTile({
         ? [{ label: "Delete", onSelect: handleDelete, destructive: true }]
         : []),
     ],
-    [canDelete, canDownload, handleDelete, handleDownload, resolvedSrc, setWallpaper]
+    [canDelete, canDownload, handleDelete, handleDownload]
   );
 
   if (isDeleted) return null;
@@ -126,6 +130,7 @@ export function MediaTile({
         type="button"
         sizeVariant={sizeVariant}
         className="codexifyMediaTile"
+        onContextMenu={captureWallpaperAction}
         contextMenuItems={contextMenuItems}
         contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
         onClick={onOpen}
@@ -141,6 +146,7 @@ export function MediaTile({
     <TileShell
       sizeVariant={sizeVariant}
       className="codexifyMediaTile"
+      onContextMenu={captureWallpaperAction}
       contextMenuItems={contextMenuItems}
       contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
       aria-label={alt ?? `Open media ${id}`}

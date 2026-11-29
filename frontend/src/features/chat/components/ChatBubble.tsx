@@ -10,7 +10,10 @@ import { motion } from "framer-motion";
 import { Volume2 } from "lucide-react";
 import { useRenderableMediaSrc } from "@/hooks/useRenderableMediaSrc";
 import { Message, MessageAttachment } from "@/types/ui";
-import { resolveMediaSrc } from "@/lib/mediaUrl";
+import {
+  resolveAssistantImageSrc,
+  resolveMediaSrc,
+} from "@/lib/mediaUrl";
 import {
   documentIdentityKey,
   loadCanonicalDocumentTile,
@@ -37,6 +40,7 @@ type Attachment = {
   id?: string;
   src?: string;
   name?: string;
+  blockedImage?: boolean;
 };
 
 /**
@@ -45,22 +49,22 @@ type Attachment = {
  */
 const mergeAttachments = (
   messageAttachments: MessageAttachment[] | undefined,
-  contentAttachments: Attachment[]
+  contentAttachments: Attachment[],
+  isAssistant: boolean
 ): Attachment[] => {
-  // If message has attachments, use those (they're the canonical source)
-  if (messageAttachments && messageAttachments.length > 0) {
-    return messageAttachments.map((att) => ({
-      kind: att.kind,
-      id: att.id,
-      src: att.src ? resolveMediaSrc(att.src) : att.src,
-      name: att.name,
-    }));
-  }
-  // Otherwise fall back to parsed content attachments
-  return contentAttachments.map((att) => ({
-    ...att,
-    src: att.src ? resolveMediaSrc(att.src) : att.src,
-  }));
+  const attachments = messageAttachments?.length
+    ? messageAttachments
+    : contentAttachments;
+
+  return attachments.map((att) => {
+    if (!att.src) return att;
+    if (isAssistant && att.kind === "image") {
+      const src = resolveAssistantImageSrc(att.src);
+      if (src === null) return { ...att, src: undefined, blockedImage: true };
+      return { ...att, src };
+    }
+    return { ...att, src: resolveMediaSrc(att.src) };
+  });
 };
 
 const parseAttachments = (content: string) => {
@@ -399,8 +403,10 @@ const AttachmentTiles = ({
     <div className={cn("flex min-w-0 flex-col gap-2", alignClass)}>
       {attachments.map((att, idx) => {
         const key = `${att.kind}-${att.id ?? idx}`;
-        const resolvedSrc = att.src ? resolveMediaSrc(att.src) : att.src;
         if (att.kind === "image") {
+          if (att.blockedImage) {
+            return <BlockedAssistantImage key={key} alt={att.name} />;
+          }
           if (att.id?.startsWith("generated:")) {
             return <div key={key} className={`${tileFrame} ${tileSize}`}>
               <GeneratedChatImage id={att.id.slice("generated:".length)} />
@@ -408,7 +414,7 @@ const AttachmentTiles = ({
           }
           return (
             <div key={key} className={`${tileFrame} ${tileSize}`}>
-              {resolvedSrc ? (
+              {att.src ? (
                 <button
                   type="button"
                   onClick={() => openInWorkspace(att, idx)}
@@ -416,7 +422,7 @@ const AttachmentTiles = ({
                   aria-label="Open image"
                 >
                   <RenderableChatImage
-                    src={resolvedSrc}
+                    src={att.src}
                     alt="uploaded image"
                     className="block w-full h-auto"
                     style={{ maxHeight: 320, objectFit: "cover" }}
@@ -476,6 +482,31 @@ function RenderableChatImage({
       className={className}
       style={style}
       onError={() => setHasLoadError(true)}
+    />
+  );
+}
+
+function BlockedAssistantImage({ alt }: { alt?: string }) {
+  return (
+    <span
+      data-testid="blocked-assistant-image"
+      className="my-2 inline-flex max-w-full rounded-xl border border-black/10 px-3 py-2 text-xs opacity-70 dark:border-white/10"
+    >
+      External image blocked{alt ? `: ${alt}` : ""}
+    </span>
+  );
+}
+
+function AssistantMarkdownImage({ src, alt }: { src: string; alt?: string }) {
+  const verifiedSrc = resolveAssistantImageSrc(src);
+  if (verifiedSrc === null) return <BlockedAssistantImage alt={alt} />;
+
+  return (
+    <RenderableChatImage
+      src={verifiedSrc}
+      alt={alt || "uploaded media"}
+      className="my-2 max-w-full rounded-xl border border-black/10 dark:border-white/10"
+      style={{ maxHeight: 320, objectFit: "cover" }}
     />
   );
 }
@@ -540,8 +571,8 @@ export function ChatBubble({
     [uiCleanText]
   );
   const attachments = React.useMemo(
-    () => mergeAttachments(message.attachments, contentAttachments),
-    [message.attachments, contentAttachments]
+    () => mergeAttachments(message.attachments, contentAttachments, isGuardian),
+    [message.attachments, contentAttachments, isGuardian]
   );
   const cleanedContent = text;
   const canonicalLinks = React.useMemo(() => {
@@ -693,12 +724,7 @@ export function ChatBubble({
       </a>;
     },
     img: ({ src, alt }: any) => (
-      <RenderableChatImage
-        src={resolveMediaSrc(String(src ?? ""))}
-        alt={alt || "uploaded media"}
-        className="my-2 max-w-full rounded-xl border border-black/10 dark:border-white/10"
-        style={{ maxHeight: 320, objectFit: "cover" }}
-      />
+      <AssistantMarkdownImage src={String(src ?? "")} alt={alt} />
     ),
   };
 

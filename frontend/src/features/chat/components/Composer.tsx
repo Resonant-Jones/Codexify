@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { BookOpen, Send, X, FileText, Maximize2, Minimize2 } from "lucide-react";
 import { UploadedAttachment, toAbsoluteMediaUrl } from "@/hooks/useUploader";
 import { ImageGenModal } from "@/components/modals/ImageGenModal";
-import { resolveImageGenerationIntent, type ImageGenerationIntent } from "@/features/chat/imageGeneration";
+import { requireImageCommandDiscovery, resolveImageGenerationIntent, type ImageGenerationIntent } from "@/features/chat/imageGeneration";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api";
 import { ComposerActionMenu } from "@/features/chat/components/ComposerActionMenu";
@@ -765,6 +765,10 @@ export function Composer({
     }
 
     const imageGeneration = draftAttachments.length === 0 ? resolveImageGenerationIntent(value) : null;
+    if (imageGeneration) {
+      try { requireImageCommandDiscovery(slashCommandLibrary, imageGeneration); }
+      catch (error) { showToast((error as Error).message); return; }
+    }
     if (imageGeneration && !imageGeneration.prompt) {
       setShowImgGen(true);
       return;
@@ -1774,6 +1778,7 @@ export function Composer({
         initialPrompt={resolveImageGenerationIntent(value)?.prompt ?? value}
         initialModelAlias={resolveImageGenerationIntent(value)?.modelAlias}
         onGenerate={async (intent) => {
+          requireImageCommandDiscovery(slashCommandLibrary, intent);
           if (turnLocked || transportBusy) throw new Error("Wait for the current turn to finish before generating an image.");
           await onSend(intent.prompt, { imageGeneration: intent });
           updateDraftValue("");
