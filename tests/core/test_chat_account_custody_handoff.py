@@ -10,10 +10,8 @@ import pytest
 from guardian.core import chat_completion_service as service
 from guardian.core.dependencies import RequestUserScope
 from guardian.routes import chat
-from tests.core.test_chat_completion_attempt_persistence import (
-    _task,
-    acceptance,  # noqa: F401
-)
+from tests.core.test_chat_completion_attempt_persistence import acceptance  # noqa: F401
+from tests.core.test_chat_completion_attempt_persistence import _task
 from tests.routes.conftest import mock_auth, mock_db, test_client  # noqa: F401
 from tests.routes.test_chat_complete_thread_config_precedence import (
     _capture_accepted_completion,
@@ -54,6 +52,8 @@ def test_authenticated_ordinary_scope_reaches_persistence(
     )
     assert result.queue_accepted
     assert captured[0]["accepted_account_id"] == scope.account_id
+    assert "accepted_intent_revision" not in task.to_dict()
+    assert "accepted_intent_revision" not in captured[0]
     if has_receipt is None:
         assert captured[0]["accepted_user_message_id"] is None
         assert "authored_turn" not in captured[0]

@@ -349,6 +349,28 @@ def test_identity_is_content_free_and_resolves_a_b_a_without_checkpoints(store):
         resolve(store, a)
 
 
+def test_identity_only_lookup_does_not_load_text_or_private_revision(store):
+    task = accepted_source_work(store)
+    with store._sa_session() as db:
+        engine = db.get_bind()
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, many):
+        statements.append(statement.lower())
+
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        identity = resolve_accepted_chat_work_identity(store, task)
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
+    assert identity.accepted_user_message_id == task.latest_turn_message_id
+    assert statements
+    assert all(
+        "chat_messages.content" not in stmt and "accepted_intent_revision" not in stmt
+        for stmt in statements
+    )
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
