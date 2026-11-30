@@ -762,3 +762,24 @@ async def test_supported_sse_cancelled_consumer_leaves_no_unbounded_reader(monke
         assert await asyncio.to_thread(finished.wait, .65)
         assert eof.wait(.25) and state["commands"] == 1
     assert bounds._budget.get() is None
+
+
+def test_assistant_retry_bounds_established_cancellation_socket(monkeypatch):
+    with peer(b"SISMEMBER", mode="first_ok_then_stall") as (state, arrived, eof):
+        factory(monkeypatch, state)
+        with bounds.accepted_redis_scope(snapshot("terminal", seconds=8)):
+            owner = bounds._budget.get()
+            redis_queue.is_cancelled("retry-probe")
+            start = time.monotonic()
+            with (
+                pytest.raises(RedisTimeoutError, match="retry cutoff"),
+                bounds.redis_assistant_retry_cutoff(start + 0.25),
+                bounds.redis_assistant_retry_cutoff(start + 4),
+            ):
+                redis_queue.is_cancelled("retry-probe")
+            elapsed = time.monotonic() - start
+            assert 0.20 < elapsed < 0.65
+            assert arrived.is_set() and eof.wait(0.25) and state["commands"] == 2
+            assert bounds._budget.get() is owner and owner.remaining() > 5
+            print("cancel probe retry seconds", elapsed)
+        assert bounds._budget.get() is None

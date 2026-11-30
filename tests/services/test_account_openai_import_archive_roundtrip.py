@@ -105,6 +105,111 @@ def test_openai_sources_and_project_bindings_round_trip(
     finally:
         path.unlink()
 
+    unproven_v10 = Path(
+        build_account_export_zip(source, user, schema_version="account-export.v10")
+    )
+    try:
+        archive = unproven_v10.read_bytes()
+        assert restore._parse_and_validate_archive(
+            archive, user_id=OWNER
+        ).schema_version == ("account-export.v10")
+        restore.restore_from_zip(archive, user_id=OWNER)
+    finally:
+        unproven_v10.unlink()
+
+    with source._connect() as conn:
+        native_thread = conn.execute(
+            "INSERT INTO chat_threads (user_id, title, project_id) "
+            "VALUES (%s, 'Native conversation', 602) RETURNING id",
+            (OWNER,),
+        ).fetchone()["id"]
+    native = source.create_native_user_message(
+        native_thread, "user", "Native message", user_id=OWNER
+    )
+    imported = source.create_message(
+        701,
+        "user",
+        "Imported message",
+        user_id=OWNER,
+        extra_meta={
+            "origin": "chatgpt_import",
+            "source_message_id": "archival-message",
+        },
+    )
+    for version in (f"account-export.v{number}" for number in range(3, 10)):
+        with pytest.raises(
+            RuntimeError, match="native_origin_custody_requires_account_export_v10"
+        ):
+            build_account_export_zip(source, user, schema_version=version)
+
+    mixed = Path(build_account_export_zip(source, user))
+    try:
+        archive = mixed.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+            manifest = json.loads(zipped.read("manifest.json"))
+            assert manifest["schema_version"] == "account-export.v10"
+            rows = {
+                row["id"]: row
+                for row in json.loads(zipped.read("entities/chat_messages.json"))
+            }
+            assert rows[native]["native_origin_custody"] == "native_user_v1"
+            assert (
+                rows[native]["extra_meta"]["message_origin"]["origin_system"]
+                == "codexify"
+            )
+            assert rows[imported].get("native_origin_custody") is None
+            assert (
+                rows[imported]["extra_meta"]["source_message_id"] == "archival-message"
+            )
+            projects = {
+                row["id"]: row
+                for row in json.loads(zipped.read("entities/projects.json"))
+            }
+            assert projects[601]["system_role"] == "general"
+            assert projects[603]["archived_at"] is not None
+            assert (
+                len(
+                    json.loads(
+                        zipped.read("entities/openai_import_project_groups.json")
+                    )
+                )
+                == 3
+            )
+            assert (
+                len(json.loads(zipped.read("entities/openai_import_sources.json"))) == 2
+            )
+        with pytest.raises(AccountRestoreValidationError) as witnessed:
+            restore.restore_from_zip(archive, user_id=OWNER)
+        assert witnessed.value.code == "native_origin_claim_untrusted"
+        with target._connect() as conn:
+            assert (
+                conn.execute("SELECT count(*) AS n FROM chat_messages").fetchone()["n"]
+                == 0
+            )
+            assert (
+                conn.execute("SELECT count(*) AS n FROM projects").fetchone()["n"] == 3
+            )
+    finally:
+        mixed.unlink()
+
+    unwitnessed_collision = {**rows[native], "extra_meta": {}}
+    unwitnessed_collision.pop("native_origin_custody")
+    with pytest.raises(ValueError, match="collides with a witnessed chat message"):
+        source.restore_account_export_chat_messages(
+            [unwitnessed_collision], target_user_id=OWNER
+        )
+    with source._connect() as conn:
+        retained = conn.execute(
+            "SELECT content, extra_meta, native_origin_custody FROM chat_messages WHERE id = %s",
+            (native,),
+        ).fetchone()
+        assert retained["content"] == "Native message"
+        assert retained["native_origin_custody"] == "native_user_v1"
+        assert (
+            retained["extra_meta"]["message_origin"]
+            == rows[native]["extra_meta"]["message_origin"]
+        )
+
     with target._connect() as conn:
         assert {
             (r["source_id"], r["group_id"], r["project_id"])

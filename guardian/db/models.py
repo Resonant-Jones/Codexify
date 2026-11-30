@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     JSON,
     TIMESTAMP,
     BigInteger,
@@ -29,6 +30,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     false,
     func,
     text,
@@ -161,7 +163,6 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("role IN ('admin', 'guest')", name="users_role_check"),
     )
-
 
 
 class InferenceUsageEvent(Base):
@@ -1715,6 +1716,11 @@ class ChatMessage(Base):
         server_default="{}",
     )
     # Hosted Room participant provenance (optional, paired-null constraint)
+    # History explicitly projects custody. Ordinary ORM reads do not need it.
+    native_origin_custody: Mapped[str | None] = mapped_column(
+        Text, nullable=True, deferred=True
+    )
+
     hosted_room_participant_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("hosted_room_participants.id", ondelete="SET NULL"),
@@ -1751,7 +1757,74 @@ class ChatMessage(Base):
             ")",
             name="ck_chat_messages_paired_provenance",
         ),
+        CheckConstraint(
+            """
+native_origin_custody IS NULL OR COALESCE(
+    (native_origin_custody = 'native_user_v1' AND role = 'user')
+    OR (native_origin_custody = 'native_assistant_attempt_v1' AND role = 'assistant'),
+    FALSE
+)
+            """,
+            name="ck_chat_messages_native_origin_role",
+        ),
     )
+
+
+# Keep explicit PostgreSQL metadata initialization consistent with Alembic.
+# PostgreSQL DDL stays off cloned metadata used by SQLite test fixtures.
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+ALTER TABLE %(fullname)s ADD CONSTRAINT ck_chat_messages_native_origin_assertion
+CHECK (
+CASE WHEN native_origin_custody IS NULL THEN TRUE ELSE
+CASE
+    WHEN jsonb_typeof(extra_meta->'message_origin') = 'object'
+        AND jsonb_typeof(extra_meta->'message_origin'->'version') = 'number'
+        AND extra_meta->'message_origin'->'version' = '1'::jsonb
+        AND extra_meta->'message_origin'->'origin_system' = '"codexify"'::jsonb
+        AND jsonb_typeof(extra_meta->'message_origin'->'asserted_at') = 'string'
+        AND extra_meta->'message_origin'->>'asserted_at' ~
+            '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+    THEN (extra_meta->'message_origin'->>'asserted_at')::timestamptz IS NOT NULL
+    ELSE FALSE
+END
+END
+)
+    """).execute_if(dialect="postgresql"),
+)
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+CREATE OR REPLACE FUNCTION chat_message_origin_custody_immutable()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.native_origin_custody IS DISTINCT FROM OLD.native_origin_custody
+       OR (OLD.native_origin_custody IS NOT NULL AND (
+           ROW(NEW.id, NEW.thread_id, NEW.user_id, NEW.role)
+               IS DISTINCT FROM ROW(OLD.id, OLD.thread_id, OLD.user_id, OLD.role)
+           OR (NEW.extra_meta->'message_origin')
+               IS DISTINCT FROM (OLD.extra_meta->'message_origin')
+       )) THEN
+        RAISE EXCEPTION 'Native message origin custody is immutable'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$
+    """).execute_if(dialect="postgresql"),
+)
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+CREATE TRIGGER chat_message_origin_custody_immutable
+BEFORE UPDATE ON chat_messages
+FOR EACH ROW EXECUTE FUNCTION chat_message_origin_custody_immutable()
+    """).execute_if(dialect="postgresql"),
+)
 
 
 # =========================

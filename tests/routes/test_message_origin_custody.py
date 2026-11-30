@@ -23,10 +23,7 @@ import pytest
 from psycopg import sql
 
 from guardian.core import dependencies
-from guardian.core.db import (
-    RESERVED_MESSAGE_ORIGIN_KEY,
-    NativeOriginAssertion,
-)
+from guardian.core.db import RESERVED_MESSAGE_ORIGIN_KEY
 from guardian.core.pgdb import PgDB
 from guardian.routes import chat
 from tests.services.test_memory_vault_read_projection import _migrate_to_head
@@ -43,11 +40,6 @@ FORGED_ASSERTION = {
         "asserted_at": ASSERTED_AT,
     }
 }
-
-TRUSTED_ASSERTION = NativeOriginAssertion(
-    origin_system=ORIGIN_SYSTEM,
-    asserted_at=ASSERTED_AT,
-)
 
 
 @pytest.fixture(scope="module")
@@ -257,12 +249,12 @@ def _enrich(db, message_id: int, payload: dict) -> None:
 
 
 def test_existing_assertion_survives_route_enrichment(enricher):
-    message_id = enricher.create_message(
+    message_id = enricher.create_native_user_message(
         10,
         "user",
         "existing",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _enrich(enricher, message_id, {"turn_id": "turn-1"})
@@ -274,12 +266,12 @@ def test_existing_assertion_survives_route_enrichment(enricher):
 
 
 def test_route_enrichment_cannot_replace_an_existing_assertion(enricher):
-    message_id = enricher.create_message(
+    message_id = enricher.create_native_user_message(
         10,
         "user",
         "existing",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _enrich(enricher, message_id, {RESERVED_MESSAGE_ORIGIN_KEY: {"forged": True}})
@@ -290,12 +282,12 @@ def test_route_enrichment_cannot_replace_an_existing_assertion(enricher):
 
 
 def test_route_enrichment_cannot_remove_an_existing_assertion(enricher):
-    message_id = enricher.create_message(
+    message_id = enricher.create_native_user_message(
         10,
         "user",
         "existing",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _enrich(enricher, message_id, {RESERVED_MESSAGE_ORIGIN_KEY: None})
@@ -371,12 +363,12 @@ def test_failed_route_enrichment_leaves_provenance_unchanged(enricher):
     enrichment can never break message insertion. A payload that cannot be
     serialized as JSONB must therefore leave the row exactly as it was.
     """
-    message_id = enricher.create_message(
+    message_id = enricher.create_native_user_message(
         10,
         "user",
         "existing",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
     before = _stored_extra_meta(enricher, message_id)
 
@@ -397,12 +389,12 @@ def test_stored_metadata_column_is_jsonb(db):
 
 def test_stored_assertion_round_trips_through_jsonb(db):
     """The reserved member round-trips through the JSONB column intact."""
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "existing",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     with psycopg.connect(_connect_url(db)) as conn:
@@ -741,3 +733,99 @@ def test_ordinary_chat_does_not_advertise_history_search():
 
     assert tools is not None
     assert not history_search_is_advertised(tools)
+
+
+@pytest.mark.parametrize(
+    ("path", "validation_status"),
+    [
+        ("/api/chat/10/messages", 400),
+        ("/api/chat/messages", 422),
+    ],
+)
+@pytest.mark.parametrize("placement", ["body", "metadata"])
+def test_authored_http_route_rejects_untrusted_custody(
+    client, db, path, validation_status, placement
+):
+    before = db.create_message(10, "user", "sentinel", user_id=ACCOUNT)
+    body = {"thread_id": 10, "role": "user", "content": "refused claim"}
+    claim = {"native_origin_custody": "native_user_v1"}
+    if placement == "body":
+        body.update(claim)
+    else:
+        body["metadata"] = claim
+    response = client.post(path, json=body, headers=_auth())
+    assert response.status_code == (
+        400 if placement == "metadata" else validation_status
+    ), response.text
+    assert _latest_message_id(db) == before
+
+
+@pytest.mark.parametrize("path", ["/api/chat/10/messages", "/api/chat/messages"])
+@pytest.mark.parametrize("session_account", [False, True])
+def test_authored_http_route_persists_canonical_account_custody(
+    client, db, path, session_account
+):
+    from guardian.core.dependencies import RequestUserScope
+
+    if session_account:
+        client.app.dependency_overrides[chat.get_request_user_scope] = (
+            lambda: RequestUserScope(
+                user_id=ACCOUNT,
+                account_id=ACCOUNT,
+                subject_id="external-fixture-subject",
+            )
+        )
+    response = client.post(
+        path,
+        json={"thread_id": 10, "role": "user", "content": "trusted"},
+        headers=_auth(),
+    )
+    assert response.status_code == 200, response.text
+    with psycopg.connect(_connect_url(db)) as conn:
+        assert conn.execute(
+            "SELECT user_id, native_origin_custody FROM chat_messages WHERE id = %s",
+            (_latest_message_id(db),),
+        ).fetchone() == (ACCOUNT, "native_user_v1")
+
+
+def test_single_user_message_custody_rejects_unbound_scope(client, monkeypatch):
+    from starlette.requests import Request
+
+    request = Request({"type": "http", "headers": [(b"x-api-key", API_KEY.encode())]})
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=FOREIGN_ACCOUNT), API_KEY, request
+        )
+        == {}
+    )
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=ACCOUNT), API_KEY, None
+        )
+        == {}
+    )
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "remote")
+    assert (
+        chat._native_message_writer_scope(
+            dependencies.RequestUserScope(user_id=ACCOUNT), API_KEY, request
+        )
+        == {}
+    )
+
+
+def test_single_user_create_on_send_persists_custody_for_new_thread(client, db):
+    response = client.post(
+        "/api/chat/messages",
+        json={"role": "user", "content": "trusted new thread", "project_id": 1},
+        headers=_auth(),
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["created_thread"]
+    with psycopg.connect(_connect_url(db)) as conn:
+        assert conn.execute(
+            "SELECT t.user_id, m.user_id, m.native_origin_custody "
+            "FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id "
+            "WHERE t.id=%s AND m.id=%s",
+            (payload["thread_id"], payload["message"]["id"]),
+        ).fetchone() == (ACCOUNT, ACCOUNT, "native_user_v1")

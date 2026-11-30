@@ -104,6 +104,7 @@ from guardian.core.db import (
     find_conflicting_source_lineage,
     get_chat_completion_attempt_by_task_id,
     list_chat_completion_attempts_for_thread,
+    reject_native_origin_custody_claim,
 )
 from guardian.core.dependencies import RequestUserScope
 from guardian.core.dependencies import get_account_user_scope as get_request_user_scope
@@ -211,6 +212,28 @@ def _resolve_thread_owner_hint(
             )
         return account_id
     return account_id
+
+
+def _native_message_writer_scope(
+    scope: RequestUserScope, api_key: str, request: Request | None
+) -> dict[str, Any]:
+    """Add a writer principal only when the request has bound authority."""
+    if scope.account_id:
+        return {"authenticated_account_id": scope.account_id}
+    if (
+        request is None
+        or scope.multi_user_enabled
+        or _core_dependencies.is_private_preview()
+        or _core_dependencies._auth_mode() != "local"
+        or scope.user_id != get_single_user_id()
+    ):
+        return {}
+    local_key = _core_dependencies._valid_local_api_key_candidate(
+        request.headers.get("X-API-Key"), request.headers.get("Authorization")
+    )
+    if local_key is not None and local_key[1] == api_key:
+        return {"authenticated_account_id": scope.user_id}
+    return {}
 
 
 def _scope_query_user_id(
@@ -606,6 +629,12 @@ class ChatMessageCreateRequest(BaseModel):
     project_id: Optional[int] = None
     contextSource: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_custody_field(cls, value: Any) -> Any:
+        reject_native_origin_custody_claim(value)
+        return value
 
 
 class ThreadMoveRequest(BaseModel):
@@ -1089,6 +1118,13 @@ def _automatic_collection_consent_granted(owner: str) -> bool:
     return True
 
 
+def _reject_custody_field(metadata: Any) -> None:
+    try:
+        reject_native_origin_custody_claim(metadata)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _reject_conflicting_source_lineage(metadata: dict[str, Any] | None) -> None:
     """Refuse ordinary message metadata that asserts imported source lineage.
 
@@ -1125,6 +1161,7 @@ def _create_native_user_message(
     thread_id: int,
     role: str,
     content: str,
+    authenticated_account_id: str | None,
     extra_meta: dict[str, Any] | None = None,
 ) -> int:
     """Create the canonical message row at the trusted native-creation seam.
@@ -1158,6 +1195,7 @@ def _create_native_user_message(
                 role=role,
                 content=content,
                 extra_meta=extra_meta or None,
+                user_id=authenticated_account_id,
             )
         logger.error(
             "[chat.messages] store lacks the trusted native creation seam; "
@@ -1172,6 +1210,7 @@ def _persist_message_to_thread(
     role: str,
     content: str | list[dict[str, Any]],
     owner: str,
+    authenticated_account_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     # Refuse a conflicting source claim before anything is written, so a
@@ -1254,6 +1293,7 @@ def _persist_message_to_thread(
             thread_id=thread_id,
             role=role,
             content=db_content,
+            authenticated_account_id=authenticated_account_id,
             extra_meta=merged_meta or None,
         )
     except Exception as exc:
@@ -2596,6 +2636,7 @@ def chat_post_message(
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
     """Post a new message to a chat thread."""
+    _reject_custody_field(body)
     role = body.get("role")
     raw_content = body.get("content", "")
     content = raw_content.strip() if isinstance(raw_content, str) else raw_content
@@ -2616,6 +2657,7 @@ def chat_post_message(
     )
     try:
         message_metadata = _coerce_message_meta(body.get("metadata"))
+        _reject_custody_field(message_metadata)
         context_source = normalize_source_mode(body.get("contextSource"))
         if context_source:
             message_metadata["contextSource"] = context_source
@@ -2625,6 +2667,7 @@ def chat_post_message(
             content=content,
             owner=str(owner),
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -2679,6 +2722,7 @@ def chat_post_message_create_on_send(
     # here, so the conflicting-lineage refusal runs at the request boundary: a
     # native thread must never be created carrying imported-source claims.
     _reject_conflicting_source_lineage(body.metadata)
+    _reject_custody_field(body.metadata)
 
     if requested_thread_id is None:
         requested_title = (
@@ -2733,6 +2777,7 @@ def chat_post_message_create_on_send(
             content=content,
             owner=owner,
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -5295,11 +5340,13 @@ def api_chat_post_message(
     body: Dict[str, Any] = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/{thread_id}/messages used in tests."""
     return chat_post_message(
         thread_id,
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
@@ -5342,10 +5389,12 @@ def api_chat_post_message_create_on_send(
     body: ChatMessageCreateRequest = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/messages used by draft tabs."""
     return chat_post_message_create_on_send(
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )

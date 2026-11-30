@@ -232,8 +232,10 @@ def test_rejects_invalid_foreign_ineligible_and_stale_receipts(ordinary_chat):
     foreign_thread = db.create_chat_thread(OTHER, "Foreign thread")["id"]
     sibling_thread = db.create_chat_thread(ACCOUNT, "Sibling thread")["id"]
     wrong_thread = post_message(client, sibling_thread, "belongs to a sibling")
-    foreign = db.create_native_user_message(foreign_thread, "user", "foreign")
-    wrong_account = db.create_native_user_message(
+    foreign = db.create_native_user_message(
+        foreign_thread, "user", "foreign", user_id=OTHER
+    )
+    wrong_account = db.create_message(
         thread_id, "user", "wrong account in this thread", user_id=OTHER
     )
     assistant = db.create_message(thread_id, "assistant", "not a user")
@@ -243,7 +245,9 @@ def test_rejects_invalid_foreign_ineligible_and_stale_receipts(ordinary_chat):
         thread_id, "user", "imported row", extra_meta={"origin": "chatgpt_import"}
     )
     unproven = db.create_message(thread_id, "user", "no ordinary send receipt")
-    ineligible = db.create_native_user_message(thread_id, "user", "not chat evidence")
+    ineligible = db.create_native_user_message(
+        thread_id, "user", "not chat evidence", user_id=ACCOUNT
+    )
     with db._connect() as conn:
         conn.execute(
             "UPDATE chat_messages SET kind = 'fact_evidence' WHERE id = %s",
@@ -389,7 +393,7 @@ def test_no_receipt_accepts_unmarked_structured_ordinary_turn(ordinary_chat):
         "Current legacy attachment [Image attached]",
         extra_meta={"original_content": original},
     )
-    db.create_native_user_message(thread_id, "user", "different account", user_id=OTHER)
+    db.create_message(thread_id, "user", "different account", user_id=OTHER)
     db.create_message(
         thread_id, "user", "imported", extra_meta={"origin": "chatgpt_import"}
     )

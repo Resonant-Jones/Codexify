@@ -14,8 +14,8 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import create_engine, func, inspect, or_, select, text
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy import cast, create_engine, func, inspect, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, aliased, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -67,6 +67,10 @@ class AuthoredChatTurn:
     has_receipt: bool
 
 
+class AssistantAcceptancePending(ValueError):
+    """The exact attempt is still awaiting the producer's durable acknowledgement."""
+
+
 class StaleChatTurnError(ValueError):
     """The selected turn is no longer eligible for ordinary-chat acceptance."""
 
@@ -92,6 +96,9 @@ class StaleChatTurnError(ValueError):
 
 #: The reserved ``extra_meta`` member that records canonical source origin.
 RESERVED_MESSAGE_ORIGIN_KEY = "message_origin"
+NATIVE_ORIGIN_CUSTODY_FIELD = "native_origin_custody"
+NATIVE_USER_ORIGIN_CUSTODY = "native_user_v1"
+NATIVE_ASSISTANT_ORIGIN_CUSTODY = "native_assistant_attempt_v1"
 
 #: Version of the reserved assertion shape written by trusted creation.
 RESERVED_MESSAGE_ORIGIN_VERSION = 1
@@ -131,6 +138,12 @@ def find_conflicting_source_lineage(metadata: Any) -> list[str]:
     return sorted(
         key for key in metadata if key in IMPORT_LINEAGE_METADATA_KEYS
     )
+
+
+def reject_native_origin_custody_claim(metadata: Any) -> None:
+    """Reject top-level authority fields on untrusted message metadata."""
+    if isinstance(metadata, dict) and NATIVE_ORIGIN_CUSTODY_FIELD in metadata:
+        raise ValueError("Message metadata cannot supply native origin custody")
 
 
 def strip_reserved_origin(metadata: Any) -> Dict[str, Any]:
@@ -182,6 +195,33 @@ class NativeOriginAssertion:
         }
 
 
+@dataclass(frozen=True)
+class _NativeMessageCreation:
+    assertion: NativeOriginAssertion
+    custody: str | None
+
+
+def _ordinary_native_user_creation(
+    role: str,
+    extra_meta: Any,
+    user_id: str | None,
+    *,
+    participant_id: str | None,
+    sender_name: str | None,
+    asserted_at: datetime | None,
+) -> _NativeMessageCreation:
+    if role != "user" or participant_id is not None or sender_name is not None:
+        raise ValueError("Native user creation requires an ordinary user message")
+    if find_conflicting_source_lineage(extra_meta):
+        raise ValueError("Native user creation cannot assert imported source lineage")
+    if user_id is not None and (not user_id or user_id != user_id.strip()):
+        raise ValueError("Native user creation requires a canonical account")
+    return _NativeMessageCreation(
+        assertion=build_native_origin_assertion(asserted_at=asserted_at),
+        custody=NATIVE_USER_ORIGIN_CUSTODY if user_id is not None else None,
+    )
+
+
 def apply_native_origin_assertion(
     metadata: Any,
     assertion: "NativeOriginAssertion | None",
@@ -192,6 +232,7 @@ def apply_native_origin_assertion(
     source and is discarded. When a trusted ``assertion`` is supplied it is the
     only value that may occupy the reserved member.
     """
+    reject_native_origin_custody_claim(metadata)
     protected = strip_reserved_origin(metadata)
     if assertion is None:
         return protected
@@ -217,8 +258,8 @@ def build_native_origin_assertion(
     completion path.
     """
     moment = asserted_at or datetime.now(timezone.utc)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+    if moment.utcoffset() is None:
+        raise ValueError("Native origin assertion requires a zoned timestamp")
     return NativeOriginAssertion(
         origin_system=NATIVE_ORIGIN_SYSTEM,
         asserted_at=moment.astimezone(timezone.utc).isoformat(),
@@ -236,6 +277,7 @@ def merge_protected_message_metadata(
     top-level key in the incoming payload replaces the stored value. The
     reserved origin member is therefore taken only from stored metadata.
     """
+    reject_native_origin_custody_claim(incoming_extra_meta)
     merged = dict(stored_extra_meta) if isinstance(stored_extra_meta, dict) else {}
     for key, value in (incoming_extra_meta or {}).items():
         if key == RESERVED_MESSAGE_ORIGIN_KEY:
@@ -255,7 +297,7 @@ def merge_protected_message_metadata(
 MERGE_MESSAGE_METADATA_SQL = """
     UPDATE chat_messages
     SET extra_meta = COALESCE(extra_meta, '{}'::jsonb) || (
-        %s::jsonb - 'message_origin'
+        %s::jsonb - 'message_origin' - 'native_origin_custody'
     )
     WHERE thread_id = %s
       AND id = %s
@@ -270,17 +312,14 @@ def create_chat_message_with_metadata(
     content: str,
     *,
     extra_meta: dict[str, Any],
-    native_origin: "NativeOriginAssertion | None" = None,
 ) -> int:
     """Persist a chat message and its bounded metadata in one DB transaction.
 
     ``extra_meta`` is treated as untrusted: the reserved message-origin member
     is stripped before the row is written, so client input, model output, and
     tool output cannot establish a native-origin assertion through this path.
-    Only ``native_origin`` may set that member, and only trusted backend code
-    can construct one.
     """
-    protected_extra_meta = apply_native_origin_assertion(extra_meta, native_origin)
+    protected_extra_meta = apply_native_origin_assertion(extra_meta, None)
     sa_session = getattr(chatlog_db, "_sa_session", None)
     if not callable(sa_session):
         return chatlog_db.create_message(
@@ -447,17 +486,14 @@ _DEFAULT_USER_ID = "local"
 
 
 def has_native_ordinary_chat_origin(extra_meta: Any) -> bool:
-    """Check positive origin at the ordinary authored-source boundary."""
-    from guardian.core.message_origin_classification import classify_message_origin
+    """Check receipt metadata at the ordinary authored-source boundary."""
+    from guardian.core.message_origin_classification import (
+        has_ordinary_native_origin_assertion,
+    )
 
     if not isinstance(extra_meta, dict):
         return False
-    # The ordinary embedding worker writes this lifecycle field. Historical
-    # classification still receives the full metadata and treats it conservatively.
-    origin_metadata = {
-        key: value for key, value in extra_meta.items() if key != "embedding_status"
-    }
-    return classify_message_origin(origin_metadata).is_native
+    return has_ordinary_native_origin_assertion(extra_meta)
 
 
 def resolve_authored_chat_turn(
@@ -491,7 +527,7 @@ def resolve_authored_chat_turn(
         # for receipt-less completion while excluding recorded import lineage.
         query = (
             query.where(
-                ~ChatMessage.extra_meta.has_any(
+                ~cast(ChatMessage.extra_meta, JSONB).has_any(
                     array(sorted(IMPORT_LINEAGE_METADATA_KEYS))
                 )
             )
@@ -509,7 +545,9 @@ def resolve_authored_chat_turn(
                 newer.role == "user",
                 newer.kind == "chat",
                 newer.hosted_room_participant_id.is_(None),
-                newer.extra_meta.has_key(RESERVED_MESSAGE_ORIGIN_KEY),  # noqa: W601
+                cast(newer.extra_meta, JSONB).has_key(
+                    RESERVED_MESSAGE_ORIGIN_KEY
+                ),  # noqa: W601
             )
             .exists()
         )
@@ -655,6 +693,7 @@ def record_chat_completion_attempt_success(
     thread_id: int,
     turn_id: str,
     assistant_message_id: int,
+    require_existing_binding: bool = False,
 ) -> bool:
     """Bind an already-persisted assistant to its exact durable attempt."""
     with chatlog_db._sa_session() as session:
@@ -669,22 +708,31 @@ def record_chat_completion_attempt_success(
             .with_for_update()
             .one_or_none()
         )
-        if attempt is None:
+        if (
+            attempt is None
+            or attempt.accepted_at is None
+            or attempt.terminal_event_type is not None
+        ):
             return False
-        if attempt.terminal_event_type is not None:
+        if (
+            require_existing_binding
+            and attempt.completed_message_id != assistant_message_id
+        ):
             return False
         message = (
-            session.query(ChatMessage.id)
-            .filter_by(
-                id=assistant_message_id,
-                thread_id=thread_id,
-                role="assistant",
+            session.query(ChatMessage.user_id)
+            .join(ChatThread, ChatThread.id == ChatMessage.thread_id)
+            .filter(
+                ChatMessage.id == assistant_message_id,
+                ChatMessage.thread_id == thread_id,
+                ChatMessage.role == "assistant",
+                ChatMessage.user_id == ChatThread.user_id,
             )
-            .one_or_none()
+            .scalar()
         )
-        if message is None:
+        if message is None or attempt.accepted_account_id not in (None, message):
             raise ValueError(
-                "Successful completion message is not an assistant in its thread"
+                "Successful completion message is not an assistant in its owned thread"
             )
         if (
             attempt.completed_message_id is not None
@@ -703,6 +751,7 @@ def record_chat_completion_attempt_terminal_event(
     thread_id: int,
     turn_id: str,
     event_type: str,
+    require_accepted: bool = False,
 ) -> bool:
     """Persist a worker-owned failure or cancellation without changing identity."""
     if event_type not in {
@@ -722,7 +771,11 @@ def record_chat_completion_attempt_terminal_event(
             .with_for_update()
             .one_or_none()
         )
-        if attempt is None or attempt.completed_message_id is not None:
+        if (
+            attempt is None
+            or attempt.completed_message_id is not None
+            or (require_accepted and attempt.accepted_at is None)
+        ):
             return False
         if attempt.terminal_event_type is not None:
             # A late worker cannot claim ownership of a controller orphan outcome.
@@ -1611,8 +1664,17 @@ class _PostgresGuardianDB:
         The timestamp is backend-generated and timezone-aware; the caller never
         supplies the assertion's contents.
         """
-        assertion = build_native_origin_assertion(asserted_at=asserted_at)
-        return self.create_message(
+        if kind != "chat":
+            raise ValueError("Native user creation requires an ordinary chat message")
+        creation = _ordinary_native_user_creation(
+            role,
+            extra_meta,
+            user_id,
+            participant_id=hosted_room_participant_id,
+            sender_name=sender_display_name_snapshot,
+            asserted_at=asserted_at,
+        )
+        return self._create_message(
             thread_id,
             role,
             content,
@@ -1622,7 +1684,7 @@ class _PostgresGuardianDB:
             user_id=user_id,
             hosted_room_participant_id=hosted_room_participant_id,
             sender_display_name_snapshot=sender_display_name_snapshot,
-            native_origin=assertion,
+            native_creation=creation,
         )
 
     def create_message(
@@ -1637,21 +1699,48 @@ class _PostgresGuardianDB:
         user_id: str | None = None,
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
-        native_origin: "NativeOriginAssertion | None" = None,
     ) -> int:
-        """Create a new message in a thread.
+        """Insert a generic message with no creation custody."""
+        return self._create_message(
+            thread_id,
+            role,
+            content,
+            kind=kind,
+            event_at=event_at,
+            extra_meta=extra_meta,
+            user_id=user_id,
+            hosted_room_participant_id=hosted_room_participant_id,
+            sender_display_name_snapshot=sender_display_name_snapshot,
+        )
 
-        ``extra_meta`` is untrusted here: the reserved message-origin member is
-        stripped before the row is written. Only ``native_origin`` may set that
-        member, and only trusted backend code can construct one.
-        """
+    def _create_message(
+        self,
+        thread_id: int,
+        role: str,
+        content: str,
+        *,
+        kind: str,
+        event_at: datetime | None,
+        extra_meta: dict | None,
+        user_id: str | None,
+        hosted_room_participant_id: str | None,
+        sender_display_name_snapshot: str | None,
+        native_creation: _NativeMessageCreation | None = None,
+    ) -> int:
         validate_message_provenance(
             hosted_room_participant_id,
             sender_display_name_snapshot,
         )
         now = datetime.now(timezone.utc)
         with self.get_session() as session:
-            thread = session.query(ChatThread).filter_by(id=thread_id).first()
+            thread_query = session.query(ChatThread).filter_by(id=thread_id)
+            if native_creation is not None:
+                thread_query = thread_query.with_for_update()
+            thread = thread_query.first()
+            if native_creation is not None and (
+                thread is None or (user_id is not None and thread.user_id != user_id)
+            ):
+                raise ValueError("Native user message does not belong to its account")
             resolved_user_id = (
                 str(
                     user_id
@@ -1667,7 +1756,12 @@ class _PostgresGuardianDB:
                 content=content,
                 kind=kind,
                 event_at=event_at or datetime.now(timezone.utc),
-                extra_meta=apply_native_origin_assertion(extra_meta, native_origin),
+                extra_meta=apply_native_origin_assertion(
+                    extra_meta, native_creation.assertion if native_creation else None
+                ),
+                native_origin_custody=(
+                    native_creation.custody if native_creation else None
+                ),
                 hosted_room_participant_id=hosted_room_participant_id,
                 sender_display_name_snapshot=sender_display_name_snapshot,
             )

@@ -21,6 +21,7 @@ from uuid import UUID
 
 from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
 from guardian.core.auth import AuthenticatedUser
+from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD, contains_reserved_origin
 from guardian.core.media_signing import extract_media_path
 from guardian.core.pgdb import PgDB
 from guardian.core.storage import FileNotFoundError as StorageFileNotFoundError
@@ -61,6 +62,11 @@ LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION = "account-export.v7"
 #: independent of the erased canonical graph rather than a child of it.
 PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION = "account-export.v8"
 OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION = "account-export.v9"
+NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION = "account-export.v10"
+OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS = (
+    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+)
 OPENAI_IMPORT_PAYLOAD_ORDER = (
     ("openai_import_sources", "entities/openai_import_sources.json", ""),
     ("openai_import_project_groups", "entities/openai_import_project_groups.json", ""),
@@ -273,6 +279,9 @@ PAYLOAD_ORDER_BY_SCHEMA = {
         PAYLOAD_ORDER + PURGE_TOMBSTONE_MEMORY_PAYLOAD_ORDER + OPENAI_IMPORT_PAYLOAD_ORDER
     ),
 }
+PAYLOAD_ORDER_BY_SCHEMA[NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = (
+    PAYLOAD_ORDER_BY_SCHEMA[OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION]
+)
 EXPORT_PAYLOAD_ORDER_BY_SCHEMA = {
     MANIFEST_SCHEMA_VERSION: PAYLOAD_ORDER,
     STAGED_MANIFEST_SCHEMA_VERSION: STAGED_PAYLOAD_ORDER,
@@ -290,6 +299,9 @@ EXPORT_PAYLOAD_ORDER_BY_SCHEMA = {
         PAYLOAD_ORDER + PURGE_TOMBSTONE_MEMORY_PAYLOAD_ORDER + OPENAI_IMPORT_PAYLOAD_ORDER
     ),
 }
+EXPORT_PAYLOAD_ORDER_BY_SCHEMA[NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = (
+    PAYLOAD_ORDER_BY_SCHEMA[NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION]
+)
 BINARY_FAMILIES = {
     "uploaded_documents",
     "generated_documents",
@@ -444,6 +456,29 @@ def _openai_import_state_present(rows: Mapping[str, Any]) -> bool:
             row.get("openai_import_source_id") is not None
             for row in (rows.get("chat_threads") or [])
         )
+    )
+
+
+def _archive_message_has_native_origin_claim(row: Mapping[str, Any]) -> bool:
+    """Detect an archive claim that generic restore cannot confer."""
+    if row.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None:
+        return True
+    metadata = row.get("extra_meta")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and (
+        contains_reserved_origin(metadata)
+        or metadata.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
+    )
+
+
+def _native_origin_custody_present(rows: Mapping[str, Any]) -> bool:
+    return any(
+        row.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
+        for row in rows.get("chat_messages", [])
     )
 
 
@@ -1499,7 +1534,7 @@ def _build_manifest(
         )
     )
 
-    if schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+    if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         compatibility = {
             "reader": "account_export.v9",
             "restore_mode": "supported",
@@ -1512,6 +1547,18 @@ def _build_manifest(
             "v9 preserves account-owned logical OpenAI import sources, group-to-Project bindings, and Project lifecycle.",
             "Logical sources are user-selected and are not verified provider identities.",
         ]
+        if schema_version == NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+            compatibility["reader"] = "account_export.v10"
+            if any(
+                _archive_message_has_native_origin_claim(row)
+                for row in rows_by_family.get("chat_messages", [])
+            ):
+                compatibility["restore_mode"] = "unsupported"
+                compatibility["restore_supported"] = False
+            notes.append(
+                "Native origin custody describes the stored source. "
+                "Generic restore refuses native custody and reserved message-origin claims."
+            )
     elif schema_version == PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION:
         # v8 is the v7 canonical graph plus purge suppression tombstones.
         compatibility = {
@@ -1671,18 +1718,27 @@ def build_account_export_zip(
             user.id,
             include_unified_memory=(
                 include_unified_memory
-                or resolved_schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+                or resolved_schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS
             ),
             auto_import_source_schema=schema_version is None,
             read_import_state=True,
+            read_native_origin_custody=True,
+            auto_native_origin_schema=schema_version is None,
             include_import_project_lifecycle=(
-                resolved_schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+                resolved_schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS
             ),
         )
-        if _openai_import_state_present(bundle):
+        if _native_origin_custody_present(bundle):
             if schema_version is not None and (
-                resolved_schema_version != OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+                resolved_schema_version != NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
             ):
+                raise RuntimeError("native_origin_custody_requires_account_export_v10")
+            resolved_schema_version = NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+        if (
+            _openai_import_state_present(bundle)
+            and resolved_schema_version not in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS
+        ):
+            if schema_version is not None:
                 raise RuntimeError("openai_import_sources_require_account_export_v9")
             resolved_schema_version = OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
         payload_order = EXPORT_PAYLOAD_ORDER_BY_SCHEMA[resolved_schema_version]
@@ -1691,10 +1747,14 @@ def build_account_export_zip(
             family: [dict(row) for row in bundle.get(family, []) or []]
             for family in payload_families
         }
-        if resolved_schema_version != OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+        if resolved_schema_version not in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
             for row in rows_by_family["chat_threads"]:
                 row.pop("openai_import_source_id", None)
     else:
+        if resolved_schema_version == NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+            raise RuntimeError(
+                "native_origin_custody_requires_canonical_account_export_reader"
+            )
         if resolved_schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
             raise RuntimeError("openai_import_sources_require_canonical_account_export_reader")
         rows_by_family = _load_rows_by_family(
@@ -1703,7 +1763,12 @@ def build_account_export_zip(
         )
         if _openai_import_state_present(rows_by_family):
             raise RuntimeError("openai_import_sources_require_account_export_v9")
-    if resolved_schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+        if _native_origin_custody_present(rows_by_family):
+            raise RuntimeError("native_origin_custody_requires_account_export_v10")
+    if resolved_schema_version != NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+        for row in rows_by_family["chat_messages"]:
+            row.pop(NATIVE_ORIGIN_CUSTODY_FIELD, None)
+    if resolved_schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         _validate_openai_import_archive(rows_by_family, user_id=user.id)
         include_unified_memory = True
     _validate_persona_profile_export(rows_by_family, user_id=user.id)
