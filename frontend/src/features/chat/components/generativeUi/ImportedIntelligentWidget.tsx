@@ -232,6 +232,24 @@ export function ImportedIntelligentWidget({ widget }: { widget: ImportedWidget }
   if (widget.kind === "layout") return <span>Archived layout unavailable</span>;
   if (widget.kind === "checklist") return <ImportedChecklistCard widget={widget} />;
   if (widget.kind === "citation") return <ImportedCitationLinks widget={widget} />;
+  if (widget.kind === "image-group") {
+    return (
+      <span role="group" aria-label="Archived image search"
+        className="not-prose my-2 inline-grid w-full max-w-[38rem] min-w-0 gap-2 align-top" style={panelStyle}>
+        <strong className="text-sm">Archived image search</strong>
+        <span className="text-xs text-[var(--muted)]">This marker contains search terms, not the original images.</span>
+        {widget.queries.length > 0 && (
+          <span className="flex flex-wrap gap-1.5">
+            {widget.queries.map((query) => (
+              <span key={query} className="min-w-0 break-words rounded-md border border-[var(--panel-border)] px-2 py-0.5 text-xs">
+                {query}
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+    );
+  }
   if (widget.kind === "entity") {
     const category = widget.category.replace(/_/g, " ");
     return <span data-archived-entity={widget.category} title={widget.description ? `${category}: ${widget.description}` : category}

@@ -24,6 +24,7 @@ export type ImportedWidget =
   | ImportedSpotifyWidget
   | ImportedCitation
   | ImportedChecklist
+  | { kind: "image-group"; queries: string[] }
   | { kind: "entity"; label: string; category: string; description: string }
   | { kind: "layout"; root: ImportedLayoutNode }
   | { kind: "equation"; formula: string }
@@ -251,8 +252,10 @@ export function readImportedIntelligentUi(
   const markdown = hasFallback ? fallback : content;
   const marker = /\uE200genui\uE202([^\uE200\uE201]*)\uE201|〖genui\|([^〖〗]*)〗/gu;
   const citations = /<Cite\s+ref=(["'])(turn\d+[a-z]+\d+)\1\s*\/>|<Cite\s+refs=\{(\[\s*"turn\d+[a-z]+\d+"(?:\s*,\s*"turn\d+[a-z]+\d+"){0,24}\s*\])\}\s*\/>|\uE200cite\uE202([^\uE200\uE201]*)\uE201/gu;
+  const legacyWidgets = /\uE200(image_group|entity)\uE202([^\uE200\uE201\r\n]{1,8000})\uE201/gu;
   const entities = /<Entity\s+category="([a-z_]{1,40})"\s+value="([^"<>\r\n]{1,260})"(?:\s+disambig="([^"<>\r\n]{1,300})")?\s*\/>/gu;
   if (!dil && !marker.test(markdown) && !citations.test(markdown) &&
+    !markdown.includes("\uE200image_group\uE202") && !markdown.includes("\uE200entity\uE202") &&
     !markdown.includes("<Entity") && !markdown.includes("<Link") && !hasImportedLayoutMarkup(markdown)) return undefined;
   marker.lastIndex = 0;
   citations.lastIndex = 0;
@@ -284,8 +287,24 @@ export function readImportedIntelligentUi(
     marker,
     (source: string, privatePayload?: string, bracketedPayload?: string) =>
       replace(source, readWidget(privatePayload ?? bracketedPayload ?? "", references.get(source))),
-  ).replace(entities, (source: string, category: string, label: string, description = "") =>
-    replace(source, { kind: "entity", category, label, description }));
+  ).replace(legacyWidgets, (source: string, kind: string, payload: string) => {
+      // This export format can carry search terms, not the original carousel images.
+      // Never replay the search or turn any of this archived data into a URL.
+      if (kind === "image_group") {
+        const data = parseObject(payload);
+        if (data?.layout !== "carousel" || !Array.isArray(data.query)) return source;
+        const queries = [...new Set(data.query.slice(0, 12).map((value) => string(value, 200)).filter(Boolean))];
+        return replace(source, { kind: "image-group", queries });
+      }
+      let data: unknown;
+      try { data = JSON.parse(payload); } catch { return source; }
+      if (!Array.isArray(data) || (data.length !== 2 && data.length !== 3)) return source;
+      const category = string(data[0], 40);
+      const label = string(data[1], 260);
+      return /^[a-z_]+$/u.test(category) && label
+        ? replace(source, { kind: "entity", category, label, description: "" }) : source;
+    }).replace(entities, (source: string, category: string, label: string, description = "") =>
+      replace(source, { kind: "entity", category, label, description }));
   let archivedCitations: ReturnType<typeof readArchivedCitations> | undefined;
   const withCitations = withWidgets.replace(citations, (
     source: string, _quote?: string, inlineId?: string, list?: string, fallbackIds?: string,

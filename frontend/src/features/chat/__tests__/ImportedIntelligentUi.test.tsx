@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import ChatView from "../ChatView";
 import { serializeUiArtifact } from "../components/generativeUi/artifactCodec";
 import { useChat } from "../useChat";
+import { readImportedIntelligentUi } from "../components/generativeUi/importedIntelligentUi";
 import api from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({ default: { get: vi.fn() } }));
@@ -430,4 +431,41 @@ it("renders typed entities and resolves only exact citation refs, keeping unmatc
   expect(screen.queryByRole("link", { name: "Unavailable link" })).toBeNull();
   expect(screen.getByText(entity, { selector: "code" })).toBeInTheDocument();
   expect(screen.getByText(cite, { selector: "code" })).toBeInTheDocument();
+});
+
+it("renders archived carousel search terms and legacy entities without fetching images", async () => {
+  const carousel = '\uE200image_group\uE202' + JSON.stringify({
+    layout: "carousel",
+    aspect_ratio: "1:1",
+    query: ["square tessellation pattern", "checkerboard tessellation squares", "square tiling pattern wallpaper"],
+    num_per_query: 2,
+  }) + '\uE201';
+  const escher = '\uE200entity\uE202["people","M. C. Escher",0]\uE201';
+  const penrose = '\uE200entity\uE202["scientific_concept","Penrose tiling",0]\uE201';
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant",
+    content: [carousel, "Simple, grid-based, highly regular.", `Examples: ${escher}-style illusions or ${penrose}.`].join("\n\n"),
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+  render(<Transcript />);
+  const group = await screen.findByRole("group", { name: "Archived image search" });
+  expect(within(group).getByText("square tessellation pattern")).toBeInTheDocument();
+  expect(within(group).getByText("checkerboard tessellation squares")).toBeInTheDocument();
+  expect(within(group).queryByRole("img")).not.toBeInTheDocument();
+  expect(within(group).queryByRole("link")).not.toBeInTheDocument();
+  expect(group).not.toHaveTextContent("num_per_query");
+  expect(screen.getByText("M. C. Escher")).toHaveAttribute("data-archived-entity", "people");
+  expect(screen.getByText("Penrose tiling").closest("p")).toHaveTextContent("Examples: M. C. Escher-style illusions or Penrose tiling.");
+});
+
+it("keeps legacy markers literal in code and outside imported assistant replies", async () => {
+  const entity = '\uE200entity\uE202["people","M. C. Escher",0]\uE201';
+  vi.mocked(api.get).mockResolvedValueOnce({ data: { ok: true, messages: [{
+    id: 1, thread_id: 7, role: "assistant", content: `Literal: \`${entity}\``,
+    metadata: { origin: "chatgpt_import" },
+  }] } });
+  render(<Transcript />);
+  await waitFor(() => expect(screen.getByText(entity, { selector: "code" })).toHaveTextContent(entity));
+  expect(readImportedIntelligentUi(entity, "assistant", {})).toBeUndefined();
+  expect(readImportedIntelligentUi(entity, "user", { origin: "chatgpt_import" })).toBeUndefined();
 });
