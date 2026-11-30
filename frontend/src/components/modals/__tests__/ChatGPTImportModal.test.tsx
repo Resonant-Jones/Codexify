@@ -240,12 +240,15 @@ describe("ChatGPTImportModal account export intake", () => {
     // proof of active selection.
     expect(anthropicRadio.checked).toBe(true);
     expect(openaiRadio.checked).toBe(false);
+    expect(screen.queryByText("Saved source required")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose Folder" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Choose File" })).toBeEnabled();
     expect(
       screen.getByText("Anthropic (Claude)").closest("label")
     ).toHaveAttribute("style", expect.stringContaining("rgba(34, 197, 94"));
 
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -270,9 +273,15 @@ describe("ChatGPTImportModal account export intake", () => {
     const archive = new File(["zip"], "openai-export.zip", { type: "application/zip" });
     render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
     await screen.findByRole("option", { name: "Saved Pro" });
+    expect(screen.getByText("Saved source required")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "2. Add the export" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Choose File" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Choose File" })).toHaveAccessibleDescription(
+      /Choose or save a source in step 1/
+    );
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       { dataTransfer: { files: [archive] } }
     );
     expect(screen.getByText(/Select or create a saved OpenAI import source before uploading/)).toBeInTheDocument();
@@ -281,16 +290,19 @@ describe("ChatGPTImportModal account export intake", () => {
 
   it("creates a logical OpenAI source and sends only its returned ID", async () => {
     const user = userEvent.setup();
+    apiMocks.listSources.mockResolvedValue([]);
     apiMocks.createSource.mockResolvedValue({ id: "new-source-id", label: "Separate Business" });
     render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
-    await screen.findByRole("option", { name: "Saved Pro" });
+    await screen.findByRole("option", { name: "Select a saved source" });
     await user.type(screen.getByLabelText("New source name"), "Separate Business");
     await user.click(screen.getByRole("button", { name: "Save source" }));
     expect(apiMocks.createSource).toHaveBeenCalledWith("Separate Business", expect.any(AbortSignal));
     await waitFor(() => expect(screen.getByLabelText("Saved OpenAI import source")).toHaveValue("new-source-id"));
+    expect(screen.getByRole("button", { name: "Choose Folder" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Choose File" })).toBeEnabled();
     const archive = new File(["zip"], "openai-export.zip", { type: "application/zip" });
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       { dataTransfer: { files: [archive] } }
     );
     expect(coordinator.start).toHaveBeenCalledWith(
@@ -316,7 +328,7 @@ describe("ChatGPTImportModal account export intake", () => {
     render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       { dataTransfer: { items: [{ webkitGetAsEntry: () => pendingRoot }], files: [] } },
     );
     expect(release).toBeDefined();
@@ -370,7 +382,7 @@ describe("ChatGPTImportModal account export intake", () => {
 
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -399,7 +411,7 @@ describe("ChatGPTImportModal account export intake", () => {
     // submission seam — not a separate endpoint or component.
     await user.click(screen.getByTestId("account-import-source-anthropic"));
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -415,7 +427,7 @@ describe("ChatGPTImportModal account export intake", () => {
     await user.click(screen.getByTestId("account-import-source-openai"));
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -441,7 +453,7 @@ describe("ChatGPTImportModal account export intake", () => {
     );
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -499,7 +511,7 @@ describe("ChatGPTImportModal account export intake", () => {
 
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       {
         dataTransfer: {
           items: [{ webkitGetAsEntry: () => root }],
@@ -552,7 +564,7 @@ describe("ChatGPTImportModal account export intake", () => {
 
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       { dataTransfer: { files: [archive] } }
     );
 
@@ -575,7 +587,7 @@ describe("ChatGPTImportModal account export intake", () => {
 
     await selectSavedOpenAISource();
     fireEvent.drop(
-      screen.getByText(/Drop the complete export folder/).closest("div.rounded-xl")!,
+      screen.getByRole("region", { name: "2. Add the export" }),
       { dataTransfer: { items: [{ webkitGetAsEntry: () => root }], files: [] } }
     );
 
