@@ -47,6 +47,15 @@ from guardian.core.db import (
 from guardian.core.hosted_room_completion_context import (
     validate_hosted_room_completion_context,
 )
+from guardian.core.imported_message_provenance import (
+    IMPORTED_CUSTODY_FIELD,
+    IMPORTED_ORIGIN_KEY,
+    OPENAI_SAVED_SOURCE_CUSTODY,
+    ImportedOriginAssertion,
+    build_openai_origin_assertion,
+    coherent_openai_message,
+)
+from guardian.core.openai_import_routing import OpenAIImportPlacementConflict
 from guardian.core.project_memory_policy import (
     ProjectMemoryPolicy,
     ProjectMemoryPolicyError,
@@ -129,6 +138,15 @@ def _clean_optional_model_kind(value: Any) -> str | None:
     if clean in {"chat", "vision_chat", "utility"}:
         return clean
     return None
+
+
+@dataclass(frozen=True)
+class _SavedOpenAIImport:
+    connection: Any
+    thread_id: int
+    user_id: str
+    source_id: str
+    conversation_id: str
 
 
 class _BorrowedConversationConnection:
@@ -599,14 +617,18 @@ class PgDB(ChatDB):
         if openai_import_source_id is not None and (
             canonical_origin != "openai" or project_id is None
         ):
-            raise ValueError("Scoped OpenAI import requires OpenAI origin and an explicit Project")
+            raise ValueError(
+                "Scoped OpenAI import requires OpenAI origin and an explicit Project"
+            )
         project_id = resolve_project_id_or_default(
             self, project_id, logger=logging.getLogger(__name__)
         )
         with self._connect() as conn:
             try:
                 with conn.cursor() as cur:
-                    source_columns = ", openai_import_source_id" if openai_import_source_id else ""
+                    source_columns = (
+                        ", openai_import_source_id" if openai_import_source_id else ""
+                    )
                     source_values = ", %s" if openai_import_source_id else ""
                     cur.execute(
                         f"""
@@ -635,7 +657,11 @@ class PgDB(ChatDB):
                             _to_json(metadata),
                             active_profile_id,
                             canonical_origin,
-                            *((openai_import_source_id,) if openai_import_source_id else ()),
+                            *(
+                                (openai_import_source_id,)
+                                if openai_import_source_id
+                                else ()
+                            ),
                         ),
                     )
                     row = cur.fetchone()
@@ -1526,15 +1552,13 @@ class PgDB(ChatDB):
         """Return every Music Project's musical state."""
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
+                cur.execute("""
                     SELECT project_id, bpm, musical_key, musical_mode, bars,
                            time_signature, length_seconds, library_path,
                            current_spec, created_at, updated_at
                     FROM music_projects
                     ORDER BY updated_at DESC
-                    """
-                )
+                    """)
                 return [dict(row) for row in cur.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1896,6 +1920,110 @@ class PgDB(ChatDB):
             extra_meta=extra_meta,
         )
 
+    def require_saved_openai_import(
+        self,
+        *,
+        thread_id: int,
+        user_id: str,
+        source_id: str,
+        job_id: str,
+        conversation_id: str,
+    ) -> _SavedOpenAIImport:
+        """Lock the admitted job, bound thread, source and active Project."""
+        transaction = self._conversation_connection.get()
+        if transaction is None:
+            raise OpenAIImportPlacementConflict("Saved import transaction required")
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.user_id, p.description
+                FROM chat_threads t
+                JOIN openai_import_sources s ON s.id = t.openai_import_source_id
+                                           AND s.user_id = t.user_id
+                JOIN projects p ON p.id = t.project_id AND p.user_id = t.user_id
+                JOIN openai_account_import_jobs j ON j.openai_import_source_id = s.id
+                                                 AND j.user_id = s.user_id
+                WHERE j.id = %s AND j.status = 'running' AND j.source_system = 'openai'
+                  AND t.id = %s AND t.user_id = %s AND s.id = %s
+                  AND t.origin_system = 'openai' AND p.archived_at IS NULL
+                  AND (t.metadata->>'source_thread_id' IS NULL
+                       OR t.metadata->>'source_thread_id' = %s)
+                FOR UPDATE OF t
+                FOR SHARE OF s, p, j
+                """,
+                (job_id, thread_id, user_id, source_id, conversation_id),
+            )
+            project = cur.fetchone()
+            if project is not None:
+                cur.execute(
+                    """
+                    SELECT 1 FROM chat_messages
+                    WHERE thread_id = %s
+                      AND (user_id <> %s OR (
+                        extra_meta->>'source_thread_id' IS NOT NULL
+                        AND extra_meta->>'source_thread_id' <> %s
+                      ))
+                    LIMIT 1
+                    """,
+                    (thread_id, user_id, conversation_id),
+                )
+                if cur.fetchone() is not None:
+                    raise OpenAIImportPlacementConflict(
+                        "OpenAI thread conversation lineage conflicts"
+                    )
+        if (
+            project is None
+            or classify_project_ownership(project).has_authority_conflict
+        ):
+            raise OpenAIImportPlacementConflict(
+                "Saved OpenAI import authority is unavailable"
+            )
+        return _SavedOpenAIImport(
+            transaction, thread_id, user_id, source_id, conversation_id
+        )
+
+    def create_imported_openai_message(
+        self,
+        *,
+        binding: _SavedOpenAIImport,
+        record: dict[str, Any],
+        metadata: dict[str, Any],
+    ) -> int:
+        """Insert normalized content and the internally constructed witness together."""
+        transaction = self._conversation_connection.get()
+        if transaction is None or binding.connection is not transaction:
+            raise OpenAIImportPlacementConflict("Saved import transaction required")
+        assertion = build_openai_origin_assertion(
+            record,
+            source_id=binding.source_id,
+            conversation_id=binding.conversation_id,
+            acquired_at=record["imported_at"],
+        )
+        if (
+            IMPORTED_ORIGIN_KEY in metadata
+            or IMPORTED_CUSTODY_FIELD in metadata
+            or contains_reserved_origin(metadata)
+            or NATIVE_ORIGIN_CUSTODY_FIELD in metadata
+            or metadata.get("origin") != "chatgpt_import"
+            or metadata.get("source_thread_id") != binding.conversation_id
+            or metadata.get("source_message_id") != record["source_message_id"]
+            or (
+                assertion is not None
+                and not coherent_openai_message(metadata, assertion, record["role"])
+            )
+        ):
+            raise OpenAIImportPlacementConflict("Conflicting OpenAI message lineage")
+        return self._insert_message(
+            binding.thread_id,
+            record["role"],
+            record["content"],
+            created_at=record["source_created_at"].isoformat(),
+            user_id=binding.user_id,
+            extra_meta=metadata,
+            imported_creation=assertion,
+            event_at=record["source_created_at"].isoformat(),
+        )
+
     def _insert_message(
         self,
         thread_id: int,
@@ -1908,6 +2036,8 @@ class PgDB(ChatDB):
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
         native_creation: _NativeMessageCreation | None = None,
+        imported_creation: ImportedOriginAssertion | None = None,
+        event_at: str | None = None,
     ) -> int:
         """Persist content, description and any backend-created custody together."""
         validate_message_provenance(
@@ -1918,6 +2048,8 @@ class PgDB(ChatDB):
         protected_extra_meta = apply_native_origin_assertion(
             extra_meta, native_creation.assertion if native_creation else None
         )
+        if imported_creation is not None:
+            protected_extra_meta[IMPORTED_ORIGIN_KEY] = imported_creation.as_metadata()
         columns = [
             "thread_id",
             "user_id",
@@ -1942,6 +2074,12 @@ class PgDB(ChatDB):
         if native_creation is not None and native_creation.custody is not None:
             columns.append("native_origin_custody")
             values.append(native_creation.custody)
+        if imported_creation is not None:
+            columns.append(IMPORTED_CUSTODY_FIELD)
+            values.append(OPENAI_SAVED_SOURCE_CUSTODY)
+        if event_at is not None:
+            columns.append("event_at")
+            values.append(event_at)
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -2706,8 +2844,7 @@ class PgDB(ChatDB):
             # rows in Python. ``->>`` yields the JSON scalar as text, which
             # matches both numeric and string encodings of the thread id.
             thread_fact_ids = select(PersonalFactEvidence.fact_id).where(
-                PersonalFactEvidence.evidence_meta["thread_id"].astext
-                == str(thread_id)
+                PersonalFactEvidence.evidence_meta["thread_id"].astext == str(thread_id)
             )
             query = query.filter(PersonalFact.id.in_(thread_fact_ids))
         return query
@@ -3920,7 +4057,10 @@ class PgDB(ChatDB):
         )
 
     def restore_account_export_openai_import_sources(
-        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection,
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        conn: psycopg.Connection,
     ) -> dict[str, int]:
         return self._restore_account_export_rows(
             table_name="openai_import_sources",
@@ -3931,7 +4071,10 @@ class PgDB(ChatDB):
         )
 
     def restore_account_export_openai_import_project_groups(
-        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection,
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        conn: psycopg.Connection,
     ) -> dict[str, int]:
         imported = 0
         with conn.cursor() as cur:
@@ -3960,10 +4103,14 @@ class PgDB(ChatDB):
                 )
                 existing = cur.fetchone()
                 if existing is None or existing["project_id"] != row["project_id"]:
-                    raise ValueError("OpenAI import group conflicts with existing Project binding")
+                    raise ValueError(
+                        "OpenAI import group conflicts with existing Project binding"
+                    )
         return {
-            "imported": imported, "skipped": len(rows) - imported,
-            "failed": 0, "unresolved": 0,
+            "imported": imported,
+            "skipped": len(rows) - imported,
+            "failed": 0,
+            "unresolved": 0,
         }
 
     def restore_account_export_chat_threads(
@@ -4055,6 +4202,8 @@ class PgDB(ChatDB):
         )
         for index, row in enumerate(rows):
             data = dict(row or {})
+            if data.get(IMPORTED_CUSTODY_FIELD) is not None:
+                raise ValueError("Restore cannot supply imported origin custody")
             if data.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None:
                 raise ValueError("Restore cannot supply native origin custody")
             meta = _normalize_export_json_field(data.get("extra_meta"))
@@ -5862,10 +6011,12 @@ def fetch_account_export_bundle_for_user(
 
             custody_column = (
                 ", CASE WHEN user_id = %s THEN native_origin_custody END AS native_origin_custody"
+                ", CASE WHEN user_id = %s THEN to_jsonb(chat_messages)->>'imported_origin_custody'"
+                " END AS imported_origin_custody"
                 if read_native_origin_custody
                 else ""
             )
-            custody_params = (user_id,) if read_native_origin_custody else ()
+            custody_params = (user_id, user_id) if read_native_origin_custody else ()
             bundles["chat_messages"] = (
                 _export_rows(
                     cur,
@@ -6410,9 +6561,7 @@ def fetch_account_export_bundle_for_user(
                     if project_scope
                     else []
                 )
-                _require_canonical_project_ownership(
-                    bundles["projects"], owner=user_id
-                )
+                _require_canonical_project_ownership(bundles["projects"], owner=user_id)
 
             return bundles
     finally:

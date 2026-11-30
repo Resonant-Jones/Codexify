@@ -23,14 +23,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Callable, Iterator
 
+from backend.rag.import_checkpoint import (
+    ImportCheckpointManager,
+    resolve_checkpoint_path,
+)
 from backend.rag.openai_export_adapter import (
     OpenAIExportDetector,
     OpenAILegacyExportAdapter,
     OpenAIShardedExportAdapter,
-)
-from backend.rag.import_checkpoint import (
-    ImportCheckpointManager,
-    resolve_checkpoint_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -131,9 +131,7 @@ def _count_messages_in_conversation(conv: dict[str, Any]) -> int:
     if isinstance(mapping, dict):
         count = 0
         for node in mapping.values():
-            if isinstance(node, dict) and isinstance(
-                node.get("message"), dict
-            ):
+            if isinstance(node, dict) and isinstance(node.get("message"), dict):
                 count += 1
         return count
 
@@ -169,9 +167,7 @@ def _confirmed_conversation_counts(
 
     chatlog_db = dependencies.chatlog_db or dependencies.init_database()
     if chatlog_db is None:
-        raise RuntimeError(
-            "Conversation commit verification database is unavailable"
-        )
+        raise RuntimeError("Conversation commit verification database is unavailable")
 
     # Focused importer tests use an in-memory chatlog facade. Confirm against
     # its thread metadata without weakening the production Postgres check.
@@ -179,7 +175,8 @@ def _confirmed_conversation_counts(
     messages = getattr(chatlog_db, "messages", None)
     if (
         openai_import_source_id is None
-        and isinstance(threads, dict) and isinstance(messages, list)
+        and isinstance(threads, dict)
+        and isinstance(messages, list)
     ):
         confirmed: dict[str, int] = {}
         for thread_id, thread in threads.items():
@@ -200,9 +197,7 @@ def _confirmed_conversation_counts(
         return confirmed
 
     if not hasattr(chatlog_db, "_connect"):
-        raise RuntimeError(
-            "Conversation commit verification database is unavailable"
-        )
+        raise RuntimeError("Conversation commit verification database is unavailable")
     try:
         with chatlog_db._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -246,14 +241,8 @@ def _extract_messages_from_conversation(
             if not isinstance(msg, dict):
                 continue
             content = msg.get("content", {})
-            parts = (
-                content.get("parts", [])
-                if isinstance(content, dict)
-                else []
-            )
-            text = "\n".join(
-                str(p) for p in (parts if isinstance(parts, list) else [])
-            )
+            parts = content.get("parts", []) if isinstance(content, dict) else []
+            text = "\n".join(str(p) for p in (parts if isinstance(parts, list) else []))
             if not text:
                 continue
             create_time = msg.get("create_time")
@@ -271,11 +260,7 @@ def _extract_messages_from_conversation(
         for raw in raw_messages:
             if not isinstance(raw, dict):
                 continue
-            msg = (
-                raw.get("message")
-                if isinstance(raw.get("message"), dict)
-                else raw
-            )
+            msg = raw.get("message") if isinstance(raw.get("message"), dict) else raw
             content = msg.get("content", "")
             if isinstance(content, dict):
                 parts = content.get("parts", [])
@@ -385,18 +370,24 @@ def _conversation_spool(
                 "create_key REAL, update_key REAL, payload TEXT NOT NULL)"
             )
             source = adapter.iter_conversations(
-                inventory, scratch_dir=Path(scratch),
+                inventory,
+                scratch_dir=Path(scratch),
                 **({"preserve_duplicates": True} if verify_group_evidence else {}),
             )
             seen_groups: dict[str, tuple[int, str | None | object]] = {}
             unresolved = object()
             from guardian.core.openai_import_routing import (
-                UnresolvedOpenAIGroup, classify_openai_group,
+                UnresolvedOpenAIGroup,
+                classify_openai_group,
             )
 
             for ordinal, conversation in enumerate(source):
                 if verify_group_evidence:
-                    source_id = str(conversation.get("conversation_id") or conversation.get("id") or "")
+                    source_id = str(
+                        conversation.get("conversation_id")
+                        or conversation.get("id")
+                        or ""
+                    )
                     if source_id:
                         try:
                             group = classify_openai_group(conversation)
@@ -414,16 +405,22 @@ def _conversation_spool(
                                 first.pop("conversation_template_id", None)
                                 db.execute(
                                     "UPDATE conversations SET payload = ? WHERE ordinal = ?",
-                                    (json.dumps(first, ensure_ascii=False), first_ordinal),
+                                    (
+                                        json.dumps(first, ensure_ascii=False),
+                                        first_ordinal,
+                                    ),
                                 )
                                 seen_groups[source_id] = (first_ordinal, unresolved)
                             continue
                         seen_groups[source_id] = (ordinal, group)
                 db.execute(
                     "INSERT INTO conversations VALUES (?, ?, ?, ?)",
-                    (ordinal, _source_timestamp(conversation, "create_time"),
-                     _source_timestamp(conversation, "update_time"),
-                     json.dumps(conversation, ensure_ascii=False)),
+                    (
+                        ordinal,
+                        _source_timestamp(conversation, "create_time"),
+                        _source_timestamp(conversation, "update_time"),
+                        json.dumps(conversation, ensure_ascii=False),
+                    ),
                 )
             db.execute(
                 "CREATE INDEX conversations_created ON conversations(create_key, ordinal)"
@@ -441,9 +438,7 @@ def _ordered_rows(db: sqlite3.Connection, order: str) -> sqlite3.Cursor:
         clause = "create_key ASC, ordinal ASC"
     else:
         clause = "ordinal ASC"
-    return db.execute(
-        f"SELECT ordinal, payload FROM conversations ORDER BY {clause}"
-    )
+    return db.execute(f"SELECT ordinal, payload FROM conversations ORDER BY {clause}")
 
 
 def import_openai_export_conversations(
@@ -464,6 +459,7 @@ def import_openai_export_conversations(
     completed_conversation_ids: set[str] | None = None,
     openai_import_source_id: str | None = None,
     on_batch_committed: Callable[[dict[str, Any]], None] | None = None,
+    openai_import_job_id: str | None = None,
 ) -> ImportDiagnostics:
     """Import OpenAI export conversations into Codexify chat tables.
 
@@ -525,9 +521,7 @@ def import_openai_export_conversations(
         return diagnostics
 
     diagnostics.export_format = inventory.detected_format
-    diagnostics.parse_failures = sum(
-        1 for f in inventory.files if not f.parse_success
-    )
+    diagnostics.parse_failures = sum(1 for f in inventory.files if not f.parse_success)
 
     # --- Extract conversations ---
     adapter: OpenAILegacyExportAdapter | OpenAIShardedExportAdapter
@@ -547,7 +541,9 @@ def import_openai_export_conversations(
 
     try:
         with _conversation_spool(
-            adapter, inventory, diag_dir,
+            adapter,
+            inventory,
+            diag_dir,
             verify_group_evidence=openai_import_source_id is not None,
         ) as db:
             diagnostics.conversations_discovered = db.execute(
@@ -559,22 +555,32 @@ def import_openai_export_conversations(
             latest: float | None = None
             for ordinal, payload in _ordered_rows(db, order):
                 conv = json.loads(payload)
-                conversation_id = str(conv.get("conversation_id") or conv.get("id") or "")
+                conversation_id = str(
+                    conv.get("conversation_id") or conv.get("id") or ""
+                )
                 if title_contains and not _matches_title_filter(conv, title_contains):
                     diagnostics.conversations_skipped_title += 1
-                    diagnostics.skipped_records.append({
-                        "conversation_id": conversation_id,
-                        "title": str(conv.get("title", ""))[:100],
-                        "reason": f"title_does_not_contain:{title_contains}",
-                    })
+                    diagnostics.skipped_records.append(
+                        {
+                            "conversation_id": conversation_id,
+                            "title": str(conv.get("title", ""))[:100],
+                            "reason": f"title_does_not_contain:{title_contains}",
+                        }
+                    )
                     continue
-                if limit is not None and limit > 0 and diagnostics.conversations_accepted >= limit:
+                if (
+                    limit is not None
+                    and limit > 0
+                    and diagnostics.conversations_accepted >= limit
+                ):
                     diagnostics.conversations_skipped_limit += 1
-                    diagnostics.skipped_records.append({
-                        "conversation_id": conversation_id,
-                        "title": str(conv.get("title", ""))[:100],
-                        "reason": "limit_exceeded",
-                    })
+                    diagnostics.skipped_records.append(
+                        {
+                            "conversation_id": conversation_id,
+                            "title": str(conv.get("title", ""))[:100],
+                            "reason": "limit_exceeded",
+                        }
+                    )
                     continue
                 db.execute(
                     "INSERT INTO selected VALUES (?, ?)",
@@ -596,6 +602,7 @@ def import_openai_export_conversations(
                 ).isoformat()
 
             if not dry_run and diagnostics.conversations_accepted:
+
                 def selected_conversations() -> Iterator[dict[str, Any]]:
                     for (payload,) in db.execute(
                         "SELECT c.payload FROM selected s JOIN conversations c "
@@ -614,10 +621,20 @@ def import_openai_export_conversations(
                         batch_size=max(1, batch_conversations),
                         disable_personal_facts=disable_personal_facts,
                         messages_only=messages_only,
-                        completed_conversation_ids=set(completed_conversation_ids or ()),
+                        completed_conversation_ids=set(
+                            completed_conversation_ids or ()
+                        ),
                         on_batch_committed=on_batch_committed,
-                        **({"openai_import_source_id": openai_import_source_id}
-                           if openai_import_source_id is not None else {}),
+                        **(
+                            {"openai_import_job_id": openai_import_job_id}
+                            if openai_import_job_id is not None
+                            else {}
+                        ),
+                        **(
+                            {"openai_import_source_id": openai_import_source_id}
+                            if openai_import_source_id is not None
+                            else {}
+                        ),
                     )
                 except Exception as exc:
                     diagnostics.errors.append(f"Import failed: {exc}")
@@ -664,6 +681,7 @@ def _import_with_checkpoints(
     completed_conversation_ids: set[str],
     on_batch_committed: Callable[[dict[str, Any]], None] | None,
     openai_import_source_id: str | None = None,
+    openai_import_job_id: str | None = None,
 ) -> None:
     """Import conversations in bounded batches with checkpointing."""
     batch_count = (total + batch_size - 1) // batch_size
@@ -678,9 +696,7 @@ def _import_with_checkpoints(
         # Filter out already-completed conversations when resuming
         pending: list[dict[str, Any]] = []
         for conv in batch:
-            conv_id = str(
-                conv.get("conversation_id") or conv.get("id") or ""
-            )
+            conv_id = str(conv.get("conversation_id") or conv.get("id") or "")
             if conv_id in completed_conversation_ids or ckpt.is_completed(conv_id):
                 diagnostics.conversations_skipped_checkpoint += 1
                 continue
@@ -701,8 +717,11 @@ def _import_with_checkpoints(
             len(pending),
         )
 
-        source_scope = ({"openai_import_source_id": openai_import_source_id}
-                        if openai_import_source_id is not None else {})
+        source_scope = (
+            {"openai_import_source_id": openai_import_source_id}
+            if openai_import_source_id is not None
+            else {}
+        )
         # Import the batch
         batch_stats = _import_conversation_batch(
             conversations=pending,
@@ -710,6 +729,11 @@ def _import_with_checkpoints(
             embedding_mode=embedding_mode,
             disable_personal_facts=disable_personal_facts,
             messages_only=messages_only,
+            **(
+                {"openai_import_job_id": openai_import_job_id}
+                if openai_import_job_id is not None
+                else {}
+            ),
             **source_scope,
         )
 
@@ -742,9 +766,7 @@ def _import_with_checkpoints(
 
         # Mark each confirmed conversation in the local diagnostic checkpoint.
         for conv in pending:
-            conv_id = str(
-                conv.get("conversation_id") or conv.get("id") or ""
-            )
+            conv_id = str(conv.get("conversation_id") or conv.get("id") or "")
             if conv_id not in committed_counts:
                 continue
             msg_count = _count_messages_in_conversation(conv)
@@ -757,9 +779,7 @@ def _import_with_checkpoints(
                     messages_imported=msg_count,
                 )
             except Exception as exc:
-                logger.warning(
-                    "Failed to write checkpoint for %s: %s", conv_id, exc
-                )
+                logger.warning("Failed to write checkpoint for %s: %s", conv_id, exc)
 
         if on_batch_committed is not None:
             on_batch_committed(
@@ -775,26 +795,26 @@ def _import_with_checkpoints(
                         for value in committed_ids
                     ],
                     "skipped_conversation_ids": skipped_ids,
-                    **({"unresolved_grouping_ids": sorted(unresolved)}
-                       if openai_import_source_id is not None else {}),
-                    "threads_imported": int(
-                        batch_stats.get("threads_imported", 0)
+                    **(
+                        {"unresolved_grouping_ids": sorted(unresolved)}
+                        if openai_import_source_id is not None
+                        else {}
                     ),
-                    "messages_imported": int(
-                        batch_stats.get("messages_imported", 0)
-                    ),
+                    "threads_imported": int(batch_stats.get("threads_imported", 0)),
+                    "messages_imported": int(batch_stats.get("messages_imported", 0)),
                 }
             )
-        completed_conversation_ids.update(
-            value for value in attempted_ids if value
-        )
+        completed_conversation_ids.update(value for value in attempted_ids if value)
         if skipped_ids:
             diagnostics.conversations_failed += len(skipped_ids)
             diagnostics.skipped_records.extend(
                 {
                     "conversation_id": value,
-                    "reason": "openai_project_membership_unresolved"
-                    if value in unresolved else "not_confirmed_after_ingestion",
+                    "reason": (
+                        "openai_project_membership_unresolved"
+                        if value in unresolved
+                        else "not_confirmed_after_ingestion"
+                    ),
                 }
                 for value in skipped_ids
             )
@@ -821,6 +841,7 @@ def _import_conversation_batch(
     disable_personal_facts: bool,
     messages_only: bool,
     openai_import_source_id: str | None = None,
+    openai_import_job_id: str | None = None,
 ) -> dict[str, Any]:
     """Import a single batch of conversations with short transactions.
 
@@ -866,11 +887,7 @@ def _import_conversation_batch(
                 else name
             )
             existing = next(
-                (
-                    project
-                    for project in owned
-                    if project.get("name") == scoped_name
-                ),
+                (project for project in owned if project.get("name") == scoped_name),
                 None,
             )
             if existing is not None:
@@ -906,16 +923,22 @@ def _import_conversation_batch(
                 user_id=user_id,
                 embedding_mode=effective_embedding,
                 disable_personal_facts=disable_personal_facts,
-                **({"openai_import_source_id": openai_import_source_id}
-                   if openai_import_source_id is not None else {}),
+                **(
+                    {"openai_import_job_id": openai_import_job_id}
+                    if openai_import_job_id is not None
+                    else {}
+                ),
+                **(
+                    {"openai_import_source_id": openai_import_source_id}
+                    if openai_import_source_id is not None
+                    else {}
+                ),
             )
         finally:
             dependencies.chatlog_db = previous
 
 
-def _write_diagnostics(
-    diagnostics: ImportDiagnostics, diag_dir: Path
-) -> None:
+def _write_diagnostics(diagnostics: ImportDiagnostics, diag_dir: Path) -> None:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     json_path = diag_dir / f"import_diagnostics_{ts}.json"
     json_path.write_text(

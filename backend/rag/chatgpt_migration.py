@@ -32,12 +32,10 @@ _FILTERED_CONTENT_TYPES = {
 }
 _TRUTHY = {"1", "true", "yes", "on"}
 _IMPORT_EMBEDDINGS_ENABLED = (
-    os.getenv("CODEXIFY_CHATGPT_IMPORT_EMBEDDINGS", "1").strip().lower()
-    in _TRUTHY
+    os.getenv("CODEXIFY_CHATGPT_IMPORT_EMBEDDINGS", "1").strip().lower() in _TRUTHY
 )
 _IMPORT_EMBED_ISOLATED = (
-    os.getenv("CODEXIFY_CHATGPT_IMPORT_EMBED_ISOLATED", "1").strip().lower()
-    in _TRUTHY
+    os.getenv("CODEXIFY_CHATGPT_IMPORT_EMBED_ISOLATED", "1").strip().lower() in _TRUTHY
 )
 _MAX_EMBED_TEXT_CHARS = int(
     os.getenv("CODEXIFY_CHATGPT_IMPORT_MAX_EMBED_TEXT_CHARS", "24000")
@@ -177,11 +175,7 @@ def _extract_claude_text_content(content: Any) -> str:
                 tool_name = _coerce_string(
                     part.get("name") or part.get("tool_name") or "tool"
                 )
-                text = (
-                    part.get("text")
-                    or part.get("content")
-                    or part.get("result")
-                )
+                text = part.get("text") or part.get("content") or part.get("result")
                 if isinstance(text, str) and text.strip():
                     rendered.append(f"[{tool_name}]\n{text.strip()}")
                 else:
@@ -282,9 +276,7 @@ def _validate_claude_export_payload(data: Any) -> List[Dict[str, Any]]:
         for key in ("conversations", "threads", "chats", "data"):
             nested = data.get(key)
             if isinstance(nested, list):
-                conversations = [
-                    item for item in nested if isinstance(item, dict)
-                ]
+                conversations = [item for item in nested if isinstance(item, dict)]
                 if conversations:
                     break
         if not conversations and _collect_claude_messages_from_container(data):
@@ -458,7 +450,9 @@ def _ingest_canonical_messages(**kwargs) -> Tuple[int, int]:
             and getattr(getattr(exc, "diag", None), "constraint_name", None)
             == "uq_chat_messages_source_thread_message"
         ):
-            from guardian.core.openai_import_routing import OpenAIImportPlacementConflict
+            from guardian.core.openai_import_routing import (
+                OpenAIImportPlacementConflict,
+            )
 
             raise OpenAIImportPlacementConflict(
                 "OpenAI source conversation/message identity conflicts with an existing import"
@@ -476,7 +470,9 @@ def _ingest_canonical_messages(**kwargs) -> Tuple[int, int]:
                 require_message_db_id=require_message_db_id,
             )
         except Exception as exc:
-            logger.warning("Failed to persist imported personal fact candidates: %s", exc)
+            logger.warning(
+                "Failed to persist imported personal fact candidates: %s", exc
+            )
     return result
 
 
@@ -501,9 +497,12 @@ def _write_canonical_messages(
     disable_personal_facts: bool = False,
     origin_system: str | None = None,
     openai_import_source_id: str | None = None,
+    openai_import_job_id: str | None = None,
     openai_group_id: str | None = None,
     placement_stats: dict[str, int] | None = None,
-    pending_facts: List[Tuple[Dict[str, Any], List[Dict[str, Any]], bool]] | None = None,
+    pending_facts: (
+        List[Tuple[Dict[str, Any], List[Dict[str, Any]], bool]] | None
+    ) = None,
 ) -> Tuple[int, int]:
     # Resolve the canonical conversation-origin token. The import_source
     # token is the legacy product label (e.g. ``"chatgpt"``, ``"claude"``);
@@ -519,8 +518,8 @@ def _write_canonical_messages(
         legacy = normalize_legacy_import_source(import_source)
         if legacy is None:
             raise ValueError(
-                f"_ingest_canonical_messages: unknown import_source={import_source!r}; "
-                "only legacy 'chatgpt'/'openai'/'claude'/'anthropic' tokens are "
+                f"_ingest_canonical_messages: unknown import_source={import_source!r}. "
+                "Only legacy 'chatgpt'/'openai'/'claude'/'anthropic' tokens are "
                 "recognized, or pass origin_system explicitly. New external "
                 "systems must extend the canonical registry."
             )
@@ -528,11 +527,26 @@ def _write_canonical_messages(
 
     from contextvars import ContextVar
 
+    from guardian.core.imported_message_provenance import (
+        IMPORTED_CUSTODY_FIELD,
+        IMPORTED_ORIGIN_KEY,
+        OPENAI_SAVED_SOURCE_CUSTODY,
+        build_openai_origin_assertion,
+        coherent_openai_message,
+        parse_imported_origin_assertion,
+    )
     from guardian.core.openai_import_routing import (
         OpenAIImportPlacementConflict,
         lock_openai_import_owner,
         resolve_openai_fresh_project,
     )
+
+    if openai_import_job_id is not None and (
+        canonical_origin != "openai" or openai_import_source_id is None
+    ):
+        raise OpenAIImportPlacementConflict(
+            "Saved import requires a selected OpenAI source"
+        )
 
     if canonical_origin == "openai" and (
         openai_import_source_id is not None
@@ -542,7 +556,8 @@ def _write_canonical_messages(
 
     source_scope = (
         {"openai_import_source_id": openai_import_source_id}
-        if openai_import_source_id is not None else {}
+        if openai_import_source_id is not None
+        else {}
     )
     thread_id = _find_existing_thread_for_source(
         chatlog_db,
@@ -553,6 +568,7 @@ def _write_canonical_messages(
     )
     threads_count = 0
     messages_count = 0
+    import_binding = None
 
     thread_updates: Dict[str, Any] = {
         "import_source": import_source,
@@ -576,7 +592,9 @@ def _write_canonical_messages(
                 group_id=openai_group_id,
             )
             if placement_stats is not None and openai_group_id is not None:
-                placement_stats["projects_created" if created else "projects_reused"] += 1
+                placement_stats[
+                    "projects_created" if created else "projects_reused"
+                ] += 1
         try:
             thread_record = chatlog_db.create_chat_thread(
                 user_id=user_id,
@@ -607,12 +625,30 @@ def _write_canonical_messages(
                     chatlog_db,
                     thread_id=thread_id_for_update,
                     updates=thread_updates,
-                    strict=callable(getattr(chatlog_db, "conversation_transaction", None)),
+                    strict=callable(
+                        getattr(chatlog_db, "conversation_transaction", None)
+                    ),
                 )
 
         thread_id = int(thread_record["id"])
         threads_count += 1
+        if openai_import_job_id is not None:
+            import_binding = chatlog_db.require_saved_openai_import(
+                thread_id=thread_id,
+                user_id=user_id,
+                source_id=openai_import_source_id,
+                job_id=openai_import_job_id,
+                conversation_id=source_thread_id,
+            )
     else:
+        if openai_import_job_id is not None:
+            import_binding = chatlog_db.require_saved_openai_import(
+                thread_id=thread_id,
+                user_id=user_id,
+                source_id=openai_import_source_id,
+                job_id=openai_import_job_id,
+                conversation_id=source_thread_id,
+            )
         _update_thread_metadata_best_effort(
             chatlog_db,
             thread_id=thread_id,
@@ -649,7 +685,55 @@ def _write_canonical_messages(
         if existing:
             mid = int(existing["id"])
             existing_meta = existing.get("extra_meta") or {}
+            if (
+                openai_import_source_id is not None
+                and existing.get("user_id") != user_id
+            ):
+                raise OpenAIImportPlacementConflict("OpenAI message owner conflicts")
+            if existing.get(IMPORTED_CUSTODY_FIELD) is not None:
+                stored = parse_imported_origin_assertion(
+                    existing_meta.get(IMPORTED_ORIGIN_KEY)
+                )
+                proposed = build_openai_origin_assertion(
+                    msg,
+                    source_id=openai_import_source_id,
+                    conversation_id=source_thread_id,
+                    acquired_at=msg["imported_at"],
+                )
+                if (
+                    existing[IMPORTED_CUSTODY_FIELD] != OPENAI_SAVED_SOURCE_CUSTODY
+                    or stored is None
+                    or proposed is None
+                    or not coherent_openai_message(
+                        existing_meta, stored, existing["role"]
+                    )
+                    or stored.source_id != proposed.source_id
+                    or stored.conversation_id != proposed.conversation_id
+                    or stored.external_id != proposed.external_id
+                    or stored.role != proposed.role
+                    or stored.content_sha256 != proposed.content_sha256
+                    or (
+                        stored.source_time_basis
+                        == proposed.source_time_basis
+                        != "acquisition"
+                        and stored.source_at != proposed.source_at
+                    )
+                    or stored.source_time_basis != proposed.source_time_basis
+                    or existing["content"] != msg["content"]
+                ):
+                    raise OpenAIImportPlacementConflict(
+                        "Witnessed OpenAI message replay conflicts"
+                    )
+                continue
             merged_meta = _merge_temporal_meta(existing_meta, temporal_meta)
+        elif import_binding is not None:
+            mid = chatlog_db.create_imported_openai_message(
+                binding=import_binding,
+                record=msg,
+                metadata=temporal_meta,
+            )
+            messages_count += 1
+            merged_meta = None
         else:
             mid = _create_message_with_fallback(
                 chatlog_db,
@@ -661,12 +745,13 @@ def _write_canonical_messages(
             messages_count += 1
             merged_meta = temporal_meta
 
-        _persist_temporal_metadata(
-            chatlog_db,
-            message_id=mid,
-            merged_meta=merged_meta,
-            source_created_at=msg["source_created_at"],
-        )
+        if merged_meta is not None:
+            _persist_temporal_metadata(
+                chatlog_db,
+                message_id=mid,
+                merged_meta=merged_meta,
+                source_created_at=msg["source_created_at"],
+            )
 
         existing_embedding_status = ""
         existing_embedding_queued_at = None
@@ -675,15 +760,13 @@ def _write_canonical_messages(
             existing_embedding_status = (
                 str(existing_meta.get("embedding_status") or "").strip().lower()
             )
-            existing_embedding_queued_at = existing_meta.get(
-                "embedding_queued_at"
-            )
-        should_queue_embedding = (
-            embedding_mode not in ("defer", "off")
-            and (not existing or (
+            existing_embedding_queued_at = existing_meta.get("embedding_queued_at")
+        should_queue_embedding = embedding_mode not in ("defer", "off") and (
+            not existing
+            or (
                 existing_embedding_status in {"", "failed"}
                 and not existing_embedding_queued_at
-            ))
+            )
         )
 
         if not disable_personal_facts:
@@ -703,7 +786,9 @@ def _write_canonical_messages(
                     )
                 if classified:
                     assert pending_facts is not None
-                    pending_facts.append(({**msg, "chatlog_message_id": mid}, classified, True))
+                    pending_facts.append(
+                        ({**msg, "chatlog_message_id": mid}, classified, True)
+                    )
 
         if should_queue_embedding:
             try:
@@ -719,9 +804,7 @@ def _write_canonical_messages(
                     "source_thread_id": msg["source_thread_id"],
                     "source_message_id": source_message_id,
                     "turn_index": msg["turn_index"],
-                    "source_created_at_inferred": msg[
-                        "source_created_at_inferred"
-                    ],
+                    "source_created_at_inferred": msg["source_created_at_inferred"],
                     "origin": msg["origin"],
                     "era": msg["era"],
                     "source": f"{import_source}_import",
@@ -1007,19 +1090,13 @@ def _fetch_retryable_chatgpt_embedding_items(
                         "role": row.get("role"),
                         "message_id": message_id,
                         "timestamp": timestamp,
-                        "source_thread_id": existing_meta.get(
-                            "source_thread_id"
-                        ),
+                        "source_thread_id": existing_meta.get("source_thread_id"),
                         "source_conversation_template_id": existing_meta.get(
                             "source_conversation_template_id"
                         ),
                         "source_gizmo_id": existing_meta.get("source_gizmo_id"),
-                        "source_gizmo_type": existing_meta.get(
-                            "source_gizmo_type"
-                        ),
-                        "source_message_id": existing_meta.get(
-                            "source_message_id"
-                        ),
+                        "source_gizmo_type": existing_meta.get("source_gizmo_type"),
+                        "source_message_id": existing_meta.get("source_message_id"),
                         "turn_index": existing_meta.get("turn_index"),
                         "source_created_at_inferred": existing_meta.get(
                             "source_created_at_inferred"
@@ -1061,9 +1138,7 @@ def _persist_chatgpt_embedding_attempt_outcome(
                     (message_id,),
                 )
                 row = cur.fetchone()
-                row_meta = (
-                    row.get("extra_meta") if isinstance(row, dict) else {}
-                )
+                row_meta = row.get("extra_meta") if isinstance(row, dict) else {}
                 extra_meta = dict(row_meta or {})
 
                 attempts = extra_meta.get("embedding_attempts")
@@ -1155,12 +1230,8 @@ def _process_chatgpt_embedding_batches(
             operation=operation,
             batch_index=batch_index,
             batch_total=batch_total,
-            candidate_count=int(
-                batch_diagnostics.get("embedding_candidates", 0)
-            ),
-            persisted_count=int(
-                batch_diagnostics.get("embeddings_persisted", 0)
-            ),
+            candidate_count=int(batch_diagnostics.get("embedding_candidates", 0)),
+            persisted_count=int(batch_diagnostics.get("embeddings_persisted", 0)),
             failed_count=int(batch_diagnostics.get("embeddings_failed", 0)),
             elapsed_ms=elapsed_ms,
             failure_class=batch_diagnostics.get("failure_class"),
@@ -1176,9 +1247,7 @@ def _process_chatgpt_embedding_batches(
             batch_diagnostics.get("embeddings_failed", 0)
         )
 
-    diagnostics["embedding_coverage_degraded"] = (
-        diagnostics["embeddings_failed"] > 0
-    )
+    diagnostics["embedding_coverage_degraded"] = diagnostics["embeddings_failed"] > 0
     return diagnostics
 
 
@@ -1255,9 +1324,7 @@ def _build_import_grouping_metadata(
             else:
                 metadata[key] = json.loads(json.dumps(value, default=str))
 
-    template_id = _normalize_template_id(
-        conversation.get("conversation_template_id")
-    )
+    template_id = _normalize_template_id(conversation.get("conversation_template_id"))
     if template_id:
         metadata["source_conversation_template_id"] = template_id
 
@@ -1538,9 +1605,7 @@ def _map_role(raw_role: Any) -> Tuple[str, Optional[str]]:
     return "system", None
 
 
-def _resolve_active_node(
-    mapping: Dict[str, Any], current_node: Any
-) -> Optional[str]:
+def _resolve_active_node(mapping: Dict[str, Any], current_node: Any) -> Optional[str]:
     if isinstance(current_node, str) and current_node in mapping:
         return current_node
 
@@ -1573,9 +1638,7 @@ def _linearize_mainline(
     chain: List[Tuple[str, Dict[str, Any]]] = []
     seen: set[str] = set()
     node_id = active_node
-    while (
-        isinstance(node_id, str) and node_id in mapping and node_id not in seen
-    ):
+    while isinstance(node_id, str) and node_id in mapping and node_id not in seen:
         seen.add(node_id)
         node = mapping[node_id]
         if isinstance(node, dict):
@@ -1589,7 +1652,9 @@ def _linearize_mainline(
 
 
 def _find_existing_thread_for_source(
-    chatlog_db, user_id: str, source_thread_id: str,
+    chatlog_db,
+    user_id: str,
+    source_thread_id: str,
     origin_system: str | None = None,
     openai_import_source_id: str | None = None,
 ) -> Optional[int]:
@@ -1633,10 +1698,12 @@ def _find_existing_thread_for_source(
             rows = cur.fetchall()
         if not rows:
             return None
-        if any(row.get("import_source_id") != openai_import_source_id for row in rows) or (
-            openai_import_source_id is not None and len(rows) != 1
-        ):
-            from guardian.core.openai_import_routing import OpenAIImportPlacementConflict
+        if any(
+            row.get("import_source_id") != openai_import_source_id for row in rows
+        ) or (openai_import_source_id is not None and len(rows) != 1):
+            from guardian.core.openai_import_routing import (
+                OpenAIImportPlacementConflict,
+            )
 
             raise OpenAIImportPlacementConflict(
                 "OpenAI conversation already belongs to another import source or to a legacy import"
@@ -1651,7 +1718,9 @@ def _find_existing_thread_for_source(
                 (thread_id, user_id),
             )
             if cur.fetchone() is None:
-                from guardian.core.openai_import_routing import OpenAIImportPlacementConflict
+                from guardian.core.openai_import_routing import (
+                    OpenAIImportPlacementConflict,
+                )
 
                 raise OpenAIImportPlacementConflict(
                     "The existing OpenAI conversation is not in an active owned Project"
@@ -1667,12 +1736,14 @@ def _find_existing_message_for_source(
     with chatlog_db._connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, extra_meta
-            FROM chat_messages
+            SELECT id, extra_meta, content, role, to_jsonb(m)->>'user_id' AS user_id,
+                   to_jsonb(m)->>'imported_origin_custody' AS imported_origin_custody
+            FROM chat_messages m
             WHERE thread_id = %s
               AND extra_meta->>'source_message_id' = %s
             ORDER BY id ASC
             LIMIT 1
+            FOR SHARE
             """,
             (thread_id, source_message_id),
         )
@@ -1749,13 +1820,9 @@ def _build_raw_envelope(
     message: Dict[str, Any],
 ) -> Dict[str, Any]:
     metadata = (
-        message.get("metadata")
-        if isinstance(message.get("metadata"), dict)
-        else {}
+        message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
     )
-    content_type = (
-        str(content.get("content_type") or "").strip().lower() or None
-    )
+    content_type = str(content.get("content_type") or "").strip().lower() or None
     return {
         "author_role": raw_role or None,
         "content_type": content_type,
@@ -1787,9 +1854,7 @@ def _normalize_mainline_messages(
         author = message.get("author")
         if isinstance(author, dict):
             raw_role = (
-                str(author.get("role") or message.get("role") or "")
-                .strip()
-                .lower()
+                str(author.get("role") or message.get("role") or "").strip().lower()
             )
         else:
             raw_role = str(message.get("role") or "").strip().lower()
@@ -1816,13 +1881,9 @@ def _normalize_mainline_messages(
                     third_person_candidates = (
                         extract_personal_fact_candidates_third_person(temp_msg)
                     )
-                    model_editable_context_candidates.extend(
-                        third_person_candidates
-                    )
+                    model_editable_context_candidates.extend(third_person_candidates)
             filtered_count += 1
-            filtered_reasons[filter_reason] = (
-                filtered_reasons.get(filter_reason, 0) + 1
-            )
+            filtered_reasons[filter_reason] = filtered_reasons.get(filter_reason, 0) + 1
             continue
 
         canonical_text = _extract_canonical_content(
@@ -1838,29 +1899,31 @@ def _normalize_mainline_messages(
 
         create_time = message.get("create_time")
         message_created_at = _parse_export_timestamp(create_time)
+        source_time_basis = "message"
         source_created_at_inferred = False
         if not message_created_at:
             message_created_at = conversation_created_at
+            source_time_basis = "conversation"
         if not message_created_at:
             message_created_at = imported_at
             source_created_at_inferred = True
+            source_time_basis = "acquisition"
 
-        guardian_role, source_role_raw = _canonicalize_message_role(
-            raw_role, content
-        )
+        guardian_role, source_role_raw = _canonicalize_message_role(raw_role, content)
 
         messages.append(
             {
                 "role": guardian_role,
                 "content": canonical_text,
-                "content_type": str(content.get("content_type") or "")
-                .strip()
-                .lower(),
+                "content_type": str(content.get("content_type") or "").strip().lower(),
                 "source_created_at": message_created_at,
                 "source_created_at_inferred": source_created_at_inferred,
                 "imported_at": imported_at,
                 "source_thread_id": source_thread_id,
                 "source_message_id": str(node_id),
+                "mapping_node_record_id": node.get("id", node_id),
+                "source_is_internal": _is_user_system_message(message),
+                "source_time_basis": source_time_basis,
                 "turn_index": turn_index,
                 "source_role_raw": source_role_raw,
                 "raw_role": raw_role,
@@ -1898,9 +1961,7 @@ def _merge_thread_metadata(
                         summary[k] = v
                     elif isinstance(v, int) and isinstance(summary.get(k), int):
                         summary[k] = max(summary[k], v)
-                    elif isinstance(v, dict) and isinstance(
-                        summary.get(k), dict
-                    ):
+                    elif isinstance(v, dict) and isinstance(summary.get(k), dict):
                         merged_counts = dict(summary[k])
                         for rk, rv in v.items():
                             if isinstance(rv, int):
@@ -1925,9 +1986,7 @@ def _update_thread_metadata_best_effort(
 ) -> None:
     try:
         get_thread = getattr(chatlog_db, "get_chat_thread", None)
-        update_thread_metadata = getattr(
-            chatlog_db, "update_thread_metadata", None
-        )
+        update_thread_metadata = getattr(chatlog_db, "update_thread_metadata", None)
         if not callable(get_thread) or not callable(update_thread_metadata):
             return
         thread = get_thread(thread_id)
@@ -1977,6 +2036,7 @@ def ingest_chatgpt_conversation_records(
     embedding_mode: str = "enqueue",
     disable_personal_facts: bool = False,
     openai_import_source_id: str | None = None,
+    openai_import_job_id: str | None = None,
 ) -> Dict[str, Any]:
     """Ingest validated ChatGPT-shaped conversation records.
 
@@ -1992,6 +2052,8 @@ def ingest_chatgpt_conversation_records(
         raise ValueError(
             "ingest_chatgpt_conversation_records requires a valid user_id (got None or empty)"
         )
+    if openai_import_job_id is not None and openai_import_source_id is None:
+        raise ValueError("A saved import job requires its selected source")
 
     data = _validate_chatgpt_export_payload(data)
 
@@ -2016,7 +2078,8 @@ def ingest_chatgpt_conversation_records(
     placement_stats = {"projects_created": 0, "projects_reused": 0}
     unresolved_grouping_ids: list[str] = []
     imports_project_id = (
-        None if openai_import_source_id is not None
+        None
+        if openai_import_source_id is not None
         else int(_resolve_imports_project_id(chatlog_db))
     )
     pending_embed_items: List[Dict[str, Any]] = []
@@ -2026,9 +2089,7 @@ def ingest_chatgpt_conversation_records(
         writing_canonical = False
         try:
             if not user_id:
-                raise RuntimeError(
-                    "User identity lost during ChatGPT import loop"
-                )
+                raise RuntimeError("User identity lost during ChatGPT import loop")
 
             # Process messages
             mapping = conv.get("mapping", {})
@@ -2036,9 +2097,7 @@ def ingest_chatgpt_conversation_records(
                 logger.warning("Skipping conversation with non-dict mapping")
                 continue
 
-            source_thread_id = str(
-                conv.get("id") or conv.get("conversation_id") or ""
-            )
+            source_thread_id = str(conv.get("id") or conv.get("conversation_id") or "")
             conversation_created_at = _parse_export_timestamp(
                 conv.get("create_time")
             ) or _parse_export_timestamp(conv.get("update_time"))
@@ -2046,9 +2105,7 @@ def ingest_chatgpt_conversation_records(
             import_grouping_metadata = _build_import_grouping_metadata(conv)
 
             # Linearize canonical mainline (root -> active leaf).
-            mainline_nodes = _linearize_mainline(
-                mapping, conv.get("current_node")
-            )
+            mainline_nodes = _linearize_mainline(mapping, conv.get("current_node"))
             (
                 messages,
                 conv_filtered_count,
@@ -2080,6 +2137,7 @@ def ingest_chatgpt_conversation_records(
                     "openai_import_source_id": openai_import_source_id,
                     "openai_group_id": group_id,
                     "placement_stats": placement_stats,
+                    "openai_import_job_id": openai_import_job_id,
                 }
 
             writing_canonical = True
@@ -2141,8 +2199,11 @@ def ingest_chatgpt_conversation_records(
         "threads_imported": threads_count,
         "messages_imported": messages_count,
         **placement_stats,
-        **({"unresolved_grouping_ids": unresolved_grouping_ids}
-           if openai_import_source_id is not None else {}),
+        **(
+            {"unresolved_grouping_ids": unresolved_grouping_ids}
+            if openai_import_source_id is not None
+            else {}
+        ),
         "messages_filtered": messages_filtered,
         "embedding_candidates": embedding_diagnostics["embedding_candidates"],
         "embeddings_persisted": embedding_diagnostics["embeddings_persisted"],
@@ -2197,9 +2258,7 @@ def ingest_claude_export(
         writing_canonical = False
         try:
             if not user_id:
-                raise RuntimeError(
-                    "User identity lost during Claude import loop"
-                )
+                raise RuntimeError("User identity lost during Claude import loop")
 
             source_thread_id = _coerce_string(
                 conv.get("uuid")

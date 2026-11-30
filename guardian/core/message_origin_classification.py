@@ -53,7 +53,6 @@ from guardian.core.db import (
     RESERVED_MESSAGE_ORIGIN_VERSION,
 )
 
-
 # ---------------------------------------------------------------------------
 # Module-local classification vocabulary
 # ---------------------------------------------------------------------------
@@ -153,7 +152,10 @@ def _import_evidence_state(
 
     origin_value = str(extra_meta.get("origin") or "").strip().lower()
     positive = origin_value in IMPORT_ORIGIN_VALUES
-    lineage = any(key in extra_meta for key in IMPORT_LINEAGE_EVIDENCE_KEYS)
+    lineage = any(
+        key in extra_meta
+        for key in ("imported_message_origin", "imported_origin_custody")
+    ) or any(key in extra_meta for key in IMPORT_LINEAGE_EVIDENCE_KEYS)
     auxiliary = any(key in extra_meta for key in IMPORT_AUXILIARY_KEYS)
     return positive, lineage, auxiliary
 
@@ -172,6 +174,7 @@ def classify_message_origin(
     extra_meta: Any,
     *,
     native_origin_custody: str | None = None,
+    imported_origin_custody: str | None = None,
     role: str | None = None,
     trusted_native_witness: bool = False,
 ) -> MessageOrigin:
@@ -209,14 +212,12 @@ def classify_message_origin(
        import lineage without a positive marker — is ``unknown``.
     """
 
-    metadata: Mapping[str, Any] = (
-        extra_meta if isinstance(extra_meta, Mapping) else {}
-    )
+    metadata: Mapping[str, Any] = extra_meta if isinstance(extra_meta, Mapping) else {}
     assertion_state = _native_assertion_state(metadata)
-    positive_import, import_lineage, auxiliary_import = _import_evidence_state(
-        metadata
+    positive_import, import_lineage, auxiliary_import = _import_evidence_state(metadata)
+    has_import_evidence = (
+        positive_import or import_lineage or imported_origin_custody is not None
     )
-    has_import_evidence = positive_import or import_lineage
 
     if assertion_state == "invalid":
         return MessageOrigin(label=LABEL_UNKNOWN)
@@ -235,6 +236,26 @@ def classify_message_origin(
         assertion_state == "valid" or same_row_witness or exact_assistant_witness
     ):
         return MessageOrigin(label=LABEL_CONFLICTING)
+    if {
+        "imported_message_origin",
+        "imported_origin_custody",
+    } & metadata.keys() or imported_origin_custody is not None:
+        from guardian.core.imported_message_provenance import (
+            OPENAI_SAVED_SOURCE_CUSTODY,
+            coherent_openai_message,
+            parse_imported_origin_assertion,
+        )
+
+        assertion = parse_imported_origin_assertion(
+            metadata.get("imported_message_origin")
+        )
+        if (
+            imported_origin_custody not in (None, OPENAI_SAVED_SOURCE_CUSTODY)
+            or assertion is None
+            or not coherent_openai_message(metadata, assertion, role)
+        ):
+            return MessageOrigin(label=LABEL_UNKNOWN)
+        return MessageOrigin(label=LABEL_IMPORTED)
     if same_row_witness or exact_assistant_witness:
         # Only a durable same-row witness resolves the ordinary embedding field.
         # Other partial import indicators still withhold native eligibility.

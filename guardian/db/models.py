@@ -60,6 +60,9 @@ from guardian.core.capability_tokens import (
 from guardian.db.migrations.versions import (
     a9d7c2e4b601_accepted_chat_intent_revision as intent_schema,
 )
+from guardian.db.migrations.versions import (
+    d7a4e912c6b0_imported_message_origin_custody as imported_origin_schema,
+)
 from guardian.extensions.tokens import (
     CAPABILITY_ENTRY_PROVENANCE_CLASSES,
     CAPABILITY_REGISTRY_STATUSES,
@@ -1766,6 +1769,9 @@ class ChatMessage(Base):
     native_origin_custody: Mapped[str | None] = mapped_column(
         Text().evaluates_none(), nullable=True, deferred=True
     )
+    imported_origin_custody: Mapped[str | None] = mapped_column(
+        Text().evaluates_none(), nullable=True, deferred=True
+    )
 
     hosted_room_participant_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -1818,6 +1824,20 @@ native_origin_custody IS NULL OR COALESCE(
 
 # Keep explicit PostgreSQL metadata initialization consistent with Alembic.
 # PostgreSQL DDL stays off cloned metadata used by SQLite test fixtures.
+for _import_ddl in (
+    (
+        f"ALTER TABLE %(fullname)s ADD CONSTRAINT {imported_origin_schema.CHECK}"
+        f" CHECK ({imported_origin_schema.CHECK_SQL})"
+    ),
+    *imported_origin_schema.TRIGGER_DDL,
+):
+    event.listen(
+        ChatMessage.__table__,
+        "after_create",
+        DDL(_import_ddl).execute_if(dialect="postgresql"),
+    )
+
+
 event.listen(
     ChatMessage.__table__,
     "after_create",
