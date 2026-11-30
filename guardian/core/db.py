@@ -27,18 +27,13 @@ from guardian.core.project_lifecycle import (
     require_mutable_project_container,
     require_project_deletable,
 )
-from guardian.protocol_tokens import ErrorCode, TaskEventType
-from guardian.tasks.chat_deadline import (
-    AcceptedChatTaskDeadline,
-    parse_accepted_chat_task_deadline,
-)
 
 # Import ORM models
 from guardian.db.models import (
     AuditLog,
     Base,
-    ChatMessage,
     ChatCompletionAttempt,
+    ChatMessage,
     ChatThread,
     ConnectorConfig,
     ConnectorRun,
@@ -53,10 +48,16 @@ from guardian.db.models import (
     SyncJob,
     ThreadMove,
 )
+from guardian.protocol_tokens import ErrorCode, TaskEventType
+from guardian.tasks.chat_deadline import (
+    AcceptedChatTaskDeadline,
+    parse_accepted_chat_task_deadline,
+)
 
 
 class ChatToolCheckpointError(ValueError):
     """The accepted request cannot safely use the proposed tool decision."""
+
 
 @dataclass(frozen=True)
 class AuthoredChatTurn:
@@ -135,9 +136,7 @@ def find_conflicting_source_lineage(metadata: Any) -> list[str]:
     """Return the imported-source lineage keys present in ``metadata``."""
     if not isinstance(metadata, dict):
         return []
-    return sorted(
-        key for key in metadata if key in IMPORT_LINEAGE_METADATA_KEYS
-    )
+    return sorted(key for key in metadata if key in IMPORT_LINEAGE_METADATA_KEYS)
 
 
 def reject_native_origin_custody_claim(metadata: Any) -> None:
@@ -452,8 +451,10 @@ def freeze_chat_tool_decision(
     args_hash: str,
 ) -> dict[str, Any]:
     """Commit first-decision-wins identity before Command Bus dispatch."""
-    if not command_id or len(args_hash) != 64 or any(
-        c not in "0123456789abcdef" for c in args_hash
+    if (
+        not command_id
+        or len(args_hash) != 64
+        or any(c not in "0123456789abcdef" for c in args_hash)
     ):
         raise ChatToolCheckpointError("invalid_tool_decision")
     with chatlog_db._sa_session() as session:
@@ -467,7 +468,10 @@ def freeze_chat_tool_decision(
         )
         existing = _checkpoint_from_attempt(attempt)
         if existing is not None:
-            if existing["command_id"] != command_id or existing["args_hash"] != args_hash:
+            if (
+                existing["command_id"] != command_id
+                or existing["args_hash"] != args_hash
+            ):
                 raise ChatToolCheckpointError("tool_decision_conflict")
             return existing
         attempt.tool_turn_id = str(uuid.uuid4())
@@ -475,6 +479,7 @@ def freeze_chat_tool_decision(
         attempt.tool_args_hash = args_hash
         attempt.tool_checkpoint_at = datetime.now(timezone.utc)
         return _checkpoint_from_attempt(attempt)
+
 
 logger = logging.getLogger(__name__)
 EXPECTED_TABLES = set(Base.metadata.tables.keys()) | {"alembic_version"}
@@ -503,6 +508,7 @@ def resolve_authored_chat_turn(
     user_id: str,
     message_id: int | None,
     lock_message: bool = False,
+    include_native_custody: bool = False,
 ) -> dict[str, Any] | None:
     """Resolve a submitted receipt or select the current ordinary turn by ID."""
     query = (
@@ -552,6 +558,8 @@ def resolve_authored_chat_turn(
             .exists()
         )
         query = query.where(ChatMessage.id == message_id, ~newer_user_turn)
+    if include_native_custody:
+        query = query.add_columns(ChatMessage.native_origin_custody)
     if lock_message:
         query = query.with_for_update(of=ChatMessage, read=True)
     row = session.execute(query).mappings().one_or_none()
@@ -610,6 +618,7 @@ def create_chat_completion_attempt(
         raise StaleChatTurnError()
     with chatlog_db._sa_session() as session:
         source_id = None
+        turn = None
         if accepted_account_id is not None or authored_turn is not None:
             # New message inserts also lock this thread via their foreign key.
             # The subsequent receipt read is serialized with those inserts.
@@ -641,6 +650,8 @@ def create_chat_completion_attempt(
                     authored_turn.message_id if authored_turn.has_receipt else None
                 ),
                 lock_message=True,
+                include_native_custody=accepted_account_id is not None
+                and accepted_user_message_id is not None,
             )
             if turn is None or turn["id"] != authored_turn.message_id:
                 raise StaleChatTurnError()
@@ -654,22 +665,32 @@ def create_chat_completion_attempt(
                 thread_id=thread_id,
                 lock_source=True,
             )
-        session.add(
-            ChatCompletionAttempt(
-                request_id=request_id,
-                backend_task_id=backend_task_id,
-                thread_id=thread_id,
-                turn_id=turn_id,
-                deadline_snapshot=(
-                    deadline_snapshot.to_dict()
-                    if deadline_snapshot is not None
-                    else None
-                ),
-                turn_lock_token=turn_lock_token,
-                accepted_account_id=accepted_account_id,
-                accepted_user_message_id=source_id,
-            )
+        attempt = ChatCompletionAttempt(
+            request_id=request_id,
+            backend_task_id=backend_task_id,
+            thread_id=thread_id,
+            turn_id=turn_id,
+            deadline_snapshot=(
+                deadline_snapshot.to_dict() if deadline_snapshot is not None else None
+            ),
+            turn_lock_token=turn_lock_token,
+            accepted_account_id=accepted_account_id,
+            accepted_user_message_id=source_id,
         )
+        if (
+            source_id is not None
+            and turn is not None
+            and turn.get("native_origin_custody") == NATIVE_USER_ORIGIN_CUSTODY
+        ):
+            from guardian.core.chat_account_custody import (
+                fingerprint_accepted_chat_intent,
+            )
+
+            # Fingerprint the same canonical row locked by the authored-turn check.
+            attempt.accepted_intent_revision = fingerprint_accepted_chat_intent(
+                request_id, turn["content"]
+            )
+        session.add(attempt)
 
 
 def mark_chat_completion_attempt_accepted(
@@ -814,21 +835,33 @@ def observe_chat_completion_attempt_terminal(
         attempt = (
             session.query(ChatCompletionAttempt)
             .filter_by(
-                request_id=request_id, backend_task_id=backend_task_id,
-                thread_id=thread_id, turn_id=turn_id,
+                request_id=request_id,
+                backend_task_id=backend_task_id,
+                thread_id=thread_id,
+                turn_id=turn_id,
             )
             .one_or_none()
         )
         if attempt is None:
             raise ValueError("Terminal observation does not match its durable attempt")
         if attempt.completed_message_id is not None:
-            assistant = session.query(ChatMessage.id).filter_by(
-                id=attempt.completed_message_id, thread_id=thread_id, role="assistant",
-            ).one_or_none()
+            assistant = (
+                session.query(ChatMessage.id)
+                .filter_by(
+                    id=attempt.completed_message_id,
+                    thread_id=thread_id,
+                    role="assistant",
+                )
+                .one_or_none()
+            )
             if assistant is None:
-                raise ValueError("Completion attempt points to no assistant in its thread")
+                raise ValueError(
+                    "Completion attempt points to no assistant in its thread"
+                )
         elif attempt.terminal_event_type not in {
-            None, TaskEventType.TASK_FAILED.value, TaskEventType.TASK_CANCELLED.value,
+            None,
+            TaskEventType.TASK_FAILED.value,
+            TaskEventType.TASK_CANCELLED.value,
         }:
             raise ValueError("Terminal observation has no supported durable outcome")
         terminal = (
@@ -838,8 +871,11 @@ def observe_chat_completion_attempt_terminal(
         result = ChatAttemptReconciliation(
             completed_message_id=attempt.completed_message_id,
             terminal_event_type=attempt.terminal_event_type,
-            terminal_outcome=(dict(attempt.terminal_outcome)
-                              if attempt.terminal_outcome is not None else None),
+            terminal_outcome=(
+                dict(attempt.terminal_outcome)
+                if attempt.terminal_outcome is not None
+                else None
+            ),
             turn_lock_token=attempt.turn_lock_token if terminal else None,
         )
     return result
@@ -872,17 +908,23 @@ def reconcile_chat_completion_attempt_after_deadline(
             or attempt.thread_id != thread_id
             or attempt.turn_id != turn_id
         ):
-            raise ValueError("Reconciliation identity does not match its durable attempt")
+            raise ValueError(
+                "Reconciliation identity does not match its durable attempt"
+            )
         if attempt.completed_message_id is not None:
             assistant = (
                 session.query(ChatMessage.id)
                 .filter_by(
-                    id=attempt.completed_message_id, thread_id=thread_id, role="assistant"
+                    id=attempt.completed_message_id,
+                    thread_id=thread_id,
+                    role="assistant",
                 )
                 .one_or_none()
             )
             if assistant is None:
-                raise ValueError("Completion attempt points to no assistant in its thread")
+                raise ValueError(
+                    "Completion attempt points to no assistant in its thread"
+                )
         elif attempt.terminal_event_type is None and attempt.accepted_at is not None:
             snapshot = attempt.deadline_snapshot
             if snapshot is not None:
@@ -893,7 +935,9 @@ def reconcile_chat_completion_attempt_after_deadline(
                     raise ValueError("Accepted chat recovery snapshot is incomplete")
                 instant = now if now is not None else datetime.now(timezone.utc)
                 if not isinstance(instant, datetime) or instant.utcoffset() is None:
-                    raise ValueError("Reconciliation requires an aware server timestamp")
+                    raise ValueError(
+                        "Reconciliation requires an aware server timestamp"
+                    )
                 instant = instant.astimezone(timezone.utc)
                 if instant >= deadline.terminal_deadline_at:
                     attempt.terminal_event_type = TaskEventType.TASK_FAILED.value
@@ -910,7 +954,8 @@ def reconcile_chat_completion_attempt_after_deadline(
             terminal_event_type=attempt.terminal_event_type,
             terminal_outcome=(
                 dict(attempt.terminal_outcome)
-                if attempt.terminal_outcome is not None else None
+                if attempt.terminal_outcome is not None
+                else None
             ),
             turn_lock_token=attempt.turn_lock_token if terminal else None,
         )
@@ -1043,17 +1088,13 @@ def read_saved_widget_source_provenance(
     shape, so a caller cannot learn whether another account's message exists.
     """
     with chatlog_db._sa_session() as session:
-        message = (
-            session.query(ChatMessage).filter_by(id=message_id).one_or_none()
-        )
+        message = session.query(ChatMessage).filter_by(id=message_id).one_or_none()
         if message is None or message.role != "assistant":
             return _unresolved_saved_widget_source()
         if int(message.thread_id) != int(thread_id):
             return _unresolved_saved_widget_source()
 
-        thread = (
-            session.query(ChatThread).filter_by(id=thread_id).one_or_none()
-        )
+        thread = session.query(ChatThread).filter_by(id=thread_id).one_or_none()
         if thread is None or thread.user_id != account_id:
             return _unresolved_saved_widget_source()
 
@@ -1119,9 +1160,7 @@ class _PostgresGuardianDB:
             RuntimeError: If not a Postgres URL
         """
         if not db_url or not db_url.startswith("postgresql"):
-            raise RuntimeError(
-                f"GuardianDB is Postgres-only. Got: {db_url[:30]}..."
-            )
+            raise RuntimeError(f"GuardianDB is Postgres-only. Got: {db_url[:30]}...")
 
         self.db_url = db_url
         self.engine = create_engine(
@@ -1252,9 +1291,7 @@ class _PostgresGuardianDB:
 
             session.commit()
 
-    def set_project_system_role(
-        self, project_id: int, system_role: str
-    ) -> None:
+    def set_project_system_role(self, project_id: int, system_role: str) -> None:
         """Assign durable built-in identity during conservative bootstrap."""
         with self.get_session() as session:
             project = session.query(Project).filter_by(id=project_id).first()
@@ -1403,9 +1440,7 @@ class _PostgresGuardianDB:
         """Ensure thread exists, create if missing."""
         diary_flag = is_diary if diary_mode is None else diary_mode
         modeling_flag = (
-            exclude_from_identity
-            if modeling_excluded is None
-            else modeling_excluded
+            exclude_from_identity if modeling_excluded is None else modeling_excluded
         )
         resolved_project_id = resolve_project_id_or_default(
             self, project_id, logger=logger
@@ -1512,7 +1547,11 @@ class _PostgresGuardianDB:
             return self.get_chat_thread(thread_id)
 
     def set_thread_active_profile_id(
-        self, thread_id: int, profile_id: Optional[str], *, profile_revision: int | None = None
+        self,
+        thread_id: int,
+        profile_id: Optional[str],
+        *,
+        profile_revision: int | None = None,
     ) -> bool:
         with self.get_session() as session:
             thread = session.query(ChatThread).filter_by(id=thread_id).first()
@@ -1523,20 +1562,16 @@ class _PostgresGuardianDB:
             session.commit()
             return True
 
-    def update_thread_metadata(
-        self, thread_id: int, metadata: Dict[str, Any]
-    ) -> bool:
+    def update_thread_metadata(self, thread_id: int, metadata: Dict[str, Any]) -> bool:
         # SQL path keeps this working even if ORM model doesn't map `metadata`.
         payload = metadata or {}
         with self.get_session() as session:
             result = session.execute(
-                text(
-                    """
+                text("""
                     UPDATE chat_threads
                     SET metadata = CAST(:metadata AS JSONB), updated_at = now()
                     WHERE id = :thread_id
-                    """
-                ),
+                    """),
                 {
                     "metadata": json.dumps(payload),
                     "thread_id": thread_id,
@@ -1565,13 +1600,11 @@ class _PostgresGuardianDB:
                 metadata = {}
             metadata["profile_overrides"] = dict(overrides or {})
             result = session.execute(
-                text(
-                    """
+                text("""
                     UPDATE chat_threads
                     SET metadata = CAST(:metadata AS JSONB), updated_at = now()
                     WHERE id = :thread_id
-                    """
-                ),
+                    """),
                 {
                     "metadata": json.dumps(metadata),
                     "thread_id": thread_id,
@@ -1624,9 +1657,7 @@ class _PostgresGuardianDB:
     def get_child_threads(self, parent_id: int) -> List[Dict[str, Any]]:
         """Get child threads of a parent."""
         with self.get_session() as session:
-            threads = (
-                session.query(ChatThread).filter_by(parent_id=parent_id).all()
-            )
+            threads = session.query(ChatThread).filter_by(parent_id=parent_id).all()
             return [self._thread_to_dict(t) for t in threads]
 
     def get_thread_summary(self, thread_id: int) -> Optional[str]:
@@ -1743,9 +1774,7 @@ class _PostgresGuardianDB:
                 raise ValueError("Native user message does not belong to its account")
             resolved_user_id = (
                 str(
-                    user_id
-                    or getattr(thread, "user_id", "")
-                    or _default_user_id()
+                    user_id or getattr(thread, "user_id", "") or _default_user_id()
                 ).strip()
                 or _default_user_id()
             )
@@ -1796,9 +1825,7 @@ class _PostgresGuardianDB:
                 "from_project_id": move.from_project_id,
                 "to_project_id": move.to_project_id,
                 "user_id": move.user_id,
-                "timestamp": (
-                    move.timestamp.isoformat() if move.timestamp else None
-                ),
+                "timestamp": (move.timestamp.isoformat() if move.timestamp else None),
             }
 
     def list_messages(
@@ -1842,9 +1869,7 @@ class _PostgresGuardianDB:
                     "event_at": m.event_at.isoformat() if m.event_at else None,
                     "kind": m.kind,
                     "extra_meta": m.extra_meta,
-                    "created_at": m.created_at.isoformat()
-                    if m.created_at
-                    else None,
+                    "created_at": m.created_at.isoformat() if m.created_at else None,
                 }
                 for m in messages
             ]
@@ -1881,9 +1906,7 @@ class _PostgresGuardianDB:
                     "event_at": m.event_at.isoformat() if m.event_at else None,
                     "kind": m.kind,
                     "extra_meta": m.extra_meta,
-                    "created_at": m.created_at.isoformat()
-                    if m.created_at
-                    else None,
+                    "created_at": m.created_at.isoformat() if m.created_at else None,
                 }
                 for m in messages
             ]
@@ -1891,11 +1914,7 @@ class _PostgresGuardianDB:
     def count_messages(self, thread_id: int) -> int:
         """Count messages in a thread."""
         with self.get_session() as session:
-            return (
-                session.query(ChatMessage)
-                .filter_by(thread_id=thread_id)
-                .count()
-            )
+            return session.query(ChatMessage).filter_by(thread_id=thread_id).count()
 
     def count_all_messages(self) -> int:
         """Count all messages across all threads."""
@@ -1977,12 +1996,8 @@ class _PostgresGuardianDB:
                     "content": e.content,
                     "tags": e.tags,
                     "pinned": e.pinned,
-                    "created_at": e.created_at.isoformat()
-                    if e.created_at
-                    else None,
-                    "updated_at": e.updated_at.isoformat()
-                    if e.updated_at
-                    else None,
+                    "created_at": e.created_at.isoformat() if e.created_at else None,
+                    "updated_at": e.updated_at.isoformat() if e.updated_at else None,
                 }
                 for e in entries
             ]
@@ -2091,22 +2106,14 @@ class _PostgresGuardianDB:
             "confidence": fact.confidence,
             "is_active": fact.is_active,
             "last_confirmed_at": (
-                fact.last_confirmed_at.isoformat()
-                if fact.last_confirmed_at
-                else None
+                fact.last_confirmed_at.isoformat() if fact.last_confirmed_at else None
             ),
             "guardrail_metadata": fact.guardrail_metadata,
-            "created_at": fact.created_at.isoformat()
-            if fact.created_at
-            else None,
-            "updated_at": fact.updated_at.isoformat()
-            if fact.updated_at
-            else None,
+            "created_at": fact.created_at.isoformat() if fact.created_at else None,
+            "updated_at": fact.updated_at.isoformat() if fact.updated_at else None,
         }
 
-    def _evidence_to_dict(
-        self, evidence: PersonalFactEvidence
-    ) -> Dict[str, Any]:
+    def _evidence_to_dict(self, evidence: PersonalFactEvidence) -> Dict[str, Any]:
         return {
             "id": evidence.id,
             "fact_id": evidence.fact_id,
@@ -2121,9 +2128,7 @@ class _PostgresGuardianDB:
             ),
         }
 
-    def _revision_to_dict(
-        self, revision: PersonalFactRevision
-    ) -> Dict[str, Any]:
+    def _revision_to_dict(self, revision: PersonalFactRevision) -> Dict[str, Any]:
         return {
             "id": revision.id,
             "fact_id": revision.fact_id,
@@ -2163,8 +2168,7 @@ class _PostgresGuardianDB:
             # rows in Python. ``->>`` yields the JSON scalar as text, which
             # matches both numeric and string encodings of the thread id.
             thread_fact_ids = select(PersonalFactEvidence.fact_id).where(
-                PersonalFactEvidence.evidence_meta["thread_id"].astext
-                == str(thread_id)
+                PersonalFactEvidence.evidence_meta["thread_id"].astext == str(thread_id)
             )
             query = query.filter(PersonalFact.id.in_(thread_fact_ids))
         return query
@@ -2518,12 +2522,8 @@ class _PostgresGuardianDB:
                     "name": c.name,
                     "type": c.type,
                     "settings": c.config,
-                    "created_at": c.created_at.isoformat()
-                    if c.created_at
-                    else None,
-                    "updated_at": c.updated_at.isoformat()
-                    if c.updated_at
-                    else None,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                    "updated_at": c.updated_at.isoformat() if c.updated_at else None,
                 }
                 for c in configs
             ]
@@ -2586,9 +2586,7 @@ class _PostgresGuardianDB:
     ) -> Dict[str, Any]:
         """Update connector config settings."""
         with self.get_session() as session:
-            connector = (
-                session.query(ConnectorConfig).filter_by(name=name).first()
-            )
+            connector = session.query(ConnectorConfig).filter_by(name=name).first()
             if not connector:
                 raise ValueError(f"Connector {name} not found")
 
@@ -2601,14 +2599,10 @@ class _PostgresGuardianDB:
                 "type": connector.type,
                 "settings": connector.config,
                 "created_at": (
-                    connector.created_at.isoformat()
-                    if connector.created_at
-                    else None
+                    connector.created_at.isoformat() if connector.created_at else None
                 ),
                 "updated_at": (
-                    connector.updated_at.isoformat()
-                    if connector.updated_at
-                    else None
+                    connector.updated_at.isoformat() if connector.updated_at else None
                 ),
             }
 
@@ -2632,12 +2626,8 @@ class _PostgresGuardianDB:
                 "id": run.id,
                 "config_id": run.config_id,
                 "status": run.status,
-                "started_at": run.started_at.isoformat()
-                if run.started_at
-                else None,
-                "finished_at": run.finished_at.isoformat()
-                if run.finished_at
-                else None,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                 "error": run.error,
                 "document_count": run.document_count,
             }
@@ -2664,19 +2654,13 @@ class _PostgresGuardianDB:
                 "id": run.id,
                 "config_id": run.config_id,
                 "status": run.status,
-                "started_at": run.started_at.isoformat()
-                if run.started_at
-                else None,
-                "finished_at": run.finished_at.isoformat()
-                if run.finished_at
-                else None,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                 "error": run.error,
                 "document_count": run.document_count,
             }
 
-    def get_last_connector_run(
-        self, config_id: int
-    ) -> Optional[Dict[str, Any]]:
+    def get_last_connector_run(self, config_id: int) -> Optional[Dict[str, Any]]:
         """Get last run for a connector."""
         with self.get_session() as session:
             run = (
@@ -2693,12 +2677,8 @@ class _PostgresGuardianDB:
                 "id": run.id,
                 "config_id": run.config_id,
                 "status": run.status,
-                "started_at": run.started_at.isoformat()
-                if run.started_at
-                else None,
-                "finished_at": run.finished_at.isoformat()
-                if run.finished_at
-                else None,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                 "error": run.error,
                 "document_count": run.document_count,
             }
@@ -2714,9 +2694,7 @@ class _PostgresGuardianDB:
                 # Check if exists
                 existing = (
                     session.query(RawDocument)
-                    .filter_by(
-                        config_id=config_id, external_id=str(external_id)
-                    )
+                    .filter_by(config_id=config_id, external_id=str(external_id))
                     .first()
                 )
 
@@ -2883,15 +2861,13 @@ class _PostgresGuardianDB:
         """Check if a table exists."""
         with self.get_session() as session:
             result = session.execute(
-                text(
-                    """
+                text("""
                     SELECT EXISTS (
                         SELECT FROM information_schema.tables
                         WHERE table_schema = 'public'
                         AND table_name = :table_name
                     )
-                """
-                ),
+                """),
                 {"table_name": table_name},
             )
             return result.scalar()
@@ -2991,9 +2967,7 @@ class GuardianDB:
 
     def __init__(self, db_url: Optional[str] = None, **_: Any) -> None:
         if not db_url:
-            raise RuntimeError(
-                "GuardianDB now requires a Postgres DATABASE_URL"
-            )
+            raise RuntimeError("GuardianDB now requires a Postgres DATABASE_URL")
         if "://" not in str(db_url):
             raise RuntimeError(
                 "SQLite backend has been removed; provide a Postgres DATABASE_URL"

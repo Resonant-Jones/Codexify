@@ -79,7 +79,9 @@ def test_rejects_invalid_snapshot_without_database_use(value):
 def test_legacy_creation_keeps_null_without_inventing_authority():
     db, session = _db()
     _create(db)
-    assert session.add.call_args.args[0].accepted_account_id is None
+    attempt = session.add.call_args.args[0]
+    assert attempt.accepted_account_id is None
+    assert attempt.accepted_intent_revision is None
     session.query.assert_not_called()
 
 
@@ -137,6 +139,7 @@ def test_source_eligibility_is_checked_under_lock_on_insert(source_meta, expecte
     row = session.add.call_args.args[0]
     assert row.accepted_account_id == "account-a"
     assert row.accepted_user_message_id == expected
+    assert row.accepted_intent_revision is None
     assert query.with_for_update.call_args_list == [call(), call(), call(read=True)]
     session.query.return_value.filter_by.assert_called_with(
         id=11,
