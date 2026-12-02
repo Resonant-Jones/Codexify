@@ -403,14 +403,16 @@ export async function updatePersonaProfile(
 
 /** Read only the resolved pin metadata needed by Settings. */
 export async function fetchConversationLens(threadId: number) {
-  const { data } = await api.get(`/chat/${threadId}/profile`);
+  const { data } = await api.get(`/api/chat/${threadId}/profile`);
   const profile = data?.profile;
   if (data?.ok !== true || data.thread_id !== threadId || !isRecord(profile)) {
     throw new Error("Conversation selection could not be verified.");
   }
+  const selectable = data.lens_selection_available === true;
   if (profile.source === "persona_profile_revision") {
     if (!isPositiveInteger(profile.active_profile_revision)) throw new Error("Missing selected Lens revision");
     return {
+      selectable,
       canonical: true,
       id: requireNonEmptyString(profile.active_profile_id, "Missing selected Lens ID"),
       revision: profile.active_profile_revision,
@@ -419,5 +421,18 @@ export async function fetchConversationLens(threadId: number) {
   if (!["default", "catalog", "flow_override", "catalog+flow_override"].includes(String(profile.source))) {
     throw new Error("Conversation selection could not be verified.");
   }
-  return { canonical: false, id: null, revision: null };
+  return { selectable, canonical: false, id: null, revision: null };
+}
+
+export async function selectConversationLens(threadId: number, profileId: string, attemptId: string) {
+  const { data } = await api.post(`/api/chat/${threadId}/lens-selection`, {
+    profile_id: profileId,
+    attempt_id: attemptId,
+  });
+  if (data?.status === "queued" || data?.status === "running") return null;
+  if (data?.status !== "completed" || !data.run_id || data.profile_id !== profileId ||
+      !isPositiveInteger(data.revision) || typeof data.applied !== "boolean") {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  return { applied: data.applied, revision: data.revision };
 }

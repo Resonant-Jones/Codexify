@@ -7,10 +7,11 @@ import {
   resetPersonaStudioApiMock,
 } from "@/features/personaStudio/__tests__/personaStudioApiMock";
 
-const { readPin } = vi.hoisted(() => ({ readPin: vi.fn() }));
+const { readPin, selectLens } = vi.hoisted(() => ({ readPin: vi.fn(), selectLens: vi.fn() }));
 vi.mock("@/features/personaStudio/personaStudioApi", async () => ({
   ...(await import("@/features/personaStudio/__tests__/personaStudioApiMock")).personaStudioApiMock,
   fetchConversationLens: readPin,
+  selectConversationLens: selectLens,
 }));
 const props = {
   guardianName: "Guardian",
@@ -21,12 +22,12 @@ const props = {
   setNotes: vi.fn(),
   imprintRoute: "unavailable" as const,
   inspectorRoute: "unavailable" as const,
-  switchUnavailable: true,
   threadId: 8,
 };
 beforeEach(() => {
   localStorage.clear();
   resetPersonaStudioApiMock();
+  selectLens.mockReset();
   readPin.mockReset().mockResolvedValue({ canonical: false, id: null, revision: null });
 });
 
@@ -127,4 +128,30 @@ it("requires explicit correction of text the manifest would trim", async () => {
   expect(editor).toHaveValue("  Preserve these spaces.");
   expect(screen.getByText("Save Lens")).toBeDisabled();
   expect(screen.getByRole("alert")).toHaveTextContent("store your exact text");
+});
+
+it("retries a lost selection response with the same key and checks the current pin", async () => {
+  const profile = normalizeProfile({ id: "amber", name: "Amber" });
+  resetPersonaStudioApiMock([profile]);
+  readPin.mockResolvedValue({ selectable: true, canonical: false, id: null, revision: null });
+  selectLens.mockRejectedValueOnce(new Error("connection lost"))
+    .mockResolvedValue({ applied: true, revision: profile.current_revision });
+  render(<MyGuardianPanel {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Apply to this conversation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry selection" }));
+  await screen.findByRole("button", { name: "Apply to this conversation" });
+  expect(selectLens.mock.calls[1]).toEqual(selectLens.mock.calls[0]);
+  expect(screen.queryByText("Applied to the selected conversation.")).toBeNull();
+
+  readPin.mockResolvedValue({ selectable: true, canonical: true, id: profile.id, revision: profile.current_revision });
+  fireEvent.click(screen.getByRole("button", { name: "Apply to this conversation" }));
+  await screen.findByText("Applied to the selected conversation.");
+  expect(selectLens.mock.calls[2][2]).not.toBe(selectLens.mock.calls[0][2]);
+});
+
+it("withholds the selection action on a runtime without the Lens action", async () => {
+  resetPersonaStudioApiMock([normalizeProfile({ id: "a", name: "A" })]);
+  render(<MyGuardianPanel {...props} />);
+  await screen.findByText("Conversation profile switching is unavailable on this runtime.");
+  expect(screen.queryByRole("button", { name: "Apply to this conversation" })).toBeNull();
 });

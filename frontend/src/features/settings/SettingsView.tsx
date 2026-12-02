@@ -444,7 +444,6 @@ export function SettingsView({
   const {
     ready: runtimeCapabilitiesReady,
     states: runtimeRouteStates,
-    declared: declaredRoutes,
   } = useRuntimeRouteCapabilities([
     SUPPORTED_PROFILE_ROUTE_LABELS.IMPRINT,
     SUPPORTED_PROFILE_ROUTE_LABELS.SYSTEM_PROMPT,
@@ -1070,8 +1069,6 @@ export function SettingsView({
               setGuardianName={setGuardianName} setRole={setRole} setNotes={setNotes}
               imprintRoute={imprintCapability}
               inspectorRoute={runtimeRouteStates.system_prompt ?? "unknown"}
-              switchUnavailable={Boolean(declaredRoutes && Object.keys(declaredRoutes).length &&
-                !["internal_only", "enabled"].includes(declaredRoutes.intent_spine))}
               threadId={threadId} onOpenConversation={onOpenConversation}
               onOpenLensEditor={onOpenLensEditor}
             />

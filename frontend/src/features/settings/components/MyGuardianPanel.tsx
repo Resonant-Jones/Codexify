@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { RuntimeRouteCapabilityState } from "@/contracts/supportedProfileRoutes";
 import {
   fetchConversationLens,
+  selectConversationLens,
   type PersonaProfileManifest,
 } from "@/features/personaStudio/personaStudioApi";
 import { usePersonaStudioLocalDraftState } from "@/features/personaStudio/personaStudioStore";
@@ -23,7 +24,6 @@ type Props = {
   setNotes: (value: string) => void;
   imprintRoute: RuntimeRouteCapabilityState;
   inspectorRoute: RuntimeRouteCapabilityState;
-  switchUnavailable: boolean;
   threadId?: number;
   onOpenConversation?: () => void;
   onOpenLensEditor?: () => void;
@@ -37,13 +37,14 @@ const field = {
 };
 
 // getRandomValues also works on device-local HTTP origins.
+function randomIdentifier() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) =>
+    part.toString(16).padStart(8, "0")
+  ).join("");
+}
+
 function newLensId() {
-  return (
-    "lens-" +
-    Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) =>
-      part.toString(16).padStart(8, "0")
-    ).join("")
-  );
+  return `lens-${randomIdentifier()}`;
 }
 
 function SecondarySection({
@@ -96,20 +97,61 @@ function SecondarySection({
 function ConversationSelection({
   manifest,
   threadId,
-  switchUnavailable,
   onOpenConversation,
-}: Pick<Props, "threadId" | "switchUnavailable" | "onOpenConversation"> & {
+}: Pick<Props, "threadId" | "onOpenConversation"> & {
   manifest: PersonaProfileManifest;
 }) {
   const [selection, setSelection] = useState<"checking" | "unknown" | "applied" | "different">(
     "checking"
   );
+  const [selectable, setSelectable] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [message, setMessage] = useState("");
+  const attempt = useRef<string | null>(null);
+  const pending = useRef(false);
+
+  async function applyLens() {
+    if (threadId === undefined || pending.current) return;
+    pending.current = true;
+    setApplying(true);
+    setMessage("");
+    // A lost response can be retried on the same run. Changing the target
+    // remounts this component and starts a distinct selection attempt.
+    attempt.current ??= randomIdentifier();
+    try {
+      const receipt = await selectConversationLens(threadId, manifest.profileIdentity, attempt.current);
+      if (!receipt) {
+        setMessage("Selection is in progress. Retry to check this attempt.");
+        return;
+      }
+      const pin = await fetchConversationLens(threadId);
+      const matches = pin.canonical && pin.id === manifest.profileIdentity &&
+        pin.revision === manifest.revision;
+      setSelection(matches ? "applied" : "different");
+      if (!matches) {
+        setMessage(receipt.revision !== manifest.revision
+          ? "The selected revision differs from the one shown. Reload Settings to review it."
+          : "The conversation selection changed. Apply again to select this Lens.");
+      }
+      attempt.current = null;
+    } catch (reason) {
+      const status = (reason as { response?: { status?: number } })?.response?.status;
+      if (status && status >= 400 && status < 500) attempt.current = null;
+      setSelection("unknown");
+      setMessage(status === 404 ? "The Lens or conversation action is unavailable. Reload Settings." :
+        settingsRequestError(reason, "Lens selection"));
+    } finally {
+      pending.current = false;
+      setApplying(false);
+    }
+  }
   useEffect(() => {
     if (threadId === undefined) return;
     let active = true;
     void fetchConversationLens(threadId).then(
       (pin) => {
-        if (active)
+        if (active) {
+          setSelectable(pin.selectable);
           setSelection(
             pin.canonical &&
               pin.id === manifest.profileIdentity &&
@@ -117,6 +159,7 @@ function ConversationSelection({
               ? "applied"
               : "different"
           );
+        }
       },
       () => {
         if (active) setSelection("unknown");
@@ -140,23 +183,17 @@ function ConversationSelection({
   return (
     <div className="space-y-1 text-sm">
       <p role="status">{label}</p>
-      {switchUnavailable ? (
+      {threadId !== undefined && selectable && selection !== "applied" && (
+        <Button disabled={applying} onClick={applyLens}>
+          {applying ? "Applying…" : attempt.current ? "Retry selection" : "Apply to this conversation"}
+        </Button>
+      )}
+      {threadId !== undefined && !selectable && selection === "different" && (
         <p style={muted}>Conversation profile switching is unavailable on this runtime.</p>
-      ) : (
-        <>
-          <p style={muted}>
-            In the conversation menu, choose “Switch profile…” and enter the Lens ID.
-          </p>
-          {onOpenConversation && (
-            <Button
-              variant="ghost"
-              className="border border-[var(--panel-border)]"
-              onClick={onOpenConversation}
-            >
-              Open conversation
-            </Button>
-          )}
-        </>
+      )}
+      {message && <p role="status">{message}</p>}
+      {onOpenConversation && (
+        <Button variant="ghost" onClick={onOpenConversation}>Open conversation</Button>
       )}
       <p className="break-all" style={muted}>
         Lens ID <code>{manifest.profileIdentity}</code>

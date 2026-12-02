@@ -346,8 +346,11 @@ Device-local nickname and occupation may
 accompany an ordinary web chat request. Legacy Notes remain available for
 explicit copying. Saving device preferences leaves the manifest alone.
 
-The conversation’s existing **Switch profile…** action owns selection through
-`op::guardian.profile.switch`. A save alone leaves existing revision pins
+My Guardian’s **Apply to this conversation** action submits an owned Lens ID
+and a fresh attempt identifier to the authenticated chat API. The server
+binds the human actor to the authenticated account and invokes
+`op::guardian.profile.switch`. The command bus enforces policy and stores
+an account-scoped receipt. Retrying an attempt reuses that receipt. A save alone leaves existing revision pins
 intact. Settings requires a successful owned thread read with source
 `persona_profile_revision` and matching ID and revision to display applied
 state. An accepted turn’s selection snapshot and the provider-bound request

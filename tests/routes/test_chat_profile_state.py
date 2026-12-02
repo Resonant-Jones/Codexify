@@ -8,8 +8,8 @@ from guardian.cognition.system_profiles.resolver import ResolvedSystemProfile
 from guardian.core.dependencies import RequestUserScope
 from guardian.routes import chat
 from tests.cognition.test_system_profile_resolver import _FakeChatDB as BindingChatDB
-from tests.cognition.test_system_profile_resolver import (
-    persona_profiles as persona_profiles,  # noqa: PLC0414
+from tests.cognition.test_system_profile_resolver import (  # noqa: PLC0414
+    persona_profiles as persona_profiles,
 )
 
 
@@ -151,3 +151,73 @@ def test_profile_state_reports_unavailable_pin_without_success(
 def test_profile_switch_does_not_accept_client_revisions(field):
     with pytest.raises(ValidationError):
         chat.ThreadProfileSwitchRequest.model_validate({"profile_id": "axis", field: 1})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "actor",
+        "command_id",
+        "arguments",
+        "revision",
+        "approval_state",
+        "allow_write_execution",
+    ],
+)
+def test_lens_action_rejects_caller_authority(field):
+    from uuid import uuid4
+
+    with pytest.raises(ValidationError):
+        chat.LensSelectionRequest.model_validate(
+            {"profile_id": "axis", "attempt_id": uuid4(), field: True}
+        )
+
+
+def test_canonical_lens_switch_rejects_catalog_and_flow_profiles(
+    persona_profiles, monkeypatch
+):
+    db = BindingChatDB()
+    db.thread.update(
+        user_id="account-a",
+        metadata={
+            "profile_overrides": {
+                "axis": {"name": "Flow override", "mode": "local"},
+            }
+        },
+    )
+    monkeypatch.setattr(chat, "chatlog_db", db)
+    for profile_id in ("local_mode", "axis"):
+        with pytest.raises(HTTPException) as exc:
+            chat.api_chat_switch_thread_profile(
+                1,
+                chat.ThreadProfileSwitchRequest(
+                    profile_id=profile_id, canonical_lens_only=True
+                ),
+                api_key="test",
+                request_user_scope=_scope(),
+            )
+        assert exc.value.status_code == 404
+        assert db.thread["active_profile_revision"] is None
+
+
+def test_lens_selection_requires_durable_store(monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from guardian.command_bus.store import CommandBusStore
+
+    db = BindingChatDB()
+    db.thread["user_id"] = "account-a"
+    monkeypatch.setattr(chat, "chatlog_db", db)
+    monkeypatch.setattr(chat.command_bus_routes, "_store", CommandBusStore())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            chat.api_chat_select_lens(
+                1,
+                chat.LensSelectionRequest(profile_id="axis", attempt_id=uuid4()),
+                None,
+                _scope(),
+            )
+        )
+    assert exc.value.status_code == 503
+    assert db.thread["active_profile_revision"] is None
