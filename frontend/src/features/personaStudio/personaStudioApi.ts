@@ -178,7 +178,9 @@ function validateManifestCoherence(
   if (
     !isRecord(manifest.identity) ||
     !isRecord(manifest.prompt) ||
-    !isRecord(manifest.model)
+    !isRecord(manifest.model) ||
+    typeof manifest.prompt.systemPrompt !== "string" ||
+    typeof manifest.identity.name !== "string"
   ) {
     throw new Error("persona_profile_manifest_invalid");
   }
@@ -363,9 +365,6 @@ export async function fetchPersonaProfiles(): Promise<
     "/api/persona-profiles"
   );
   const profiles = response.data?.profiles;
-  if (profiles == null) {
-    return [];
-  }
   if (!Array.isArray(profiles)) {
     throw new Error("persona_profile_list_invalid");
   }
@@ -400,4 +399,25 @@ export async function updatePersonaProfile(
     serializeUpdateBody(body)
   );
   return normalizeBackendProfile(response.data?.profile ?? null);
+}
+
+/** Read only the resolved pin metadata needed by Settings. */
+export async function fetchConversationLens(threadId: number) {
+  const { data } = await api.get(`/chat/${threadId}/profile`);
+  const profile = data?.profile;
+  if (data?.ok !== true || data.thread_id !== threadId || !isRecord(profile)) {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  if (profile.source === "persona_profile_revision") {
+    if (!isPositiveInteger(profile.active_profile_revision)) throw new Error("Missing selected Lens revision");
+    return {
+      canonical: true,
+      id: requireNonEmptyString(profile.active_profile_id, "Missing selected Lens ID"),
+      revision: profile.active_profile_revision,
+    };
+  }
+  if (!["default", "catalog", "flow_override", "catalog+flow_override"].includes(String(profile.source))) {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  return { canonical: false, id: null, revision: null };
 }

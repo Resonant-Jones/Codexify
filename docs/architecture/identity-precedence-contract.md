@@ -4,7 +4,7 @@ Purpose: define the canonical identity-layer and selection model for Codexify
 so prompt assembly, accepted-task execution, inspector surfaces, Imprint, and
 Persona Profile work share one explicit authority boundary.
 
-Last updated: 2026-09-06
+Last updated: 2026-12-02
 
 Source anchors:
 
@@ -333,6 +333,26 @@ remain unchanged compatibility surfaces, not canonical Inspector authority.
 longer merges Imprint status with the legacy prompt summary. This bounded
 frontend adoption proves no supported-profile exposure, live-browser
 qualification, or release support.
+
+## My Guardian in Settings
+
+My Guardian and Lens Editor share one account-owned `PersonaProfileManifest`.
+Settings authors only `prompt.systemPrompt`. Its save acknowledgement identifies
+the profile and immutable revision. Reload reads that manifest through the
+authenticated Persona Profiles API. The manifest normalizes surrounding
+whitespace, so this editor asks the author to remove it before saving and
+checks that the acknowledged prompt matches the submitted text.
+Device-local nickname and occupation may
+accompany an ordinary web chat request. Legacy Notes remain available for
+explicit copying. Saving device preferences leaves the manifest alone.
+
+The conversation’s existing **Switch profile…** action owns selection through
+`op::guardian.profile.switch`. A save alone leaves existing revision pins
+intact. Settings requires a successful owned thread read with source
+`persona_profile_revision` and matching ID and revision to display applied
+state. An accepted turn’s selection snapshot and the provider-bound request
+are later evidence. The metadata inspector observes the resolved preview.
+Imprint acceptance changes only derived relational and presentation guidance.
 
 ## Current runtime truth and limits
 
