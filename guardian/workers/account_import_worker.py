@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
 import time
 import zipfile
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, BinaryIO
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -28,6 +30,11 @@ from guardian.config.db_defaults import DEFAULT_PG_DSN
 from guardian.core import event_bus
 from guardian.core.chatlog_postgres import PostgresChatLogDB
 from guardian.core.db import GuardianDB
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+    _VerifiedInput,
+)
 from guardian.queue.account_import_queue import (
     QUEUE_NAME,
     TASK_TYPE,
@@ -80,6 +87,7 @@ def _safe_extract_zip(
     destination: Path,
     *,
     service: OpenAIAccountImportService,
+    materialization: _ImportMaterialization | None = None,
 ) -> Path:
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -87,7 +95,13 @@ def _safe_extract_zip(
     byte_count = 0
     actual_byte_count = 0
     seen: set[str] = set()
-    with zipfile.ZipFile(archive) as bundle:
+    members: dict[Path, _VerifiedInput] = {}
+    archive_context: AbstractContextManager[Path | BinaryIO] = (
+        materialization.open_verified(archive)
+        if materialization
+        else nullcontext(archive)
+    )
+    with archive_context as checked_archive, zipfile.ZipFile(checked_archive) as bundle:
         for info in bundle.infolist():
             if info.is_dir():
                 continue
@@ -121,16 +135,28 @@ def _safe_extract_zip(
                     f"OpenAI export ZIP member is too large: {relative_path}",
                     code="file_size_limit_exceeded",
                 )
-            target = (destination / relative_path).resolve()
+            target = destination / relative_path
+            resolved_target = target.resolve()
             try:
-                target.relative_to(destination)
+                resolved_target.relative_to(destination)
             except ValueError as exc:
                 raise AccountImportError(
                     "OpenAI export ZIP member escaped the extraction root.",
                     code="path_traversal_rejected",
                 ) from exc
+            if materialization:
+                if resolved_target != target or target.exists():
+                    raise ImportMaterializationError(
+                        "OpenAI ZIP extraction path conflicts"
+                    )
+            else:
+                target = resolved_target
             target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(info) as source, target.open("wb") as sink:
+            digest = hashlib.sha256()
+            with (
+                bundle.open(info) as source,
+                target.open("xb" if materialization else "wb") as sink,
+            ):
                 copied = 0
                 while True:
                     chunk = source.read(1024 * 1024)
@@ -149,6 +175,12 @@ def _safe_extract_zip(
                             code="total_size_limit_exceeded",
                         )
                     sink.write(chunk)
+                    if materialization:
+                        digest.update(chunk)
+            if materialization:
+                members[target] = _VerifiedInput(copied, digest.hexdigest())
+    if materialization:
+        materialization._use_extracted_members(destination, members)
     return destination
 
 
@@ -157,10 +189,28 @@ def _resolve_export_root(
     *,
     service: OpenAIAccountImportService,
     workspace: Path,
+    materialization: _ImportMaterialization | None = None,
 ) -> Path:
-    files = sorted(path for path in staged_root.rglob("*") if path.is_file())
-    if len(files) == 1 and zipfile.is_zipfile(files[0]):
-        return _safe_extract_zip(files[0], workspace / "expanded", service=service)
+    files = (
+        materialization.files(staged_root)
+        if materialization
+        else sorted(path for path in staged_root.rglob("*") if path.is_file())
+    )
+    if len(files) == 1:
+        archive_context = (
+            materialization.open_verified(files[0])
+            if materialization
+            else nullcontext(files[0])
+        )
+        with archive_context as candidate:
+            is_zip = zipfile.is_zipfile(candidate)
+        if is_zip:
+            return _safe_extract_zip(
+                files[0],
+                workspace / "expanded",
+                service=service,
+                materialization=materialization,
+            )
     return staged_root
 
 
@@ -195,19 +245,46 @@ def process_account_import_task(
         snapshot = service.mark_running(job_id=job_id, user_id=user_id)
         if snapshot["status"] in {"completed", "completed_with_warnings"}:
             return True
+        admitted_source = snapshot.get("openai_import_source_id")
 
-        with TemporaryDirectory(
-            prefix=f"codexify-account-import-{job_id[:8]}-"
-        ) as tmpdir:
-            workspace = Path(tmpdir)
+        with (
+            TemporaryDirectory(
+                prefix=f"codexify-account-import-{job_id[:8]}-"
+            ) as tmpdir,
+            ExitStack() as materialization_scope,
+        ):
+            workspace = Path(tmpdir).resolve()
             staged_root = workspace / "staged"
             snapshot = service.materialize_staged_export(
                 job_id=job_id,
                 user_id=user_id,
                 destination=staged_root,
             )
+            materialization = snapshot.get("_materialization")
+            openai_import_source_id = snapshot.get("openai_import_source_id")
+            if admitted_source != openai_import_source_id:
+                raise ImportMaterializationError(
+                    "Selected OpenAI source changed during staging"
+                )
+            if (
+                openai_import_source_id is not None
+                and snapshot.get("source_system") == "openai"
+            ):
+                if not isinstance(materialization, _ImportMaterialization):
+                    raise ImportMaterializationError(
+                        "Selected OpenAI job has no verified materialization"
+                    )
+                materialization_scope.callback(materialization.close)
+                materialization.require_scope(job_id, user_id, openai_import_source_id)
+            elif materialization is not None:
+                raise ImportMaterializationError(
+                    "Unexpected OpenAI materialization scope"
+                )
             export_root = _resolve_export_root(
-                staged_root, service=service, workspace=workspace
+                staged_root,
+                service=service,
+                workspace=workspace,
+                materialization=materialization,
             )
             checkpoint = dict(snapshot.get("checkpoint") or {})
             source_summary: dict[str, int | bool] = {
@@ -220,7 +297,6 @@ def process_account_import_task(
 
             job_source_system = str(snapshot.get("source_system") or "").strip().lower()
 
-            openai_import_source_id = snapshot.get("openai_import_source_id")
             if job_source_system == "openai":
                 # A crash after the durable batch checkpoint but before Redis
                 # enqueue leaves the job running. Startup requeues that job;
@@ -340,7 +416,10 @@ def process_account_import_task(
                 service.complete_job(job_id=job_id, user_id=user_id)
                 return True
 
-            report = diagnose_openai_export_path(export_root)
+            report = diagnose_openai_export_path(
+                export_root,
+                **({"materialization": materialization} if materialization else {}),
+            )
             inventory = report.inventory
             if inventory.legacy_detected or inventory.sharded_detected:
                 handoff_failure: AccountImportEmbeddingHandoffRetryable | None = None
@@ -379,6 +458,7 @@ def process_account_import_task(
                         {
                             "openai_import_source_id": openai_import_source_id,
                             "openai_import_job_id": job_id,
+                            "materialization": materialization,
                         }
                         if openai_import_source_id is not None
                         else {}

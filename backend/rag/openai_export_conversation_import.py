@@ -32,6 +32,10 @@ from backend.rag.openai_export_adapter import (
     OpenAILegacyExportAdapter,
     OpenAIShardedExportAdapter,
 )
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -358,7 +362,8 @@ def _conversation_spool(
     diagnostic_dir: Path,
     *,
     verify_group_evidence: bool = False,
-) -> Iterator[sqlite3.Connection]:
+    materialization: _ImportMaterialization | None = None,
+) -> Iterator[tuple[sqlite3.Connection, int, set[int]]]:
     """Rebuildable, job-local ordering scratch; never a checkpoint authority."""
     with TemporaryDirectory(prefix="openai-order-", dir=diagnostic_dir) as scratch:
         with sqlite3.connect(Path(scratch) / "conversations.sqlite3") as db:
@@ -367,14 +372,17 @@ def _conversation_spool(
             db.execute("PRAGMA cache_size=-8192")
             db.execute(
                 "CREATE TABLE conversations (ordinal INTEGER PRIMARY KEY, "
-                "create_key REAL, update_key REAL, payload TEXT NOT NULL)"
+                "create_key REAL, update_key REAL, payload TEXT NOT NULL, tag BLOB)"
             )
             source = adapter.iter_conversations(
                 inventory,
                 scratch_dir=Path(scratch),
                 **({"preserve_duplicates": True} if verify_group_evidence else {}),
+                **({"materialization": materialization} if materialization else {}),
             )
             seen_groups: dict[str, tuple[int, str | None | object]] = {}
+            conflicting_ordinals: set[int] = set()
+            staged_conversations = 0
             unresolved = object()
             from guardian.core.openai_import_routing import (
                 UnresolvedOpenAIGroup,
@@ -397,38 +405,57 @@ def _conversation_spool(
                         if previous is not None:
                             first_ordinal, first_group = previous
                             if first_group != group and first_group is not unresolved:
-                                (first_payload,) = db.execute(
-                                    "SELECT payload FROM conversations WHERE ordinal = ?",
+                                first_payload, first_tag = db.execute(
+                                    "SELECT payload, tag FROM conversations WHERE ordinal = ?",
                                     (first_ordinal,),
                                 ).fetchone()
-                                first = json.loads(first_payload)
+                                first = _read_spooled_conversation(
+                                    materialization,
+                                    first_ordinal,
+                                    first_payload,
+                                    first_tag,
+                                )
                                 first.pop("conversation_template_id", None)
+                                payload = json.dumps(first, ensure_ascii=False)
+                                tag = (
+                                    materialization._tag(
+                                        "conversation", first_ordinal, payload
+                                    )
+                                    if materialization
+                                    else None
+                                )
                                 db.execute(
-                                    "UPDATE conversations SET payload = ? WHERE ordinal = ?",
-                                    (
-                                        json.dumps(first, ensure_ascii=False),
-                                        first_ordinal,
-                                    ),
+                                    "UPDATE conversations SET payload = ?, tag = ? WHERE ordinal = ?",
+                                    (payload, tag, first_ordinal),
                                 )
                                 seen_groups[source_id] = (first_ordinal, unresolved)
+                                conflicting_ordinals.add(first_ordinal)
                             continue
                         seen_groups[source_id] = (ordinal, group)
+                payload = json.dumps(conversation, ensure_ascii=False)
+                tag = (
+                    materialization._tag("conversation", ordinal, payload)
+                    if materialization
+                    else None
+                )
                 db.execute(
-                    "INSERT INTO conversations VALUES (?, ?, ?, ?)",
+                    "INSERT INTO conversations VALUES (?, ?, ?, ?, ?)",
                     (
                         ordinal,
                         _source_timestamp(conversation, "create_time"),
                         _source_timestamp(conversation, "update_time"),
-                        json.dumps(conversation, ensure_ascii=False),
+                        payload,
+                        tag,
                     ),
                 )
+                staged_conversations += 1
             db.execute(
                 "CREATE INDEX conversations_created ON conversations(create_key, ordinal)"
             )
             db.execute(
                 "CREATE INDEX conversations_updated ON conversations(update_key, ordinal)"
             )
-            yield db
+            yield db, staged_conversations, conflicting_ordinals
 
 
 def _ordered_rows(db: sqlite3.Connection, order: str) -> sqlite3.Cursor:
@@ -438,7 +465,15 @@ def _ordered_rows(db: sqlite3.Connection, order: str) -> sqlite3.Cursor:
         clause = "create_key ASC, ordinal ASC"
     else:
         clause = "ordinal ASC"
-    return db.execute(f"SELECT ordinal, payload FROM conversations ORDER BY {clause}")
+    return db.execute(
+        f"SELECT ordinal, create_key, update_key, payload, tag FROM conversations ORDER BY {clause}"
+    )
+
+
+def _read_spooled_conversation(materialization, ordinal, payload, tag):
+    if materialization is not None:
+        return materialization._verified_conversation(ordinal, payload, tag)
+    return json.loads(payload)
 
 
 def import_openai_export_conversations(
@@ -460,6 +495,7 @@ def import_openai_export_conversations(
     openai_import_source_id: str | None = None,
     on_batch_committed: Callable[[dict[str, Any]], None] | None = None,
     openai_import_job_id: str | None = None,
+    materialization: _ImportMaterialization | None = None,
 ) -> ImportDiagnostics:
     """Import OpenAI export conversations into Codexify chat tables.
 
@@ -475,6 +511,12 @@ def import_openai_export_conversations(
         on_batch_committed: Callback invoked only after the conversation batch
             import has committed through the existing ingestion path.
     """
+    if materialization is not None:
+        if not isinstance(materialization, _ImportMaterialization):
+            raise ImportMaterializationError("Invalid OpenAI materialization")
+        materialization.require_scope(
+            openai_import_job_id, user_id, openai_import_source_id
+        )
     start_ts = time.monotonic()
     root = Path(root_path).expanduser().resolve()
     diag_dir = Path(diagnostic_dir).expanduser().resolve()
@@ -513,7 +555,10 @@ def import_openai_export_conversations(
     # --- Diagnosis pass ---
     detector = OpenAIExportDetector()
     try:
-        inventory = detector.scan(root)
+        inventory = detector.scan(
+            root,
+            **({"materialization": materialization} if materialization else {}),
+        )
     except Exception as exc:
         diagnostics.errors.append(f"Scan failed: {exc}")
         diagnostics.completed_at = datetime.now(timezone.utc).isoformat()
@@ -545,16 +590,32 @@ def import_openai_export_conversations(
             inventory,
             diag_dir,
             verify_group_evidence=openai_import_source_id is not None,
-        ) as db:
-            diagnostics.conversations_discovered = db.execute(
-                "SELECT COUNT(*) FROM conversations"
-            ).fetchone()[0]
+            materialization=materialization,
+        ) as (db, staged_conversations, conflicting_ordinals):
+            diagnostics.conversations_discovered = staged_conversations
             db.execute(
-                "CREATE TABLE selected (position INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL)"
+                "CREATE TABLE selected (position INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, tag BLOB)"
             )
             latest: float | None = None
-            for ordinal, payload in _ordered_rows(db, order):
-                conv = json.loads(payload)
+            ordered_count = 0
+            for ordinal, create_key, update_key, payload, tag in _ordered_rows(
+                db, order
+            ):
+                ordered_count += 1
+                conv = _read_spooled_conversation(
+                    materialization, ordinal, payload, tag
+                )
+                if materialization and (
+                    create_key != _source_timestamp(conv, "create_time")
+                    or update_key != _source_timestamp(conv, "update_time")
+                    or (
+                        ordinal in conflicting_ordinals
+                        and "conversation_template_id" in conv
+                    )
+                ):
+                    raise ImportMaterializationError(
+                        "OpenAI conversation ordering evidence conflicts"
+                    )
                 conversation_id = str(
                     conv.get("conversation_id") or conv.get("id") or ""
                 )
@@ -582,9 +643,15 @@ def import_openai_export_conversations(
                         }
                     )
                     continue
+                position = diagnostics.conversations_accepted
+                selection_tag = (
+                    materialization._tag("selection", position, ordinal, tag.hex())
+                    if materialization
+                    else None
+                )
                 db.execute(
-                    "INSERT INTO selected VALUES (?, ?)",
-                    (diagnostics.conversations_accepted, ordinal),
+                    "INSERT INTO selected VALUES (?, ?, ?)",
+                    (position, ordinal, selection_tag),
                 )
                 diagnostics.conversations_accepted += 1
                 diagnostics.messages_discovered += _count_messages_in_conversation(conv)
@@ -596,6 +663,10 @@ def import_openai_export_conversations(
                             timestamp /= 1000.0
                         if latest is None or timestamp > latest:
                             latest = timestamp
+            if materialization and ordered_count != staged_conversations:
+                raise ImportMaterializationError(
+                    "OpenAI conversation spool row count conflicts"
+                )
             if latest is not None:
                 diagnostics.latest_source_timestamp = datetime.fromtimestamp(
                     latest, timezone.utc
@@ -604,11 +675,33 @@ def import_openai_export_conversations(
             if not dry_run and diagnostics.conversations_accepted:
 
                 def selected_conversations() -> Iterator[dict[str, Any]]:
-                    for (payload,) in db.execute(
-                        "SELECT c.payload FROM selected s JOIN conversations c "
+                    rows = db.execute(
+                        "SELECT s.position, c.ordinal, c.payload, c.tag, s.tag "
+                        "FROM selected s JOIN conversations c "
                         "ON c.ordinal = s.ordinal ORDER BY s.position"
-                    ):
-                        yield json.loads(payload)
+                    )
+                    count = 0
+                    for position, ordinal, payload, tag, selection_tag in rows:
+                        conv = _read_spooled_conversation(
+                            materialization, ordinal, payload, tag
+                        )
+                        if materialization:
+                            if (
+                                position != count
+                                or count >= diagnostics.conversations_accepted
+                            ):
+                                raise ImportMaterializationError(
+                                    "OpenAI conversation selection conflicts"
+                                )
+                            materialization._check(
+                                selection_tag, "selection", position, ordinal, tag.hex()
+                            )
+                        count += 1
+                        yield conv
+                    if materialization and count != diagnostics.conversations_accepted:
+                        raise ImportMaterializationError(
+                            "OpenAI conversation selection is incomplete"
+                        )
 
                 try:
                     _import_with_checkpoints(
@@ -626,7 +719,10 @@ def import_openai_export_conversations(
                         ),
                         on_batch_committed=on_batch_committed,
                         **(
-                            {"openai_import_job_id": openai_import_job_id}
+                            {
+                                "openai_import_job_id": openai_import_job_id,
+                                "materialization": materialization,
+                            }
                             if openai_import_job_id is not None
                             else {}
                         ),
@@ -682,6 +778,7 @@ def _import_with_checkpoints(
     on_batch_committed: Callable[[dict[str, Any]], None] | None,
     openai_import_source_id: str | None = None,
     openai_import_job_id: str | None = None,
+    materialization: _ImportMaterialization | None = None,
 ) -> None:
     """Import conversations in bounded batches with checkpointing."""
     batch_count = (total + batch_size - 1) // batch_size
@@ -697,7 +794,9 @@ def _import_with_checkpoints(
         pending: list[dict[str, Any]] = []
         for conv in batch:
             conv_id = str(conv.get("conversation_id") or conv.get("id") or "")
-            if conv_id in completed_conversation_ids or ckpt.is_completed(conv_id):
+            if conv_id in completed_conversation_ids or (
+                materialization is None and ckpt.is_completed(conv_id)
+            ):
                 diagnostics.conversations_skipped_checkpoint += 1
                 continue
             pending.append(conv)
@@ -730,7 +829,10 @@ def _import_with_checkpoints(
             disable_personal_facts=disable_personal_facts,
             messages_only=messages_only,
             **(
-                {"openai_import_job_id": openai_import_job_id}
+                {
+                    "openai_import_job_id": openai_import_job_id,
+                    "materialization": materialization,
+                }
                 if openai_import_job_id is not None
                 else {}
             ),
@@ -830,6 +932,10 @@ def _import_with_checkpoints(
             diagnostics.messages_imported,
         )
 
+    if materialization is not None and next(all_conversations, None) is not None:
+        raise ImportMaterializationError(
+            "OpenAI conversation selection exceeded its count"
+        )
     diagnostics.text_import_complete = True
 
 
@@ -842,6 +948,7 @@ def _import_conversation_batch(
     messages_only: bool,
     openai_import_source_id: str | None = None,
     openai_import_job_id: str | None = None,
+    materialization: _ImportMaterialization | None = None,
 ) -> dict[str, Any]:
     """Import a single batch of conversations with short transactions.
 
@@ -924,7 +1031,10 @@ def _import_conversation_batch(
                 embedding_mode=effective_embedding,
                 disable_personal_facts=disable_personal_facts,
                 **(
-                    {"openai_import_job_id": openai_import_job_id}
+                    {
+                        "openai_import_job_id": openai_import_job_id,
+                        "materialization": materialization,
+                    }
                     if openai_import_job_id is not None
                     else {}
                 ),

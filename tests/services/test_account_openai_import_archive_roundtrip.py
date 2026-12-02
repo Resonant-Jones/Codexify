@@ -307,12 +307,13 @@ def test_v11_imported_origin_roundtrip_retains_descriptive_custody(
     source_url,  # noqa: F811 -- imported pytest fixture
     target_url,  # noqa: F811 -- imported pytest fixture
     monkeypatch,
+    tmp_path,
 ):
     from tests.migration.test_imported_message_origin_custody_postgres import (
         OWNER as imported_owner,
     )
     from tests.migration.test_imported_message_origin_custody_postgres import (
-        ingest,
+        import_staged_record,
         record,
         seed_import,
         stored,
@@ -323,9 +324,9 @@ def test_v11_imported_origin_roundtrip_retains_descriptive_custody(
         _seed_account(url, imported_owner)
 
     source, target = PgDB(source_url), PgDB(target_url)
-    logical_source, job = seed_import(source, imported_owner)
+    logical_source, _ = seed_import(source, imported_owner)
     monkeypatch.setattr(dependencies, "chatlog_db", source)
-    ingest(record(), logical_source, job)
+    import_staged_record(source, tmp_path, record(), logical_source)
     originals = stored(source)
     assert len(originals) == 2
     assert all(

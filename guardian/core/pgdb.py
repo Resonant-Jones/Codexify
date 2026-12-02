@@ -17,6 +17,7 @@ import os
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Generator, List, Optional, Tuple
@@ -46,6 +47,10 @@ from guardian.core.db import (
 )
 from guardian.core.hosted_room_completion_context import (
     validate_hosted_room_completion_context,
+)
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
 )
 from guardian.core.imported_message_provenance import (
     IMPORTED_CUSTODY_FIELD,
@@ -147,6 +152,7 @@ class _SavedOpenAIImport:
     user_id: str
     source_id: str
     conversation_id: str
+    materialization: _ImportMaterialization | None
 
 
 class _BorrowedConversationConnection:
@@ -1928,11 +1934,17 @@ class PgDB(ChatDB):
         source_id: str,
         job_id: str,
         conversation_id: str,
+        materialization: _ImportMaterialization | None = None,
     ) -> _SavedOpenAIImport:
         """Lock the admitted job, bound thread, source and active Project."""
         transaction = self._conversation_connection.get()
         if transaction is None:
             raise OpenAIImportPlacementConflict("Saved import transaction required")
+        manifest = locator = None
+        if materialization is not None:
+            materialization.require_scope(job_id, user_id, source_id)
+            manifest = materialization.manifest
+            locator = materialization.staging_locator
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -1944,6 +1956,9 @@ class PgDB(ChatDB):
                 JOIN openai_account_import_jobs j ON j.openai_import_source_id = s.id
                                                  AND j.user_id = s.user_id
                 WHERE j.id = %s AND j.status = 'running' AND j.source_system = 'openai'
+                  AND (%s::jsonb IS NULL OR (
+                    j.staged_manifest = %s::jsonb AND j.staging_locator = %s
+                  ))
                   AND t.id = %s AND t.user_id = %s AND s.id = %s
                   AND t.origin_system = 'openai' AND p.archived_at IS NULL
                   AND (t.metadata->>'source_thread_id' IS NULL
@@ -1951,7 +1966,16 @@ class PgDB(ChatDB):
                 FOR UPDATE OF t
                 FOR SHARE OF s, p, j
                 """,
-                (job_id, thread_id, user_id, source_id, conversation_id),
+                (
+                    job_id,
+                    manifest,
+                    manifest,
+                    locator,
+                    thread_id,
+                    user_id,
+                    source_id,
+                    conversation_id,
+                ),
             )
             project = cur.fetchone()
             if project is not None:
@@ -1979,7 +2003,7 @@ class PgDB(ChatDB):
                 "Saved OpenAI import authority is unavailable"
             )
         return _SavedOpenAIImport(
-            transaction, thread_id, user_id, source_id, conversation_id
+            transaction, thread_id, user_id, source_id, conversation_id, materialization
         )
 
     def create_imported_openai_message(
@@ -1988,11 +2012,25 @@ class PgDB(ChatDB):
         binding: _SavedOpenAIImport,
         record: dict[str, Any],
         metadata: dict[str, Any],
+        record_tag: bytes | None,
     ) -> int:
         """Insert normalized content and the internally constructed witness together."""
         transaction = self._conversation_connection.get()
         if transaction is None or binding.connection is not transaction:
             raise OpenAIImportPlacementConflict("Saved import transaction required")
+        materialization = binding.materialization
+        if materialization is None:
+            raise ImportMaterializationError(
+                "OpenAI message lacks materialization evidence"
+            )
+        record = deepcopy(record)
+        metadata = deepcopy(metadata)
+        materialization._check_message(
+            record_tag,
+            binding.conversation_id,
+            metadata.get("canonical_filter_profile"),
+            record,
+        )
         assertion = build_openai_origin_assertion(
             record,
             source_id=binding.source_id,

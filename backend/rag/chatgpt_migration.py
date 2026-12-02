@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from guardian.core import dependencies
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+)
 from guardian.personal_facts.guardrail_policy import (
     CandidateInput,
     classify_personal_fact_candidate,
@@ -498,6 +502,8 @@ def _write_canonical_messages(
     origin_system: str | None = None,
     openai_import_source_id: str | None = None,
     openai_import_job_id: str | None = None,
+    materialization: _ImportMaterialization | None = None,
+    message_tags: list[bytes] | None = None,
     openai_group_id: str | None = None,
     placement_stats: dict[str, int] | None = None,
     pending_facts: (
@@ -547,6 +553,14 @@ def _write_canonical_messages(
         raise OpenAIImportPlacementConflict(
             "Saved import requires a selected OpenAI source"
         )
+    if materialization is not None:
+        materialization.require_scope(
+            openai_import_job_id, user_id, openai_import_source_id
+        )
+        if message_tags is None or len(message_tags) != len(messages):
+            raise ImportMaterializationError(
+                "OpenAI conversation lacks normalized message evidence"
+            )
 
     if canonical_origin == "openai" and (
         openai_import_source_id is not None
@@ -639,6 +653,7 @@ def _write_canonical_messages(
                 source_id=openai_import_source_id,
                 job_id=openai_import_job_id,
                 conversation_id=source_thread_id,
+                materialization=materialization,
             )
     else:
         if openai_import_job_id is not None:
@@ -648,6 +663,7 @@ def _write_canonical_messages(
                 source_id=openai_import_source_id,
                 job_id=openai_import_job_id,
                 conversation_id=source_thread_id,
+                materialization=materialization,
             )
         _update_thread_metadata_best_effort(
             chatlog_db,
@@ -656,7 +672,12 @@ def _write_canonical_messages(
             strict=callable(getattr(chatlog_db, "conversation_transaction", None)),
         )
 
-    for msg in messages:
+    for index, msg in enumerate(messages):
+        message_tag = message_tags[index] if message_tags is not None else None
+        if materialization is not None:
+            materialization._check_message(
+                message_tag, source_thread_id, import_profile, msg
+            )
         source_message_id = msg["source_message_id"]
         existing = _find_existing_message_for_source(
             chatlog_db,
@@ -691,6 +712,10 @@ def _write_canonical_messages(
             ):
                 raise OpenAIImportPlacementConflict("OpenAI message owner conflicts")
             if existing.get(IMPORTED_CUSTODY_FIELD) is not None:
+                if materialization is None:
+                    raise ImportMaterializationError(
+                        "Witnessed OpenAI replay requires a verified materialization"
+                    )
                 stored = parse_imported_origin_assertion(
                     existing_meta.get(IMPORTED_ORIGIN_KEY)
                 )
@@ -726,11 +751,12 @@ def _write_canonical_messages(
                     )
                 continue
             merged_meta = _merge_temporal_meta(existing_meta, temporal_meta)
-        elif import_binding is not None:
+        elif materialization is not None:
             mid = chatlog_db.create_imported_openai_message(
                 binding=import_binding,
                 record=msg,
                 metadata=temporal_meta,
+                record_tag=message_tag,
             )
             messages_count += 1
             merged_meta = None
@@ -1921,7 +1947,11 @@ def _normalize_mainline_messages(
                 "imported_at": imported_at,
                 "source_thread_id": source_thread_id,
                 "source_message_id": str(node_id),
-                "mapping_node_record_id": node.get("id", node_id),
+                "mapping_node_record_id": (
+                    None
+                    if node.get("_codexify_synthetic_identity")
+                    else node.get("id", node_id)
+                ),
                 "source_is_internal": _is_user_system_message(message),
                 "source_time_basis": source_time_basis,
                 "turn_index": turn_index,
@@ -2037,6 +2067,7 @@ def ingest_chatgpt_conversation_records(
     disable_personal_facts: bool = False,
     openai_import_source_id: str | None = None,
     openai_import_job_id: str | None = None,
+    materialization: _ImportMaterialization | None = None,
 ) -> Dict[str, Any]:
     """Ingest validated ChatGPT-shaped conversation records.
 
@@ -2055,6 +2086,15 @@ def ingest_chatgpt_conversation_records(
     if openai_import_job_id is not None and openai_import_source_id is None:
         raise ValueError("A saved import job requires its selected source")
 
+    if materialization is not None:
+        if not isinstance(materialization, _ImportMaterialization):
+            raise ImportMaterializationError("Invalid OpenAI materialization")
+        materialization.require_scope(
+            openai_import_job_id, user_id, openai_import_source_id
+        )
+        # Consume only the canonical decoded envelope. The ordinary callback
+        # and diagnostics copy is never the normalizer's authority.
+        data = [materialization._read_conversation(conv) for conv in data]
     data = _validate_chatgpt_export_payload(data)
 
     chatlog_db = dependencies.chatlog_db
@@ -2139,6 +2179,17 @@ def ingest_chatgpt_conversation_records(
                     "placement_stats": placement_stats,
                     "openai_import_job_id": openai_import_job_id,
                 }
+                if materialization is not None:
+                    source_scope["materialization"] = materialization
+                    source_scope["message_tags"] = [
+                        materialization._tag(
+                            "normalized-message",
+                            source_thread_id,
+                            _CHATGPT_IMPORT_PROFILE,
+                            message,
+                        )
+                        for message in messages
+                    ]
 
             writing_canonical = True
             imported_threads, imported_messages = _ingest_canonical_messages(
@@ -2165,7 +2216,7 @@ def ingest_chatgpt_conversation_records(
             messages_count += imported_messages
 
         except (ValueError, KeyError, TypeError) as e:
-            if writing_canonical:
+            if writing_canonical or materialization is not None:
                 raise
             logger.error("Failed to import conversation: %s", e)
             continue
