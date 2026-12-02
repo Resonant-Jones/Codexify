@@ -1866,6 +1866,7 @@ def _normalize_mainline_messages(
     conversation_created_at: Optional[datetime],
     imported_at: datetime,
     import_grouping_metadata: Dict[str, Any],
+    extract_context_facts: bool = True,
 ) -> Tuple[List[Dict[str, Any]], int, Dict[str, int], List[Dict[str, Any]]]:
     messages: list[dict[str, Any]] = []
     filtered_count = 0
@@ -1897,7 +1898,10 @@ def _normalize_mainline_messages(
         if filter_reason:
             # Extract third-person personal facts from model_editable_context
             # BEFORE discarding the message content from the thread.
-            if filter_reason == "content_type: model_editable_context":
+            if (
+                extract_context_facts
+                and filter_reason == "content_type: model_editable_context"
+            ):
                 context_text = _extract_text_content(content)
                 if context_text:
                     temp_msg = {

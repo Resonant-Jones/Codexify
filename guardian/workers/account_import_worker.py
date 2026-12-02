@@ -11,7 +11,7 @@ import zipfile
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Protocol
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -32,6 +32,7 @@ from guardian.core.chatlog_postgres import PostgresChatLogDB
 from guardian.core.db import GuardianDB
 from guardian.core.import_materialization_binding import (
     ImportMaterializationError,
+    _CheckedArchive,
     _ImportMaterialization,
     _VerifiedInput,
 )
@@ -42,6 +43,7 @@ from guardian.queue.account_import_queue import (
 )
 from guardian.services.openai_account_import import (
     AccountImportError,
+    AccountImportLimits,
     OpenAIAccountImportService,
     normalize_import_relative_path,
 )
@@ -82,12 +84,17 @@ def _get_service() -> OpenAIAccountImportService:
     return OpenAIAccountImportService(db=GuardianDB(_database_url()))
 
 
+class _ArchivePolicy(Protocol):
+    @property
+    def limits(self) -> AccountImportLimits: ...
+
+
 def _safe_extract_zip(
     archive: Path,
     destination: Path,
     *,
-    service: OpenAIAccountImportService,
-    materialization: _ImportMaterialization | None = None,
+    service: _ArchivePolicy,
+    materialization: _CheckedArchive | None = None,
 ) -> Path:
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -176,6 +183,7 @@ def _safe_extract_zip(
                         )
                     sink.write(chunk)
                     if materialization:
+                        materialization.check_progress()
                         digest.update(chunk)
             if materialization:
                 members[target] = _VerifiedInput(copied, digest.hexdigest())
@@ -187,9 +195,9 @@ def _safe_extract_zip(
 def _resolve_export_root(
     staged_root: Path,
     *,
-    service: OpenAIAccountImportService,
+    service: _ArchivePolicy,
     workspace: Path,
-    materialization: _ImportMaterialization | None = None,
+    materialization: _CheckedArchive | None = None,
 ) -> Path:
     files = (
         materialization.files(staged_root)
