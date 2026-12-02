@@ -851,6 +851,10 @@ export function usePersonaStudioLocalDraftState() {
       hydrationDraftsById: hasStoredDrafts ? {} : clone(localState.draftProfilesById),
     };
   });
+  const [catalog, setCatalog] = useState<
+    { state: "loading" | "ready" } | { state: "failed"; error: unknown }
+  >({ state: "loading" });
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingWritesRef = useRef(new Set<string>());
   const sessionGenerationRef = useRef(0);
 
@@ -860,6 +864,7 @@ export function usePersonaStudioLocalDraftState() {
 
   useEffect(() => {
     let cancelled = false;
+    setCatalog({ state: "loading" });
     const generation = sessionGenerationRef.current;
     void (async () => {
       try {
@@ -870,12 +875,15 @@ export function usePersonaStudioLocalDraftState() {
         setState((previous) => manifests.reduce(
           (next, manifest) => acceptManifest(next, manifest), previous
         ));
-      } catch {
-        // Local work remains recoverable but unconfirmed when hydration fails.
+        setCatalog({ state: "ready" });
+      } catch (error) {
+        if (!cancelled && generation === sessionGenerationRef.current) {
+          setCatalog({ state: "failed", error });
+        }
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [loadAttempt]);
 
   const selectedProfile = useMemo(
     () =>
@@ -976,29 +984,68 @@ export function usePersonaStudioLocalDraftState() {
 
   const persistProfile = useCallback(async (
     submitted: PersonaProfileDraft,
-    create: boolean
+    create: boolean,
+    characterOnly = false
   ) => {
     const id = submitted.id;
-    // Bound one request per profile in this editor; a second click cannot
-    // introduce overlapping writes or locally predicted revision ordering.
     if (pendingWritesRef.current.has(id)) return;
     pendingWritesRef.current.add(id);
     const generation = sessionGenerationRef.current;
     try {
-      const body = buildPersonaProfileWriteBody(submitted);
+      const prompt = submitted.config.prompt.systemPrompt;
+      // The field patch updates the current manifest under the backend row lock.
+      // A whole-manifest write here could undo a concurrent Lens Editor change.
       const response = create
-        ? await createPersonaProfileOnBackend(body)
-        : await updatePersonaProfileOnBackend(id, body);
+        ? await createPersonaProfileOnBackend(buildPersonaProfileWriteBody(submitted))
+        : await updatePersonaProfileOnBackend(id, characterOnly
+            ? { system_prompt: prompt }
+            : buildPersonaProfileWriteBody(submitted));
       const manifest = acknowledgedManifest(response, id);
+      if (characterOnly && manifest.prompt.systemPrompt !== prompt) {
+        throw new Error("The server returned different character text. Reload to review it.");
+      }
       if (generation !== sessionGenerationRef.current) return;
-      setState((previous) => acceptManifest(previous, manifest, submitted));
-    } catch {
-      // Neither failure nor request acceptance establishes saved state.
-      // Preserve both the last acknowledged baseline and all draft work.
+      setState((previous) => {
+        const previousBaseline = characterOnly
+          ? previous.profiles.find(profile => profile.id === id)
+          : submitted;
+        const next = acceptManifest(previous, manifest, previousBaseline);
+        if (!characterOnly || next === previous) return next;
+        const oldDraft = previous.draftProfilesById[id];
+        const oldPrompt = previous.savedManifestsById[id]?.prompt.systemPrompt;
+        // Preserve separate, unsaved Lens Editor work. Bring its clean prompt
+        // forward when this editor changes that field.
+        if (!oldDraft || oldDraft.config.prompt.systemPrompt !== oldPrompt) {
+          return { ...next, selectedProfileId: id };
+        }
+        const draft = cloneProfile(next.draftProfilesById[id]);
+        draft.config.prompt.systemPrompt = prompt;
+        return {
+          ...next,
+          selectedProfileId: id,
+          draftProfilesById: { ...next.draftProfilesById, [id]: draft },
+        };
+      });
+      return manifest;
+    } catch (error) {
+      if (characterOnly) throw error;
+      // Lens Editor keeps its last acknowledgement and recoverable draft.
     } finally {
       pendingWritesRef.current.delete(id);
     }
   }, []);
+
+  const saveCharacterPrompt = async (id: string, prompt: string, newName?: string) => {
+    const manifest = state.savedManifestsById[id];
+    if (newName === undefined && !manifest) throw new Error("Reload the owned Lens.");
+    const draft = manifest ? manifestToDraft(manifest) : createBlankPersonaProfileDraft(id);
+    if (newName !== undefined) {
+      draft.name = newName;
+      draft.config.identity.name = newName;
+    }
+    draft.config.prompt.systemPrompt = prompt;
+    return persistProfile(draft, !manifest, true);
+  };
 
   const saveSelectedProfile = useCallback(() => {
     if (!selectedProfile || !isDirty) return;
@@ -1081,6 +1128,16 @@ export function usePersonaStudioLocalDraftState() {
 
   return {
     ...state,
+    catalog,
+    reloadCatalog: () => {
+      setCatalog({ state: "loading" });
+      setState(previous => ({ ...previous, savedManifestsById: {} }));
+      setLoadAttempt(attempt => attempt + 1);
+    },
+    saveCharacterPrompt,
+    prepareLensEditor: (id: string) => {
+      persistPersonaStudioLocalState({ ...state, selectedProfileId: id, activeTab: "Prompt" });
+    },
     selectedProfile,
     selectedSavedProfile,
     selectedSavedManifest,

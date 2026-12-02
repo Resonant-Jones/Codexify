@@ -46,6 +46,9 @@ from starlette.responses import StreamingResponse
 
 from guardian.cognition.identity_policy import can_run_deep_identity_modeling
 from guardian.cognition.system_profiles.resolver import ProfileResolutionError
+from guardian.command_bus.contracts import ActorSpec, InvokeArguments, InvokeRequest
+from guardian.command_bus.invoke import execute_invoke
+from guardian.command_bus.loopback_http_adapter import resolve_loopback_base
 from guardian.context.context_directive_resolver import (
     resolve_context_request_plans,
     serialize_context_request_plans,
@@ -144,6 +147,7 @@ from guardian.queue.redis_queue import (
     run_with_redis_timeout,
 )
 from guardian.queue.turn_lock import acquire_turn_lock, release_turn_lock
+from guardian.routes import command_bus as command_bus_routes
 from guardian.services import iddb_settings_service
 from guardian.slash_commands import (
     MAX_SEARCH_QUERY_LENGTH,
@@ -595,8 +599,18 @@ class ThreadConfigUpdate(BaseModel):
         return value
 
 
+class LensSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: StrictStr = Field(
+        min_length=1, max_length=128, pattern=r"^\S(?:.*\S)?$"
+    )
+    attempt_id: uuid.UUID
+
+
 class ThreadProfileSwitchRequest(BaseModel):
     profile_id: StrictStr
+    canonical_lens_only: bool = False
 
     model_config = ConfigDict(extra="forbid")
 
@@ -3423,6 +3437,31 @@ def chat_get_thread_profile(
     }
 
 
+class _OwnedLensSwitchTarget:
+    """Narrow the existing resolver's DB interface to owned, revisioned selections."""
+
+    def __init__(self, db, account_id: str):
+        self.db = db
+        self.account_id = account_id
+
+    def get_chat_thread(self, thread_id):
+        thread = self.db.get_chat_thread(thread_id)
+        if not thread or thread.get("user_id") != self.account_id:
+            raise HTTPException(
+                status_code=403, detail="Conversation ownership required"
+            )
+        return thread
+
+    def set_thread_active_profile_id(self, thread_id, profile_id, *, profile_revision):
+        # Catalog and flow overrides can share a Lens ID. Only the resolver's
+        # owned Persona branch passes an immutable revision to this same setter.
+        if profile_revision is None:
+            raise HTTPException(status_code=404, detail="Owned Lens unavailable")
+        return self.db.set_thread_active_profile_id(
+            thread_id, profile_id, profile_revision=profile_revision
+        )
+
+
 def _switch_thread_profile_payload(
     thread_id: int,
     body: ThreadProfileSwitchRequest,
@@ -3438,13 +3477,32 @@ def _switch_thread_profile_payload(
         thread=thread,
     )
 
+    switch_db = chatlog_db
+    if body.canonical_lens_only:
+        account_id = request_user_scope.account_id
+        if not account_id or thread.get("user_id") != account_id:
+            raise HTTPException(
+                status_code=403, detail="Conversation ownership required"
+            )
+        switch_db = _OwnedLensSwitchTarget(chatlog_db, account_id)
+
     try:
         resolved = switch_thread_profile(
             thread_id,
             body.profile_id,
-            chatlog_db=chatlog_db,
+            chatlog_db=switch_db,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
+        if body.canonical_lens_only:
+            if isinstance(exc, ValueError):
+                raise HTTPException(
+                    status_code=404, detail="Owned Lens unavailable"
+                ) from exc
+            raise HTTPException(
+                status_code=503, detail="Lens selection unavailable"
+            ) from exc
         logger.warning(
             "[chat.profile.switch] failed thread_id=%s profile_id=%s err=%s",
             thread_id,
@@ -3466,8 +3524,9 @@ def _switch_thread_profile_payload(
         "active_profile_revision": resolved.active_profile_revision,
         "provider_override": resolved.provider_override,
         "model_override": resolved.model_override,
-        "profile": resolved.model_dump(mode="json"),
     }
+    if not body.canonical_lens_only:
+        payload["profile"] = resolved.model_dump(mode="json")
 
     try:
         event_bus.emit_event(
@@ -5456,11 +5515,18 @@ def api_chat_get_thread_profile(
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
     """Compat alias for GET /chat/{thread_id}/profile."""
-    return chat_get_thread_profile(
+    state = chat_get_thread_profile(
         thread_id,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
+    try:
+        state["lens_selection_available"] = bool(
+            command_bus_routes.get_store()._has_db() and resolve_loopback_base()
+        )
+    except RuntimeError:
+        state["lens_selection_available"] = False
+    return state
 
 
 @api_chat_router.patch("/{thread_id}/profile", operation_id="guardian.profile.switch")
@@ -5807,8 +5873,8 @@ async def receive_provider_request_capture(
 # argument, or historical message content.
 
 
-def _history_recall_principal(request: Request) -> RequestUserScope:
-    """Bind the recall account to authenticated authority only.
+def _authenticated_account_principal(request: Request) -> RequestUserScope:
+    """Bind the account to authenticated authority only.
 
     A caller-supplied ``X-User-Id`` header never establishes the principal.
     A static operator key binds to the configured local account; it is never
@@ -5889,6 +5955,94 @@ def _history_recall_principal(request: Request) -> RequestUserScope:
     return scope
 
 
+@api_chat_router.post("/{thread_id}/lens-selection", include_in_schema=False)
+async def api_chat_select_lens(
+    thread_id: int,
+    body: LensSelectionRequest,
+    request: Request,
+    principal: RequestUserScope = Depends(_authenticated_account_principal),
+):
+    """Invoke the governed switch for one deliberate, authenticated selection."""
+    thread = _require_thread_account_scope(thread_id, principal)
+    account_id = principal.account_id
+    if not account_id or thread.get("user_id") != account_id:
+        raise HTTPException(status_code=403, detail="Conversation ownership required")
+    store = command_bus_routes.get_store()
+    if not store._has_db():
+        raise HTTPException(status_code=503, detail="Durable Lens receipts unavailable")
+
+    command_id = "op::guardian.profile.switch"
+    key = uuid.uuid5(
+        uuid.NAMESPACE_URL, f"lens-selection/{account_id}/{body.attempt_id}"
+    )
+    invocation = InvokeRequest(
+        invoke_version="1.0",
+        command_id=command_id,
+        actor=ActorSpec(kind="human", id=account_id),
+        arguments=InvokeArguments(
+            path_params={"thread_id": thread_id},
+            body={"profile_id": body.profile_id, "canonical_lens_only": True},
+        ),
+        idempotency_key=str(key),
+    )
+    outcome = await execute_invoke(
+        payload=invocation,
+        auth_subject=account_id,
+        store=store,
+        app=request.app,
+        inbound_headers={
+            k: v
+            for k, v in request.headers.items()
+            if k in {"authorization", "cookie", "x-api-key"}
+        },
+        execution_lane="tools",
+        allow_write_execution=True,
+    )
+    receipt = await command_bus_routes.get_run(
+        outcome["run_id"], auth_subject=account_id
+    )
+    if receipt["command_id"] != command_id:
+        raise HTTPException(status_code=503, detail="Lens receipt unavailable")
+    status = receipt["status"]
+    result = receipt.get("result_json") or {}
+    switched = result.get("body") or {}
+    if status == "blocked":
+        raise HTTPException(status_code=403, detail="Lens selection blocked by policy")
+    if status in {"queued", "running"}:
+        return JSONResponse(
+            {"run_id": receipt["run_id"], "status": status}, status_code=202
+        )
+    if result.get("status_code") in {403, 404}:
+        raise HTTPException(
+            status_code=result["status_code"], detail="Owned Lens unavailable"
+        )
+    if (
+        status != "completed"
+        or result.get("status_code") != 200
+        or not isinstance(switched, dict)
+        or switched.get("ok") is not True
+        or switched.get("active_profile_id") != body.profile_id
+        or not switched.get("active_profile_revision")
+    ):
+        raise HTTPException(status_code=409, detail="Lens switch did not complete")
+
+    state = chat_get_thread_profile(thread_id, request_user_scope=principal)
+    pin = state["profile"]
+    applied = (
+        state["ok"]
+        and pin.get("source") == "persona_profile_revision"
+        and pin.get("active_profile_id") == body.profile_id
+        and pin.get("active_profile_revision") == switched["active_profile_revision"]
+    )
+    return {
+        "run_id": receipt["run_id"],
+        "status": status,
+        "applied": applied,
+        "profile_id": body.profile_id,
+        "revision": switched["active_profile_revision"],
+    }
+
+
 @api_chat_router.get(
     "/projects/{project_id}/history/search",
     operation_id="history.search",
@@ -5899,7 +6053,7 @@ def api_chat_search_account_history(
     start: Optional[str] = Query(default=None, max_length=MAX_DATE_BOUND_CHARACTERS),
     end: Optional[str] = Query(default=None, max_length=MAX_DATE_BOUND_CHARACTERS),
     limit: int = Query(default=MAX_RETURNED_MATCHES, ge=1, le=MAX_RETURNED_MATCHES),
-    principal: RequestUserScope = Depends(_history_recall_principal),
+    principal: RequestUserScope = Depends(_authenticated_account_principal),
 ):
     """Search the authenticated account's native conversation history.
 

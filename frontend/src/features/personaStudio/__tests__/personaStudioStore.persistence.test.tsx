@@ -140,6 +140,32 @@ describe("Persona Studio canonical saved-state authority", () => {
     expect(localStorage.getItem(PERSONA_STUDIO_STORAGE_KEY)).not.toContain('"revision"');
   });
 
+  it("patches only character text and keeps unrelated Studio work recoverable", async () => {
+    const hook = await hydrated();
+    rename(hook, "Unsaved name");
+    const prompt = "Speak plainly.\n\nAsk one question.";
+    const updated = { ...manifest, revision: 18, prompt: { ...manifest.prompt, systemPrompt: prompt } };
+    personaStudioApiMock.updatePersonaProfile.mockResolvedValueOnce(response(updated));
+    await act(async () => { await hook.result.current.saveCharacterPrompt("profile-1", prompt); });
+    expect(personaStudioApiMock.updatePersonaProfile).toHaveBeenCalledWith("profile-1", { system_prompt: prompt });
+    expect(hook.result.current.selectedSavedManifest).toEqual(updated);
+    expect(hook.result.current.selectedProfile?.name).toBe("Unsaved name");
+    expect(hook.result.current.selectedProfile?.config.prompt.systemPrompt).toBe(prompt);
+  });
+
+  it("hydrates a clean Lens Editor with concurrent fields from the character save acknowledgement", async () => {
+    const hook = await hydrated();
+    const updated = {
+      ...manifest, revision: 19,
+      prompt: { ...manifest.prompt, systemPrompt: "Updated character" },
+      model: { ...manifest.model, temperature: 0.89 },
+    };
+    personaStudioApiMock.updatePersonaProfile.mockResolvedValueOnce(response(updated));
+    await act(async () => { await hook.result.current.saveCharacterPrompt("profile-1", "Updated character"); });
+    expect(hook.result.current.selectedProfile?.config.model.temperature).toBe(0.89);
+    expect(hook.result.current.isDirty).toBe(false);
+  });
+
   it("preserves the canonical baseline and recoverable dirty work after update failure", async () => {
     const hook = await hydrated();
     rename(hook, "Failed update draft");

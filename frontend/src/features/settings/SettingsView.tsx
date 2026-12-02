@@ -5,7 +5,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import SegmentedThemeControl from "@/components/controls/SegmentedThemeControl";
 import { ThemeMode, ExtColors } from "@/types/ui";
 import { ChevronRight, ImagePlus } from "lucide-react";
@@ -29,9 +28,8 @@ import {
   getConnectionLogo,
   getConnectionMonogram,
 } from "@/features/connectors/connectorLogos";
-import ImprintReviewPanel from "@/features/settings/components/ImprintReviewPanel";
+import MyGuardianPanel from "./components/MyGuardianPanel";
 import PersonalFactsPanel from "@/features/settings/components/PersonalFactsPanel";
-import SystemPromptInspector from "@/features/settings/components/SystemPromptInspector";
 import FeedbackSettingsPanel from "@/features/settings/components/FeedbackSettingsPanel";
 import SettingsPanelDock from "@/features/settings/components/SettingsPanelDock";
 import SettingsPanelShell from "@/features/settings/components/SettingsPanelShell";
@@ -108,7 +106,7 @@ type SettingsTabDefinition = {
 const SETTINGS_TAB_DEFINITIONS: SettingsTabDefinition[] = [
   { value: "appearance", label: "Appearance" },
   { value: "feedback", label: "Feedback" },
-  { value: "system", label: "Imprint" },
+  { value: "system", label: "My Guardian" },
   { value: "connectors", label: "Connectors" },
   { value: "data", label: "Data" },
   { value: "connection", label: "Connection", requiresDesktop: true },
@@ -140,7 +138,7 @@ function normalizeSettingsTab(value: unknown): SettingsTab | null {
   if (!compact) return null;
   if (compact === "appearance") return "appearance";
   if (compact === "feedback") return "feedback";
-  if (compact === "system" || compact === "imprint") return "system";
+  if (compact === "system" || compact === "imprint" || compact === "myguardian") return "system";
   if (compact === "connectors") return "connectors";
   if (compact === "data") return "data";
   if (compact === "connection") return "connection";
@@ -348,6 +346,9 @@ export function SettingsView({
   glassTreatmentOverridden,
   onStartFeedbackConversation,
   onOpenConfigurationInspector,
+  threadId,
+  onOpenConversation,
+  onOpenLensEditor,
 }: {
   mode: ThemeMode;
   setMode: (m: ThemeMode) => void;
@@ -385,6 +386,9 @@ export function SettingsView({
   glassTreatmentEffective?: GlassTreatment;
   glassTreatmentOverridden?: boolean;
   onStartFeedbackConversation?: () => void;
+  threadId?: number;
+  onOpenConversation?: () => void;
+  onOpenLensEditor?: () => void;
   onOpenConfigurationInspector?: () => void;
 }) {
   const desktopMode = isTauriRuntime();
@@ -413,10 +417,7 @@ export function SettingsView({
   const [migrationStats, setMigrationStats] = useState<MigrationStats | null>(
     null
   );
-  const [name, setName] = useState(guardianName);
   const accountAppearance = useAccountPresentation();
-  const [uRole, setURole] = useState(role);
-  const [memo, setMemo] = useState(notes);
   const [desktopBackendBaseUrl, setDesktopBackendBaseUrl] = useState("");
   const [desktopShareBaseUrl, setDesktopShareBaseUrl] = useState("");
   const [desktopApiKeyInput, setDesktopApiKeyInput] = useState("");
@@ -440,12 +441,12 @@ export function SettingsView({
   const isImportTerminal = isTerminalStatus(importStatus);
   const shouldShowImportStatusPanel = importStatus !== "idle" && !importPanelHidden;
   const importElapsed = formatElapsed(importStartedAt, importNow);
-  const [localSaveMessage, setLocalSaveMessage] = useState<string | null>(null);
   const {
     ready: runtimeCapabilitiesReady,
     states: runtimeRouteStates,
   } = useRuntimeRouteCapabilities([
     SUPPORTED_PROFILE_ROUTE_LABELS.IMPRINT,
+    SUPPORTED_PROFILE_ROUTE_LABELS.SYSTEM_PROMPT,
     SUPPORTED_PROFILE_ROUTE_LABELS.CONNECTIONS,
     SUPPORTED_PROFILE_ROUTE_LABELS.CONNECTORS,
   ]);
@@ -478,12 +479,6 @@ export function SettingsView({
     }
     setImportPanelHidden(true);
   }
-  useEffect(() => setName(guardianName), [guardianName]);
-  useEffect(() => setURole(role), [role]);
-  useEffect(() => setMemo(notes), [notes]);
-  useEffect(() => {
-    setLocalSaveMessage(null);
-  }, [memo, name, uRole]);
   useEffect(() => {
     persistSettingsTab(tab);
   }, [tab]);
@@ -784,13 +779,6 @@ export function SettingsView({
     }
   }, [desktopMode, tab]);
 
-  function handleSave() {
-    setGuardianName(name);
-    setRole(uRole);
-    setNotes(memo);
-    setLocalSaveMessage("Saved locally.");
-  }
-
   const [fileLabel, setFileLabel] = useState<string>("");
   const [, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -953,6 +941,8 @@ export function SettingsView({
     const scrollContainer = settingsScrollContainerRef.current;
     if (!scrollContainer) return;
     scrollContainer.scrollTop = tabScrollPositionsRef.current[tab] ?? 0;
+    // Keep the restored tab visible in the horizontally scrolling phone dock.
+    tabButtonRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);
 
   useEffect(() => {
@@ -1064,7 +1054,7 @@ export function SettingsView({
               className="flex min-h-full w-full min-w-0 flex-col gap-[var(--shell-gap)]"
               style={{ maxWidth: SETTINGS_DENSITY.contentMaxWidth }}
             >
-            <HelpAndLearning />
+            {tab !== "system" && <HelpAndLearning />}
             {tab === "system" && (
           <SettingsSectionCard
             data-testid="settings-system-surface"
@@ -1074,67 +1064,18 @@ export function SettingsView({
             aria-labelledby={getSettingsTabButtonId("system")}
             className="space-y-[var(--shell-gap)]"
           >
-            <div
-              className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border p-[var(--card-pad)]"
-              style={{
-                borderColor: "var(--panel-border)",
-                background: "color-mix(in srgb, var(--panel-bg) 92%, transparent)",
-              }}
-            >
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-semibold" style={SETTINGS_DENSITY.sectionTitle}>Local Preview</div>
-                <p className="text-xs leading-5" style={{ color: "var(--muted)" }}>
-                  These values are local preview context only. The backend proposal
-                  truth is generated and reviewed in the Imprint workspace below.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 gap-[var(--radius-micro)] sm:grid-cols-2">
-                <div className="space-y-[calc(var(--radius-micro)/2)]">
-                  <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Guardian Nickname</div>
-                  <Input value={name} onChange={(e) => setName(e.target.value)} className="w-48 h-8 text-xs" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-                </div>
-                <div className="space-y-[calc(var(--radius-micro)/2)] sm:col-span-2">
-                  <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Occupation / Role</div>
-                  <Input value={uRole} onChange={(e) => setURole(e.target.value)} className="h-9" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-                </div>
-              </div>
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Notes</div>
-                <Textarea value={memo} onChange={(e) => setMemo(e.target.value)} rows={4} className="w-full" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-              </div>
-              <div className="flex items-center gap-[calc(var(--radius-micro)/2)]">
-                <Button
-                  type="button"
-                  onClick={handleSave}
-                  className="rounded-[var(--tile-radius,19px)]"
-                >
-                  Save
-                </Button>
-                {localSaveMessage ? (
-                  <span className="text-xs" style={{ color: "var(--muted)" }}>
-                    {localSaveMessage}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-
-            <SettingsSectionCard
-              data-testid="imprint-workspace"
-              data-layout-span="full"
-              className="space-y-[var(--shell-gap)]"
-            >
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-semibold" style={SETTINGS_DENSITY.sectionTitle}>Imprint Workspace</div>
-                <p className="text-xs leading-5" style={{ color: "var(--muted)" }}>
-                  Generate Proposal uses the backend authority path. Review, edit,
-                  and inspect the returned proposal through the mounted panels.
-                </p>
-              </div>
-              <ImprintReviewPanel />
-              <SystemPromptInspector />
-            </SettingsSectionCard>
+            <MyGuardianPanel
+              guardianName={guardianName} role={role} notes={notes}
+              setGuardianName={setGuardianName} setRole={setRole} setNotes={setNotes}
+              imprintRoute={imprintCapability}
+              inspectorRoute={runtimeRouteStates.system_prompt ?? "unknown"}
+              threadId={threadId} onOpenConversation={onOpenConversation}
+              onOpenLensEditor={onOpenLensEditor}
+            />
           </SettingsSectionCard>
         )}
+
+        {tab === "system" && <HelpAndLearning />}
 
         {tab === "appearance" && (
           <SettingsSectionCard
