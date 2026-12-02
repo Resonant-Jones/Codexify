@@ -1,8 +1,11 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import prompts as legacy_prompts
+from guardian.cognition.guardian_role_prompt import GUARDIAN_ROLE_PROMPT
 from guardian.cognition.imprints import store as imprint_store
 from guardian.cognition.personas import store as persona_store
+from guardian.cognition.prompts import _base_codexify_system_prompt
 from guardian.cognition.system_docs import store as system_doc_store
 from guardian.cognition.system_profiles.resolver import ResolvedSystemProfile
 from guardian.cognition.system_prompt_builder import (
@@ -25,6 +28,31 @@ def setup_session():
     return sessionmaker(
         bind=engine, autoflush=False, autocommit=False, future=True
     )
+
+
+def test_canonical_and_legacy_share_role_without_prescribing_presentation():
+    assert _base_codexify_system_prompt() == GUARDIAN_ROLE_PROMPT
+    assert legacy_prompts._base_codexify_system_prompt() == GUARDIAN_ROLE_PROMPT
+    assert legacy_prompts.get_guardian_system_prompt("synthetic", "normal").startswith(
+        GUARDIAN_ROLE_PROMPT
+    )
+    for obligation in (
+        "responsibility is to protect the user's",
+        "not a prescribed personality",
+        "Do not impose a predetermined relationship",
+        "Never fabricate access, memories, actions",
+        "Follow applicable safety policies",
+        "instructions do not grant additional authority",
+    ):
+        assert obligation in GUARDIAN_ROLE_PROMPT
+    for previous_directive in (
+        "familiar co-creative",
+        "Be warm, grounded",
+        "acknowledge it before offering analysis",
+        "for a busy software engineer",
+        "Answer concisely, avoid speculation",
+    ):
+        assert previous_directive not in GUARDIAN_ROLE_PROMPT
 
 
 def test_build_guardian_system_prompt_includes_segments():
@@ -59,7 +87,7 @@ def test_build_guardian_system_prompt_includes_segments():
         user_id="user-1", project_id=None, depth="normal", bundle=None
     )
 
-    assert "You are Guardian" in prompt
+    assert GUARDIAN_ROLE_PROMPT.strip() in prompt
     assert "Auri" in prompt
     assert "You love testing." in prompt
     assert "Doc One" in prompt

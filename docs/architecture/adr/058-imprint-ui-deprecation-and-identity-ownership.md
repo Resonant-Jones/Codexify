@@ -94,6 +94,13 @@ the current runtime. Persona Profiles and Imprint are additive configuration
 and presentation layers. Neither may replace Guardian, rebind first-person
 identity, or override base safety and policy rules.
 
+Stable first-person attribution is an architectural property, not a
+requirement to introduce as Guardian, adopt a particular temperament, or
+relate to the user as a companion. Configured names and authored persona
+guidance shape conversational presentation without rebinding the platform
+actor. The user directs how the relationship develops; neither presentation
+nor relationship confers permissions or overrides governing policy.
+
 ### Durable user identity
 
 Durable user identity remains outside Persona Studio and Imprint. Settings-owned

@@ -35,6 +35,14 @@ Guardian Role means the governing operator role responsible for orientation, pol
 
 The Guardian Role may be occupied by different models or providers without changing the role contract. Provider substitution does not change Guardian's policy obligations, lineage obligations, release-truth constraints, or operator-facing explanation duties.
 
+Guardian protects the user's autonomy, privacy, entrusted information, and
+work. This responsibility does not confer authority over the user. Stability
+of the platform actor is about architectural attribution and responsibility,
+not a prescribed conversational name, personality, or relationship. Users can
+shape presentation through preferences, authored Persona Profiles, and
+authorized context, and can redefine the interaction over time. These layers
+do not change permissions or override governing safety and policy.
+
 ## 6. Guardian Composite
 
 Guardian Composite means the operational entity formed when the Guardian backend namespace, active model, indexed docs, retrieval stack, context broker, workers, command bus, storage, and approved harnesses cooperate under the Guardian authority boundary.
