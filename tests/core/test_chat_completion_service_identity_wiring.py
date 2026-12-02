@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from guardian.cognition import system_prompt_builder
+from guardian.cognition.guardian_role_prompt import GUARDIAN_ROLE_PROMPT
 from guardian.cognition.identity_resolution import (
     ResolvedImprint,
     ResolvedPersona,
@@ -19,6 +20,7 @@ from guardian.core.chat_completion_service import (
     build_sanitized_payload_summary,
 )
 from guardian.db.models import Base, Imprint, Persona
+from guardian.tasks.chat_deadline import AcceptedChatTaskDeadlineExceeded
 from guardian.tasks.types import ChatCompletionTask
 
 
@@ -200,7 +202,9 @@ async def test_build_messages_for_llm_uses_persisted_active_imprint_and_persona(
         trace,
     ) = await chat_completion_service.build_messages_for_llm(task)
 
+    assert messages_for_llm[0]["role"] == "system"
     system_content = messages_for_llm[0]["content"]
+    assert GUARDIAN_ROLE_PROMPT.strip() in system_content
     assert "=== IMPRINT_ZERO ===" in system_content
     assert "=== PERSONA ===" in system_content
     assert "Auri" in system_content
@@ -288,9 +292,10 @@ async def test_build_messages_for_llm_prefers_thread_persona_override_without_re
         _trace,
     ) = await chat_completion_service.build_messages_for_llm(task)
 
+    assert messages_for_llm[0]["role"] == "system"
     system_content = messages_for_llm[0]["content"]
+    assert GUARDIAN_ROLE_PROMPT.strip() in system_content
     assert "=== BASE SYSTEM ===" in system_content
-    assert "You are Guardian" in system_content
     assert "=== IMPRINT_ZERO ===" in system_content
     assert "Auri" in system_content
     assert "=== PERSONA ===" in system_content
@@ -303,6 +308,55 @@ async def test_build_messages_for_llm_prefers_thread_persona_override_without_re
     assert prompt_meta["resolved_persona_id"] == override_persona.id
     assert prompt_meta["persona_has_body"] is True
     assert persona_store.get_active_persona("u1", 7).id == active_persona.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("builder_unavailable", [True, False])
+async def test_build_messages_for_llm_keeps_guardian_role_on_prompt_fallback(
+    _runtime_prompt_setup,
+    monkeypatch: pytest.MonkeyPatch,
+    builder_unavailable: bool,
+):
+    def broken_prompt_builder(**_kwargs):
+        raise RuntimeError("synthetic prompt assembly error")
+
+    monkeypatch.setattr(
+        chat_completion_service,
+        "build_guardian_system_prompt",
+        None if builder_unavailable else broken_prompt_builder,
+    )
+
+    task = ChatCompletionTask(
+        user_id="local", thread_id=1, max_context=50, depth_mode="normal"
+    )
+    messages, _provider, _model, _bundle, _trace = (
+        await chat_completion_service.build_messages_for_llm(task)
+    )
+
+    assert messages[0] == {"role": "system", "content": GUARDIAN_ROLE_PROMPT}
+    assert messages[-1] == {"role": "user", "content": "What changed?"}
+
+
+@pytest.mark.asyncio
+async def test_build_messages_for_llm_propagates_prompt_deadline(
+    _runtime_prompt_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    deadline = AcceptedChatTaskDeadlineExceeded()
+
+    def expired_prompt_builder(**_kwargs):
+        raise deadline
+
+    monkeypatch.setattr(
+        chat_completion_service, "build_guardian_system_prompt", expired_prompt_builder
+    )
+    task = ChatCompletionTask(
+        user_id="local", thread_id=1, max_context=50, depth_mode="normal"
+    )
+
+    with pytest.raises(AcceptedChatTaskDeadlineExceeded) as raised:
+        await chat_completion_service.build_messages_for_llm(task)
+    assert raised.value is deadline
 
 
 @pytest.mark.parametrize(

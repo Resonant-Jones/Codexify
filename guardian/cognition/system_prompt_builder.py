@@ -164,6 +164,11 @@ def _compose_guardian_system_prompt(
     """
     Orchestrate prompt assembly for Guardian.
 
+    The platform-owned base defines Guardian's stable role and policy
+    obligations, not its name, personality, or relationship to the user.
+    User preferences, persona and authorized context guide presentation;
+    they do not replace the platform actor or override safety and policy.
+
     Returns:
         system_prompt (str): the single system message to prepend
         meta (dict): size estimates and segment breakdown
