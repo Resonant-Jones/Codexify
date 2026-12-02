@@ -9,19 +9,17 @@ from sqlalchemy.pool import StaticPool
 
 from guardian.cognition import system_prompt_builder
 from guardian.cognition.guardian_role_prompt import GUARDIAN_ROLE_PROMPT
-from guardian.cognition.identity_resolution import (
-    ResolvedImprint,
-    ResolvedPersona,
-)
+from guardian.cognition.identity_resolution import ResolvedImprint, ResolvedPersona
 from guardian.cognition.imprints import store as imprint_store
 from guardian.cognition.personas import store as persona_store
+from guardian.cognition.system_profiles import store as profile_store
+from guardian.cognition.system_profiles.resolver import resolve_thread_system_profile
 from guardian.core import chat_completion_service
-from guardian.core.chat_completion_service import (
-    build_sanitized_payload_summary,
-)
+from guardian.core.chat_completion_service import build_sanitized_payload_summary
 from guardian.db.models import Base, Imprint, Persona
 from guardian.tasks.chat_deadline import AcceptedChatTaskDeadlineExceeded
-from guardian.tasks.types import ChatCompletionTask
+from guardian.tasks.types import ChatCompletionTask, PersonaSelectionSnapshot
+from guardian.tests.test_persona_profile_runtime import _persona_profile_session
 
 
 def _setup_session_factory():
@@ -35,9 +33,7 @@ def _setup_session_factory():
         bind=engine,
         tables=[Imprint.__table__, Persona.__table__],
     )
-    return sessionmaker(
-        bind=engine, autoflush=False, autocommit=False, future=True
-    )
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
 
 def _fake_retrieval_plan():
@@ -70,9 +66,7 @@ def _runtime_prompt_setup(monkeypatch: pytest.MonkeyPatch):
         "estimate_token_cost_for_docs",
         lambda _docs: 0,
     )
-    monkeypatch.setattr(
-        chat_completion_service, "resolve_thread_system_profile", None
-    )
+    monkeypatch.setattr(chat_completion_service, "resolve_thread_system_profile", None)
     monkeypatch.setattr(
         chat_completion_service,
         "validate_llm_config",
@@ -167,6 +161,64 @@ def _runtime_prompt_setup(monkeypatch: pytest.MonkeyPatch):
         raising=False,
     )
     return Session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authored",
+    [
+        pytest.param("  Keep answers brief.  ", id="single-line"),
+        pytest.param("First instruction.\nSecond instruction.", id="multiline"),
+        pytest.param("First paragraph.\n\n\nNext paragraph.", id="blank-lines"),
+        pytest.param("Outline:\n    nested\n\tdeeply nested", id="indentation"),
+        pytest.param(
+            "- First\n  - Nested\n\n```py\nif ready:\n    run()\n```", id="markdown"
+        ),
+        pytest.param("Говори ясно.\r\n保留换行。\n🌱", id="unicode-crlf"),
+        pytest.param("Hard break.  \nTabbed break.\t\nEnd.", id="trailing-whitespace"),
+    ],
+)
+async def test_completion_embeds_exact_persisted_character_prompt(
+    _runtime_prompt_setup, monkeypatch, authored
+):
+    monkeypatch.setattr(
+        chat_completion_service,
+        "resolve_thread_system_profile",
+        resolve_thread_system_profile,
+    )
+    monkeypatch.setattr(
+        chat_completion_service.dependencies.chatlog_db,
+        "get_chat_thread",
+        lambda thread_id: {"id": thread_id, "user_id": "account-a"},
+    )
+    with _persona_profile_session():
+        profile_store.create_persona_profile(
+            account_id="account-a",
+            profile_id="character",
+            name="Character",
+            system_prompt=authored,
+            model_provider="local",
+            model_id="local-model",
+            temperature=0.2,
+        )
+        saved = profile_store.get_persona_profile_revision_manifest(
+            "character", account_id="account-a", revision=1
+        )
+        assert saved is not None
+        task = ChatCompletionTask(
+            user_id="account-a",
+            thread_id=1,
+            persona_selection_snapshot=PersonaSelectionSnapshot("character", 1),
+        )
+        messages, _, _, bundle, _ = (
+            await chat_completion_service.build_messages_for_llm(task)
+        )
+
+    system = messages[0]
+    assert system["role"] == "system"
+    assert GUARDIAN_ROLE_PROMPT.strip() in system["content"]
+    assert "system_prompt:\n  " + saved.prompt.system_prompt in system["content"]
+    assert bundle["_prompt_meta"]["profile_truncated"] is False
 
 
 @pytest.mark.asyncio
