@@ -483,3 +483,65 @@ def test_diagnostic_conversation_cannot_hide_a_second_target(history, alias):
         verify(supplied({**files, "other.dat": json.dumps(duplicate).encode()})).status
         is Status.UNVERIFIED
     )
+
+
+def test_classification_prefix_and_uniqueness_preserve_history(history):
+    db, _, files, _, _, row, verify, _ = history
+    before = readback(db)
+    assert row["imported_origin_custody"] is None and before["message_audio_assets"]
+    payload = files["conversations.json"]
+    limit = 1 << 20
+    padded = b" " * (limit + 1) + payload
+    assert len(padded) < 16 << 20
+
+    # The bracket in the last byte of the sample is decisive, even with unread input.
+    for body in (payload, b" " * (limit - 1) + payload, payload + b" " * limit):
+        result = verify(supplied({"conversations.json": body}))
+        assert result.status is Status.SUPPLIED_MATCH and result.match is not None
+        assert readback(db) == before
+
+    for selection in (
+        {"conversations.json": b" " * limit + payload},
+        {"conversations.json": padded},
+        {**files, "z-shard.dat": padded},
+        {"a-shard.dat": padded, **files},
+        {"archive.zip": _zip_files({**files, "z-shard.dat": padded})},
+    ):
+        result = verify(supplied(selection))
+        assert result.status is Status.INCOMPLETE
+        assert result.reason == "classification_prefix_exhausted"
+        assert result.match is None
+        assert readback(db) == before
+
+
+def test_classified_siblings_and_unsupported_records(history):
+    _, _, files, _, _, _, verify, _ = history
+    # Unrelated media and complete non-conversation JSON exceed the sample size.
+    large = b" " * (1 << 20)
+    result = verify(
+        supplied(
+            {
+                **files,
+                "image.png": b"\x89PNG\r\n\x1a\n" + large,
+                "info.json": b'{"description":"metadata"}' + large,
+            }
+        )
+    )
+    assert result.status is Status.SUPPLIED_MATCH
+    unsupported = verify(supplied({"records.json": b'{"mapping":{}}'}))
+    assert unsupported.status is Status.UNVERIFIED
+    assert unsupported.reason == "unsupported_source_record"
+    assert unsupported.match is None
+
+
+def test_verification_file_and_byte_ceilings(history):
+    _, _, _, _, _, _, verify, _ = history
+    block = bytes(16 << 20)
+    for files, reason in (
+        ({f"f{i}": b"" for i in range(4097)}, "input_count"),
+        ({"file": block + b"x"}, "input_limit"),
+        ({**{f"f{i}": block for i in range(4)}, "tail": b"x"}, "input_limit"),
+    ):
+        result = verify(supplied(files))
+        assert result.status is Status.INCOMPLETE and result.reason == reason
+        assert result.match is None

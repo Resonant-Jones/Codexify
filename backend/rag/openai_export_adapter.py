@@ -608,7 +608,7 @@ class OpenAIExportFileClassifier:
                 self._probe_json(record)
                 return
             if not prefix and len(sample) < record.size:
-                raise UnsupportedOpenAIRecord("Unclassified source prefix")
+                raise ClassificationPrefixExhausted
         magic_kind = _detect_magic_kind(sample)
         if magic_kind:
             record.detected_kind = magic_kind
@@ -899,6 +899,10 @@ def _prepare_conversation_for_selected_source(conversation: dict[str, Any]) -> N
 
 class AmbiguousOpenAIIdentity(ImportMaterializationError):
     """Duplicate or contradictory keys make an evidence selection ambiguous."""
+
+
+class ClassificationPrefixExhausted(ImportMaterializationError):
+    """The verified sample ended before a record type could be determined."""
 
 
 class UnsupportedOpenAIRecord(ImportMaterializationError):

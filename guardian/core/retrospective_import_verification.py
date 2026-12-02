@@ -27,6 +27,7 @@ from backend.rag.chatgpt_migration import (
 )
 from backend.rag.openai_export_adapter import (
     AmbiguousOpenAIIdentity,
+    ClassificationPrefixExhausted,
     OpenAIExportDetector,
     OpenAIShardedExportAdapter,
     UnsupportedOpenAIRecord,
@@ -675,6 +676,10 @@ def verify_existing_imported_message(
         return exc.result
     except (HTTPException, PermissionError):
         return Comparison(ComparisonStatus.DENIED, "unavailable")
+    except ClassificationPrefixExhausted:
+        return Comparison(
+            ComparisonStatus.INCOMPLETE, "classification_prefix_exhausted"
+        )
     except UnsupportedOpenAIRecord:
         return Comparison(ComparisonStatus.UNVERIFIED, "unsupported_source_record")
     except AmbiguousOpenAIIdentity:
