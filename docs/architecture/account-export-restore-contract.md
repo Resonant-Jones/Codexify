@@ -179,6 +179,24 @@ The low-level writer also refuses a collision with a witnessed destination row. 
 restore under their existing rules. Cross-installation custody transfer
 remains outside the generic restore contract. [Stage 1B proof](proofs/2026-11-27-native-message-origin-custody.md)
 
+### Imported message origin custody (account-export.v11)
+
+The local 01E candidate adds v11 with the same entity families as v9 and v10.
+The canonical account snapshot exports `imported_origin_custody` and the
+stored `extra_meta.imported_message_origin` together. The assertion preserves
+provider and logical-source lineage, external keys, attributed role,
+normalization profile, historical timestamp and its basis, acquisition time,
+and the original normalized text digest. A witnessed or descriptive assertion
+selects v11 automatically. An explicit older format refuses it.
+
+Generic restore validates the representation and the referenced account,
+thread and logical source before writes. The canonical restored message
+retains the assertion as descriptive lineage with NULL imported custody.
+The restore report states the loss of trusted local verification. Source
+mapping and acquisition history survive an idempotent re-export and restore.
+Existing witnessed destination rows retain their custody. Native custody and
+reserved native-origin claims still refuse generic restore.
+
 
 ### UMS canonical schema versions (UMS-04 → UMS-05C10A-P)
 

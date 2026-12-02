@@ -24,6 +24,7 @@ from guardian.extensions.tokens import (
 # restore and purge cannot drift into disagreeing about what a tombstone means.
 from guardian.services.account_export import (  # noqa: E402
     EXPORT_KIND,
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
     NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
@@ -37,9 +38,11 @@ from guardian.services.account_export import (  # noqa: E402
     REVISION_MANIFEST_SCHEMA_VERSION,
     STAGED_MANIFEST_SCHEMA_VERSION,
     STAGED_PAYLOAD_FAMILIES,
+    _archive_message_has_imported_origin,
     _archive_message_has_native_origin_claim,
     _is_versioned_digest,
     _openai_import_state_present,
+    _validate_imported_origin_archive,
     _validate_openai_import_archive,
 )
 from guardian.services.memory_purge import (  # noqa: E402
@@ -679,9 +682,32 @@ class AccountRestoreService:
                     payload_rows=payload_rows,
                 )
 
+                if schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+                    try:
+                        _validate_imported_origin_archive(
+                            payload_rows, user_id=manifest_user_id
+                        )
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise self._validation_error(
+                            "imported_origin_invalid",
+                            "Invalid imported message origin",
+                            manifest=manifest,
+                        ) from exc
+                elif any(
+                    _archive_message_has_imported_origin(row)
+                    for row in payload_rows["chat_messages"]
+                ):
+                    raise self._validation_error(
+                        "imported_origin_schema_required",
+                        "Imported message origin requires account-export.v11",
+                        manifest=manifest,
+                    )
+
                 if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
                     try:
-                        _validate_openai_import_archive(payload_rows, user_id=manifest_user_id)
+                        _validate_openai_import_archive(
+                            payload_rows, user_id=manifest_user_id
+                        )
                     except (ValueError, TypeError, KeyError) as exc:
                         raise self._validation_error(
                             "openai_import_source_invalid",
@@ -689,7 +715,8 @@ class AccountRestoreService:
                             manifest=manifest,
                         ) from exc
                 elif _openai_import_state_present(payload_rows) or any(
-                    path in archive_names for path in (
+                    path in archive_names
+                    for path in (
                         "entities/openai_import_sources.json",
                         "entities/openai_import_project_groups.json",
                     )
@@ -2071,7 +2098,9 @@ class AccountRestoreService:
                 ordered_rows[family] = parsed.payload_rows[family]
             if not callable(getattr(self.db, "_connect", None)):
                 raise self._v4_connection_required_error(
-                    parsed=parsed, family_reports=family_reports, counts=counts,
+                    parsed=parsed,
+                    family_reports=family_reports,
+                    counts=counts,
                 )
 
         try:
@@ -2088,18 +2117,36 @@ class AccountRestoreService:
                             )
                         elif openai_import_archive and family == "projects":
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 target_user_id=parsed.user_id,
                                 include_lifecycle=True,
                             )
                         elif openai_import_archive and family == "chat_messages":
+                            if (
+                                parsed.schema_version
+                                == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+                            ):
+                                rows = [
+                                    {
+                                        key: value
+                                        for key, value in row.items()
+                                        if key != "imported_origin_custody"
+                                    }
+                                    for row in rows
+                                ]
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 target_user_id=parsed.user_id,
                             )
                         elif openai_import_archive and family == "chat_threads":
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 include_openai_import_source=True,
                             )
                         else:
@@ -2395,6 +2442,11 @@ class AccountRestoreService:
             "Metadata restore only; blob restoration is not implemented in this slice.",
             "Bundled blob files were validated against manifest digests and not written back to storage.",
         ]
+        if parsed.schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+            notes.append(
+                "Imported origin assertions were retained as descriptive evidence. "
+                "Trusted local imported verification cannot be restored from this archive."
+            )
         if parsed.blob_coverage.get("missing_families"):
             notes.append(
                 "The archive manifest reports incomplete blob coverage; unresolved blob rows were validated only."
@@ -2740,6 +2792,9 @@ RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
     NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
 }

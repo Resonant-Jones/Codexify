@@ -107,6 +107,7 @@ from guardian.core.db import (
     find_conflicting_source_lineage,
     get_chat_completion_attempt_by_task_id,
     list_chat_completion_attempts_for_thread,
+    reject_imported_origin_claim,
     reject_native_origin_custody_claim,
 )
 from guardian.core.dependencies import RequestUserScope
@@ -648,6 +649,7 @@ class ChatMessageCreateRequest(BaseModel):
     @classmethod
     def _reject_custody_field(cls, value: Any) -> Any:
         reject_native_origin_custody_claim(value)
+        reject_imported_origin_claim(value)
         return value
 
 
@@ -1135,6 +1137,7 @@ def _automatic_collection_consent_granted(owner: str) -> bool:
 def _reject_custody_field(metadata: Any) -> None:
     try:
         reject_native_origin_custody_claim(metadata)
+        reject_imported_origin_claim(metadata)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2101,7 +2104,8 @@ def _fetch_message_extra_meta(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, extra_meta
+                    SELECT id, extra_meta - 'imported_message_origin'
+                                          - 'imported_origin_custody' AS extra_meta
                     FROM chat_messages
                     WHERE thread_id = %s
                       AND id = ANY(%s::int[])

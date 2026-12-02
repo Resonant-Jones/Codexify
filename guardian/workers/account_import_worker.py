@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
 import time
 import zipfile
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, BinaryIO
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from backend.rag.anthropic_export_adapter import (
+    import_anthropic_export_path as import_anthropic_export_conversations,
+)
 from backend.rag.openai_export_adapter import (
     build_openai_export_image_evidence_index,
     diagnose_openai_export_path,
@@ -21,13 +26,15 @@ from backend.rag.openai_export_adapter import (
 from backend.rag.openai_export_conversation_import import (
     import_openai_export_conversations,
 )
-from backend.rag.anthropic_export_adapter import (
-    import_anthropic_export_path as import_anthropic_export_conversations,
-)
 from guardian.config.db_defaults import DEFAULT_PG_DSN
 from guardian.core import event_bus
 from guardian.core.chatlog_postgres import PostgresChatLogDB
 from guardian.core.db import GuardianDB
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+    _VerifiedInput,
+)
 from guardian.queue.account_import_queue import (
     QUEUE_NAME,
     TASK_TYPE,
@@ -80,6 +87,7 @@ def _safe_extract_zip(
     destination: Path,
     *,
     service: OpenAIAccountImportService,
+    materialization: _ImportMaterialization | None = None,
 ) -> Path:
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -87,7 +95,13 @@ def _safe_extract_zip(
     byte_count = 0
     actual_byte_count = 0
     seen: set[str] = set()
-    with zipfile.ZipFile(archive) as bundle:
+    members: dict[Path, _VerifiedInput] = {}
+    archive_context: AbstractContextManager[Path | BinaryIO] = (
+        materialization.open_verified(archive)
+        if materialization
+        else nullcontext(archive)
+    )
+    with archive_context as checked_archive, zipfile.ZipFile(checked_archive) as bundle:
         for info in bundle.infolist():
             if info.is_dir():
                 continue
@@ -121,16 +135,28 @@ def _safe_extract_zip(
                     f"OpenAI export ZIP member is too large: {relative_path}",
                     code="file_size_limit_exceeded",
                 )
-            target = (destination / relative_path).resolve()
+            target = destination / relative_path
+            resolved_target = target.resolve()
             try:
-                target.relative_to(destination)
+                resolved_target.relative_to(destination)
             except ValueError as exc:
                 raise AccountImportError(
                     "OpenAI export ZIP member escaped the extraction root.",
                     code="path_traversal_rejected",
                 ) from exc
+            if materialization:
+                if resolved_target != target or target.exists():
+                    raise ImportMaterializationError(
+                        "OpenAI ZIP extraction path conflicts"
+                    )
+            else:
+                target = resolved_target
             target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(info) as source, target.open("wb") as sink:
+            digest = hashlib.sha256()
+            with (
+                bundle.open(info) as source,
+                target.open("xb" if materialization else "wb") as sink,
+            ):
                 copied = 0
                 while True:
                     chunk = source.read(1024 * 1024)
@@ -149,6 +175,12 @@ def _safe_extract_zip(
                             code="total_size_limit_exceeded",
                         )
                     sink.write(chunk)
+                    if materialization:
+                        digest.update(chunk)
+            if materialization:
+                members[target] = _VerifiedInput(copied, digest.hexdigest())
+    if materialization:
+        materialization._use_extracted_members(destination, members)
     return destination
 
 
@@ -157,12 +189,28 @@ def _resolve_export_root(
     *,
     service: OpenAIAccountImportService,
     workspace: Path,
+    materialization: _ImportMaterialization | None = None,
 ) -> Path:
-    files = sorted(path for path in staged_root.rglob("*") if path.is_file())
-    if len(files) == 1 and zipfile.is_zipfile(files[0]):
-        return _safe_extract_zip(
-            files[0], workspace / "expanded", service=service
+    files = (
+        materialization.files(staged_root)
+        if materialization
+        else sorted(path for path in staged_root.rglob("*") if path.is_file())
+    )
+    if len(files) == 1:
+        archive_context = (
+            materialization.open_verified(files[0])
+            if materialization
+            else nullcontext(files[0])
         )
+        with archive_context as candidate:
+            is_zip = zipfile.is_zipfile(candidate)
+        if is_zip:
+            return _safe_extract_zip(
+                files[0],
+                workspace / "expanded",
+                service=service,
+                materialization=materialization,
+            )
     return staged_root
 
 
@@ -187,7 +235,9 @@ def process_account_import_task(
     job_id = str(payload.get("job_id") or "").strip()
     user_id = str(payload.get("user_id") or "").strip()
     if not job_id or not user_id:
-        logger.warning("[account-import] missing job/account identity payload=%r", payload)
+        logger.warning(
+            "[account-import] missing job/account identity payload=%r", payload
+        )
         return False
 
     service = service or _get_service()
@@ -195,17 +245,46 @@ def process_account_import_task(
         snapshot = service.mark_running(job_id=job_id, user_id=user_id)
         if snapshot["status"] in {"completed", "completed_with_warnings"}:
             return True
+        admitted_source = snapshot.get("openai_import_source_id")
 
-        with TemporaryDirectory(prefix=f"codexify-account-import-{job_id[:8]}-") as tmpdir:
-            workspace = Path(tmpdir)
+        with (
+            TemporaryDirectory(
+                prefix=f"codexify-account-import-{job_id[:8]}-"
+            ) as tmpdir,
+            ExitStack() as materialization_scope,
+        ):
+            workspace = Path(tmpdir).resolve()
             staged_root = workspace / "staged"
             snapshot = service.materialize_staged_export(
                 job_id=job_id,
                 user_id=user_id,
                 destination=staged_root,
             )
+            materialization = snapshot.get("_materialization")
+            openai_import_source_id = snapshot.get("openai_import_source_id")
+            if admitted_source != openai_import_source_id:
+                raise ImportMaterializationError(
+                    "Selected OpenAI source changed during staging"
+                )
+            if (
+                openai_import_source_id is not None
+                and snapshot.get("source_system") == "openai"
+            ):
+                if not isinstance(materialization, _ImportMaterialization):
+                    raise ImportMaterializationError(
+                        "Selected OpenAI job has no verified materialization"
+                    )
+                materialization_scope.callback(materialization.close)
+                materialization.require_scope(job_id, user_id, openai_import_source_id)
+            elif materialization is not None:
+                raise ImportMaterializationError(
+                    "Unexpected OpenAI materialization scope"
+                )
             export_root = _resolve_export_root(
-                staged_root, service=service, workspace=workspace
+                staged_root,
+                service=service,
+                workspace=workspace,
+                materialization=materialization,
             )
             checkpoint = dict(snapshot.get("checkpoint") or {})
             source_summary: dict[str, int | bool] = {
@@ -216,19 +295,14 @@ def process_account_import_task(
                 "conversation_transactions_committed": False,
             }
 
-            job_source_system = (
-                str(snapshot.get("source_system") or "").strip().lower()
-            )
+            job_source_system = str(snapshot.get("source_system") or "").strip().lower()
 
-            openai_import_source_id = snapshot.get("openai_import_source_id")
             if job_source_system == "openai":
                 # A crash after the durable batch checkpoint but before Redis
                 # enqueue leaves the job running. Startup requeues that job;
                 # its checkpointed conversations are reconciled here before
                 # the importer skips them on resume.
-                _handoff_committed_embeddings(
-                    service, job_id=job_id, user_id=user_id
-                )
+                _handoff_committed_embeddings(service, job_id=job_id, user_id=user_id)
 
             if job_source_system == "anthropic":
                 anthropic_result = import_anthropic_export_conversations(
@@ -236,9 +310,7 @@ def process_account_import_task(
                     user_id=user_id,
                 )
                 if anthropic_result.errors:
-                    raise RuntimeError(
-                        "; ".join(anthropic_result.errors[:5])
-                    )
+                    raise RuntimeError("; ".join(anthropic_result.errors[:5]))
                 source_summary = {
                     "conversations_discovered": anthropic_result.conversations_discovered,
                     "conversations_accepted": anthropic_result.conversations_accepted,
@@ -277,38 +349,49 @@ def process_account_import_task(
                     str(value) for value in checkpoint.get("media_paths", [])
                 }
                 documents = [
-                    item for item in anthropic_result.documents
+                    item
+                    for item in anthropic_result.documents
                     if item.path not in completed_media_paths
                 ]
                 for start in range(0, len(documents), service.limits.media_batch_size):
                     results: list[dict[str, Any]] = []
                     skipped: list[dict[str, Any]] = []
-                    for item in documents[start:start + service.limits.media_batch_size]:
+                    for item in documents[
+                        start : start + service.limits.media_batch_size
+                    ]:
                         try:
-                            results.append(service.import_text_document_record(
-                                job_id=job_id,
-                                user_id=user_id,
-                                path=item.path,
-                                source_filename=item.source_filename,
-                                content=item.content,
-                                source_thread_id=item.source_thread_id,
-                                source_message_id=item.source_message_id,
-                                source_project_id=item.source_project_id,
-                                source_document_id=item.source_document_id,
-                            ))
+                            results.append(
+                                service.import_text_document_record(
+                                    job_id=job_id,
+                                    user_id=user_id,
+                                    path=item.path,
+                                    source_filename=item.source_filename,
+                                    content=item.content,
+                                    source_thread_id=item.source_thread_id,
+                                    source_message_id=item.source_message_id,
+                                    source_project_id=item.source_project_id,
+                                    source_document_id=item.source_document_id,
+                                )
+                            )
                         except Exception as exc:
                             logger.warning(
                                 "[account-import] Claude text document skipped job_id=%s path=%s error=%s",
-                                job_id, item.path, exc,
+                                job_id,
+                                item.path,
+                                exc,
                             )
-                            skipped.append({
-                                "path": item.path,
-                                "code": "document_import_failed",
-                                "message": str(exc) or exc.__class__.__name__,
-                            })
+                            skipped.append(
+                                {
+                                    "path": item.path,
+                                    "code": "document_import_failed",
+                                    "message": str(exc) or exc.__class__.__name__,
+                                }
+                            )
                     service.record_media_batch(
-                        job_id=job_id, user_id=user_id,
-                        results=results, skipped=skipped,
+                        job_id=job_id,
+                        user_id=user_id,
+                        results=results,
+                        skipped=skipped,
                     )
                 missing_originals = [
                     {
@@ -319,16 +402,24 @@ def process_account_import_task(
                     for index in range(anthropic_result.reference_only_count)
                     if f"anthropic/reference-only/{index}" not in completed_media_paths
                 ]
-                for start in range(0, len(missing_originals), service.limits.media_batch_size):
+                for start in range(
+                    0, len(missing_originals), service.limits.media_batch_size
+                ):
                     service.record_media_batch(
-                        job_id=job_id, user_id=user_id,
+                        job_id=job_id,
+                        user_id=user_id,
                         results=[],
-                        skipped=missing_originals[start:start + service.limits.media_batch_size],
+                        skipped=missing_originals[
+                            start : start + service.limits.media_batch_size
+                        ],
                     )
                 service.complete_job(job_id=job_id, user_id=user_id)
                 return True
 
-            report = diagnose_openai_export_path(export_root)
+            report = diagnose_openai_export_path(
+                export_root,
+                **({"materialization": materialization} if materialization else {}),
+            )
             inventory = report.inventory
             if inventory.legacy_detected or inventory.sharded_detected:
                 handoff_failure: AccountImportEmbeddingHandoffRetryable | None = None
@@ -359,13 +450,19 @@ def process_account_import_task(
                     resume=True,
                     batch_conversations=service.limits.conversation_batch_size,
                     embedding_mode="defer",
-                    completed_conversation_ids=set(
-                        str(value)
-                        for value in checkpoint.get("conversation_ids", [])
-                    ),
+                    completed_conversation_ids={
+                        str(value) for value in checkpoint.get("conversation_ids", [])
+                    },
                     on_batch_committed=record_batch_and_handoff,
-                    **({"openai_import_source_id": openai_import_source_id}
-                       if openai_import_source_id is not None else {}),
+                    **(
+                        {
+                            "openai_import_source_id": openai_import_source_id,
+                            "openai_import_job_id": job_id,
+                            "materialization": materialization,
+                        }
+                        if openai_import_source_id is not None
+                        else {}
+                    ),
                 )
                 # The importer turns callback exceptions into diagnostics; keep
                 # the handoff's retryable classification across that boundary.
@@ -402,7 +499,12 @@ def process_account_import_task(
             )
 
             evidence_index = build_openai_export_image_evidence_index(
-                inventory, **({"selected_source": True} if openai_import_source_id is not None else {})
+                inventory,
+                **(
+                    {"selected_source": True}
+                    if openai_import_source_id is not None
+                    else {}
+                ),
             )
             completed_media_paths = {
                 str(value) for value in checkpoint.get("media_paths", [])
@@ -457,12 +559,16 @@ def process_account_import_task(
                                     "evidence_kind": evidence.evidence_kind,
                                 }
                             )
-                        if record.detected_kind == "pdf" and not outcome.get("text_extracted", True):
-                            warnings.append({
-                                "path": record.path,
-                                "code": "document_text_unavailable",
-                                "message": "PDF retained, but no searchable text could be extracted.",
-                            })
+                        if record.detected_kind == "pdf" and not outcome.get(
+                            "text_extracted", True
+                        ):
+                            warnings.append(
+                                {
+                                    "path": record.path,
+                                    "code": "document_text_unavailable",
+                                    "message": "PDF retained, but no searchable text could be extracted.",
+                                }
+                            )
                     except Exception as exc:
                         logger.warning(
                             "[account-import] asset skipped job_id=%s path=%s error=%s",
@@ -474,9 +580,13 @@ def process_account_import_task(
                             {
                                 "path": record.path,
                                 "code": (
-                                    exc.code if isinstance(exc, AccountImportError)
-                                    else "document_import_failed" if record.detected_kind == "pdf"
-                                    else "image_import_failed"
+                                    exc.code
+                                    if isinstance(exc, AccountImportError)
+                                    else (
+                                        "document_import_failed"
+                                        if record.detected_kind == "pdf"
+                                        else "image_import_failed"
+                                    )
                                 ),
                                 "message": str(exc) or exc.__class__.__name__,
                             }
@@ -537,11 +647,17 @@ def process_account_import_task(
         # The checkpoint and canonical rows remain durable. Do not classify a
         # transient Redis handoff as a terminal import failure: retry this
         # running job here, or through startup recovery after a crash.
-        logger.exception("[account-import] embedding handoff deferred job_id=%s", job_id)
+        logger.exception(
+            "[account-import] embedding handoff deferred job_id=%s", job_id
+        )
         raise
     except Exception as exc:
         logger.exception("[account-import] worker failed job_id=%s", job_id)
-        code = exc.code if isinstance(exc, AccountImportError) else "account_import_worker_failed"
+        code = (
+            exc.code
+            if isinstance(exc, AccountImportError)
+            else "account_import_worker_failed"
+        )
         try:
             service.fail_job(
                 job_id=job_id,

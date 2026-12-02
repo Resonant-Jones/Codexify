@@ -47,9 +47,7 @@ def database_url():
     """A disposable PostgreSQL database with the canonical schema applied."""
     admin = os.environ.get("TEST_DATABASE_URL", "").strip()
     if not admin:
-        pytest.fail(
-            "Disposable PostgreSQL proof requires explicit TEST_DATABASE_URL"
-        )
+        pytest.fail("Disposable PostgreSQL proof requires explicit TEST_DATABASE_URL")
     name = "origin_custody_route_" + uuid.uuid4().hex
     with psycopg.connect(admin, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
@@ -602,14 +600,10 @@ def test_conflicting_source_lineage_metadata_is_refused(client, db):
     assert _message_count(db) == before
 
 
-def test_conflicting_source_lineage_is_refused_before_a_thread_is_created(
-    client, db
-):
+def test_conflicting_source_lineage_is_refused_before_a_thread_is_created(client, db):
     """A refused create-on-send request leaves no thread behind."""
     with psycopg.connect(_connect_url(db)) as conn:
-        before = int(
-            conn.execute("SELECT count(*) FROM chat_threads").fetchone()[0]
-        )
+        before = int(conn.execute("SELECT count(*) FROM chat_threads").fetchone()[0])
 
     response = client.post(
         "/api/chat/messages",
@@ -623,9 +617,7 @@ def test_conflicting_source_lineage_is_refused_before_a_thread_is_created(
 
     assert response.status_code == 400, response.text
     with psycopg.connect(_connect_url(db)) as conn:
-        after = int(
-            conn.execute("SELECT count(*) FROM chat_threads").fetchone()[0]
-        )
+        after = int(conn.execute("SELECT count(*) FROM chat_threads").fetchone()[0])
 
     assert after == before
 
@@ -743,12 +735,19 @@ def test_ordinary_chat_does_not_advertise_history_search():
     ],
 )
 @pytest.mark.parametrize("placement", ["body", "metadata"])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"native_origin_custody": "native_user_v1"},
+        {"imported_origin_custody": "openai_saved_source_v1"},
+        {"imported_message_origin": {"provider": "openai", "version": 1}},
+    ],
+)
 def test_authored_http_route_rejects_untrusted_custody(
-    client, db, path, validation_status, placement
+    client, db, path, validation_status, placement, claim
 ):
     before = db.create_message(10, "user", "sentinel", user_id=ACCOUNT)
     body = {"thread_id": 10, "role": "user", "content": "refused claim"}
-    claim = {"native_origin_custody": "native_user_v1"}
     if placement == "body":
         body.update(claim)
     else:
