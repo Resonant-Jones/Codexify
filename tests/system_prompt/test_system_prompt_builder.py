@@ -8,9 +8,7 @@ from guardian.cognition.personas import store as persona_store
 from guardian.cognition.prompts import _base_codexify_system_prompt
 from guardian.cognition.system_docs import store as system_doc_store
 from guardian.cognition.system_profiles.resolver import ResolvedSystemProfile
-from guardian.cognition.system_prompt_builder import (
-    build_guardian_system_prompt,
-)
+from guardian.cognition.system_prompt_builder import build_guardian_system_prompt
 from guardian.db.models import Base, Imprint, Persona, SystemDoc, SystemDocLink
 
 
@@ -25,9 +23,7 @@ def setup_session():
             SystemDocLink.__table__,
         ],
     )
-    return sessionmaker(
-        bind=engine, autoflush=False, autocommit=False, future=True
-    )
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
 
 def test_canonical_and_legacy_share_role_without_prescribing_presentation():
@@ -166,6 +162,41 @@ def test_build_guardian_system_prompt_includes_profile_guidance_in_scratchpad():
     assert prompt.index("=== PERSONA ===") < prompt.index("=== SCRATCHPAD ===")
 
 
+def test_profile_guidance_over_budget_retains_truncation_marker_and_metadata():
+    Session = setup_session()
+    imprint_store._set_session_factory(Session)
+    persona_store._set_session_factory(Session)
+    system_doc_store._set_session_factory(Session)
+
+    profile = ResolvedSystemProfile(
+        profile_id="long-profile",
+        system_prompt="Opening line.\n"
+        + "    A long instruction.\n" * 500
+        + "End of guidance.",
+    )
+    prompt, meta = build_guardian_system_prompt(
+        user_id="budget-user",
+        project_id=None,
+        depth="normal",
+        profile=profile,
+        token_cap=800,
+    )
+    scratch = next(
+        segment for segment in meta["segments"] if segment["name"] == "scratchpad"
+    )
+    assert GUARDIAN_ROLE_PROMPT.strip() in prompt
+    assert "Opening line." in scratch["text"]
+    assert "End of guidance." not in prompt
+    assert scratch["text"].endswith("[TRUNCATED DUE TO TOKEN BUDGET]")
+    assert scratch["truncated"] is True
+    assert meta["profile_truncated"] is True
+    assert (
+        "scratchpad segment truncated by total_max_tokens budget"
+        in meta["truncation_notes"]
+    )
+    assert meta["estimated_tokens_total"] <= meta["cap_tokens"] == 800
+
+
 def test_inspection_uses_shared_composition_without_legacy_reads(monkeypatch):
     import json
     from unittest.mock import Mock
@@ -180,10 +211,15 @@ def test_inspection_uses_shared_composition_without_legacy_reads(monkeypatch):
     )
     imprint_store.activate_imprint(imprint.id)
     with Session() as session:
-        session.add(SystemDoc(
-            scope="global", slug="inspection-doc", title="PRIVATE_DOC_TITLE",
-            content="PRIVATE_DOCUMENT_CONTENT", is_enabled=True,
-        ))
+        session.add(
+            SystemDoc(
+                scope="global",
+                slug="inspection-doc",
+                title="PRIVATE_DOC_TITLE",
+                content="PRIVATE_DOCUMENT_CONTENT",
+                is_enabled=True,
+            )
+        )
         session.commit()
     forbidden = Mock(side_effect=AssertionError("legacy read forbidden"))
     monkeypatch.setattr(builder, "resolve_persona", forbidden)
@@ -192,12 +228,18 @@ def test_inspection_uses_shared_composition_without_legacy_reads(monkeypatch):
     shared = Mock(wraps=builder.build_system_prompt)
     monkeypatch.setattr(builder, "build_system_prompt", shared)
     profile = ResolvedSystemProfile(
-        profile_id="canonical", active_profile_id="canonical",
-        active_profile_revision=2, source="persona_profile_revision",
-        system_prompt="PRIVATE_PROFILE_PROMPT", provider_override="local",
+        profile_id="canonical",
+        active_profile_id="canonical",
+        active_profile_revision=2,
+        source="persona_profile_revision",
+        system_prompt="PRIVATE_PROFILE_PROMPT",
+        provider_override="local",
     )
     result = builder.build_guardian_system_prompt_inspection_metadata(
-        user_id="inspect-user", project_id=None, depth="normal", profile=profile,
+        user_id="inspect-user",
+        project_id=None,
+        depth="normal",
+        profile=profile,
         token_cap=10000,
     )
     forbidden.assert_not_called()
@@ -210,19 +252,39 @@ def test_inspection_uses_shared_composition_without_legacy_reads(monkeypatch):
     assert result["estimated_tokens_total"] > 0
     assert result["docs_truncated"] is False
     assert set(result) == {
-        "projection_kind", "legacy_persona_included", "total_chars",
-        "estimated_tokens", "estimated_tokens_total", "docs_count", "cap_tokens",
-        "docs_truncated", "profile_truncated", "docs_estimated_tokens", "segments",
+        "projection_kind",
+        "legacy_persona_included",
+        "total_chars",
+        "estimated_tokens",
+        "estimated_tokens_total",
+        "docs_count",
+        "cap_tokens",
+        "docs_truncated",
+        "profile_truncated",
+        "docs_estimated_tokens",
+        "segments",
     }
     for segment in result["segments"]:
-        assert set(segment) == {"name", "chars", "estimated_tokens", "truncated", "cacheable"}
+        assert set(segment) == {
+            "name",
+            "chars",
+            "estimated_tokens",
+            "truncated",
+            "cacheable",
+        }
     assert "PRIVATE_" not in json.dumps(result)
     without_profile = builder.build_guardian_system_prompt_inspection_metadata(
-        user_id="inspect-user", project_id=None, depth="normal", token_cap=10000,
+        user_id="inspect-user",
+        project_id=None,
+        depth="normal",
+        token_cap=10000,
     )
     assert result["estimated_tokens_total"] > without_profile["estimated_tokens_total"]
     truncated = builder.build_guardian_system_prompt_inspection_metadata(
-        user_id="inspect-user", project_id=None, depth="normal", token_cap=1,
+        user_id="inspect-user",
+        project_id=None,
+        depth="normal",
+        token_cap=1,
     )
     assert truncated["docs_truncated"] is True
     assert truncated["estimated_tokens_total"] <= 1
@@ -253,25 +315,44 @@ def test_runtime_preserves_legacy_resolution_and_metadata(monkeypatch):
     assert meta["persona_has_body"] is True
     assert "projection_kind" not in meta
     assert set(meta) == {
-        "total_chars", "estimated_tokens", "estimated_tokens_total", "docs_count",
-        "segments", "segments_char_map", "truncation_notes", "cap_tokens",
-        "docs_truncated", "profile_truncated", "overflow", "active_profile_id",
-        "resolved_persona_source", "resolved_imprint_source", "resolved_persona_id",
-        "persona_has_body", "docs_estimated_tokens",
+        "total_chars",
+        "estimated_tokens",
+        "estimated_tokens_total",
+        "docs_count",
+        "segments",
+        "segments_char_map",
+        "truncation_notes",
+        "cap_tokens",
+        "docs_truncated",
+        "profile_truncated",
+        "overflow",
+        "active_profile_id",
+        "resolved_persona_source",
+        "resolved_imprint_source",
+        "resolved_persona_id",
+        "persona_has_body",
+        "docs_estimated_tokens",
     }
     assert any("LEGACY_RUNTIME_TEXT" in s["text"] for s in meta["segments"])
 
 
 def test_inspection_matches_runtime_measurements_without_legacy_body(monkeypatch):
     from types import SimpleNamespace
+
     from guardian.cognition import system_prompt_builder as builder
 
     Session = setup_session()
     imprint_store._set_session_factory(Session)
     system_doc_store._set_session_factory(Session)
-    monkeypatch.setattr(builder, "resolve_persona", lambda *a, **kw: SimpleNamespace(
-        body="", source="system_default", persona_id=None,
-    ))
+    monkeypatch.setattr(
+        builder,
+        "resolve_persona",
+        lambda *a, **kw: SimpleNamespace(
+            body="",
+            source="system_default",
+            persona_id=None,
+        ),
+    )
     profile = ResolvedSystemProfile(
         profile_id="test-profile", system_prompt="Shared profile guidance."
     )
@@ -282,8 +363,6 @@ def test_inspection_matches_runtime_measurements_without_legacy_body(monkeypatch
         if key in {"projection_kind", "legacy_persona_included"}:
             continue
         if key == "segments":
-            assert value == [
-                {k: s[k] for k in value[0]} for s in runtime["segments"]
-            ]
+            assert value == [{k: s[k] for k in value[0]} for s in runtime["segments"]]
         else:
             assert value == runtime[key]

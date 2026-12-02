@@ -189,16 +189,23 @@ describe("SettingsView save flow", () => {
     expect(window.sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe("operator");
   });
 
-  it("removes prompt editing while preserving local preview saves", async () => {
+  it.each(["system", "imprint"])("opens My Guardian from stored tab %s", (stored) => {
+    window.sessionStorage.setItem(SETTINGS_TAB_STORAGE_KEY, stored);
+    renderSettingsView();
+    expect(screen.getByRole("tab", { name: "My Guardian" })).toHaveAttribute("aria-selected", "true");
+    expect(window.sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe("system");
+  });
+
+  it("keeps device preferences separate from the character prompt", async () => {
     const setSystemPrompt = vi.fn();
     renderSettingsView({ setSystemPrompt });
-    fireEvent.click(screen.getByRole("tab", { name: /^imprint$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^my guardian$/i }));
     expect(screen.queryByText("Preview Prompt")).not.toBeInTheDocument();
     expect(screen.queryByDisplayValue("Original system prompt")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Save device preferences" }));
     expect(await screen.findByText("Saved locally.")).toBeInTheDocument();
     expect(setSystemPrompt).not.toHaveBeenCalled();
-    expect(mockedApi.post.mock.calls.every(([url]) => url === "/api/imprint/proposal")).toBe(true);
+    expect(mockedApi.post).not.toHaveBeenCalled();
   });
 
   it("renders Connections while legacy sync connectors remain unavailable", async () => {
@@ -258,7 +265,7 @@ describe("SettingsView save flow", () => {
 
     const appearanceTab = screen.getByRole("tab", { name: /^appearance$/i });
     const feedbackTab = screen.getByRole("tab", { name: /^feedback$/i });
-    const imprintTab = screen.getByRole("tab", { name: /^imprint$/i });
+    const imprintTab = screen.getByRole("tab", { name: /^my guardian$/i });
 
     appearanceTab.focus();
     fireEvent.keyDown(appearanceTab, { key: "ArrowRight" });
@@ -273,7 +280,7 @@ describe("SettingsView save flow", () => {
 
     expect(imprintTab).toHaveFocus();
     expect(imprintTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel", { name: /^imprint$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: /^my guardian$/i })).toBeInTheDocument();
   });
 
   it("wraps and supports all navigation keys across visible web tabs only", () => {

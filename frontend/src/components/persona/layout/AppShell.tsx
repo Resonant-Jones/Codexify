@@ -4496,6 +4496,10 @@ export default function AppShell({
               <div className="w-full min-h-0 flex-1 overflow-auto p-0" data-testid="settings-scroll-body">
                 <ErrorBoundary>
                   <SettingsView
+                    key={generalProjectSessionScope}
+                    threadId={routeThreadIdFromPath(lastGuardianPathRef.current ?? "") ?? undefined}
+                    onOpenConversation={returnToGuardian}
+                    onOpenLensEditor={() => navigateToView("personaStudio")}
                     mode={mode}
                     setMode={setMode}
                     guardianName={guardianName}

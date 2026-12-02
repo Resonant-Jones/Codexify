@@ -7,6 +7,10 @@ from fastapi.testclient import TestClient
 
 from guardian.command_bus import loopback_http_adapter
 from guardian.routes import command_bus
+from tests.cognition.test_system_profile_resolver import (
+    persona_profiles as persona_profiles,
+)
+from tests.routes.test_command_bus_readback_db import persisted as persisted
 
 
 def _build_client(monkeypatch) -> TestClient:
@@ -24,12 +28,8 @@ def _build_client(monkeypatch) -> TestClient:
     def write(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "payload": payload}
 
-    @app.patch(
-        "/chat/{thread_id}/profile", operation_id="guardian.profile.switch"
-    )
-    def switch_profile(
-        thread_id: int, payload: dict[str, Any]
-    ) -> dict[str, Any]:
+    @app.patch("/chat/{thread_id}/profile", operation_id="guardian.profile.switch")
+    def switch_profile(thread_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         profile_id = str(payload.get("profile_id") or "")
         return {
             "ok": True,
@@ -43,9 +43,7 @@ def _build_client(monkeypatch) -> TestClient:
     def _test_current_user(request: Request) -> str:
         return request.headers.get("X-User-Id", "operator")
 
-    app.dependency_overrides[command_bus.get_current_user] = (
-        _test_current_user
-    )
+    app.dependency_overrides[command_bus.get_current_user] = _test_current_user
     app.include_router(command_bus.router)
     return TestClient(app)
 
@@ -61,10 +59,7 @@ def _get_manifest(client: TestClient) -> dict[str, Any]:
 
 def _command_id(manifest: dict[str, Any], *, method: str, path: str) -> str:
     for command in manifest.get("commands", []):
-        if (
-            command.get("method") == method
-            and command.get("path_template") == path
-        ):
+        if command.get("method") == method and command.get("path_template") == path:
             return str(command["command_id"])
     raise AssertionError(f"missing command for {method} {path}")
 
@@ -95,12 +90,8 @@ def _install_fake_loopback(monkeypatch, captured: list[dict[str, Any]]) -> None:
             captured.append(dict(kwargs))
             return _FakeResponse()
 
-    monkeypatch.setenv(
-        "GUARDIAN_COMMAND_BUS_LOOPBACK_BASE", "http://127.0.0.1:9999"
-    )
-    monkeypatch.setattr(
-        loopback_http_adapter.httpx, "AsyncClient", _FakeAsyncClient
-    )
+    monkeypatch.setenv("GUARDIAN_COMMAND_BUS_LOOPBACK_BASE", "http://127.0.0.1:9999")
+    monkeypatch.setattr(loopback_http_adapter.httpx, "AsyncClient", _FakeAsyncClient)
 
 
 def test_invoke_rejects_missing_actor(monkeypatch) -> None:
@@ -255,12 +246,8 @@ def test_invoke_read_only_uses_loopback_http_and_persists(monkeypatch) -> None:
             captured.append(dict(kwargs))
             return _FakeResponse()
 
-    monkeypatch.setenv(
-        "GUARDIAN_COMMAND_BUS_LOOPBACK_BASE", "http://127.0.0.1:9999"
-    )
-    monkeypatch.setattr(
-        loopback_http_adapter.httpx, "AsyncClient", _FakeAsyncClient
-    )
+    monkeypatch.setenv("GUARDIAN_COMMAND_BUS_LOOPBACK_BASE", "http://127.0.0.1:9999")
+    monkeypatch.setattr(loopback_http_adapter.httpx, "AsyncClient", _FakeAsyncClient)
 
     client = _build_client(monkeypatch)
     manifest = _get_manifest(client)
@@ -429,3 +416,134 @@ def test_invoke_idempotency_reuses_existing_run(monkeypatch) -> None:
         "run.created",
         "run.blocked",
     ]
+
+
+def test_lens_action_reselect_replay_and_owned_receipts(
+    monkeypatch, persisted, persona_profiles
+):
+    """Real command index, policy, account-scoped SQL runs and switch handler."""
+    import asyncio
+    from uuid import uuid4
+
+    import pytest
+    from fastapi import HTTPException
+
+    from guardian.command_bus import invoke
+    from guardian.db.models import CommandRunEvent
+    from guardian.routes import chat
+    from tests.routes.test_chat_profile_state import BindingChatDB, _scope
+
+    # The shared readback fixture provisions CommandRun in a disposable schema.
+    with persisted.sessions() as db:
+        CommandRunEvent.__table__.create(db.get_bind(), checkfirst=True)
+    monkeypatch.setenv("GUARDIAN_COMMAND_BUS_LOOPBACK_BASE", "http://127.0.0.1:9898")
+    monkeypatch.setenv("CODEXIFY_POLICY_MODE", "enforce")
+    db = BindingChatDB()
+    db.thread["user_id"] = "account-a"
+    monkeypatch.setattr(chat, "chatlog_db", db)
+    persona_profiles.create_persona_profile(
+        account_id="account-a",
+        profile_id="b",
+        name="B",
+        system_prompt="Private B.",
+        model_provider="local",
+        model_id="model-b",
+        temperature=0.1,
+    )
+    app = FastAPI()
+    app.include_router(chat.api_chat_router)
+    request = Request(
+        {"type": "http", "app": app, "headers": [(b"x-user-id", b"injected")]}
+    )
+    calls = []
+
+    async def to_switch(**kwargs):
+        assert kwargs["method"] == "PATCH"
+        assert kwargs["path_template"] == "/api/chat/{thread_id}/profile"
+        assert kwargs["inbound_headers"] == {}
+        assert kwargs["policy_context"]["actor"]["id"] == "account-a"
+        assert kwargs["policy_context"]["confirmation_granted"] is False
+        calls.append(kwargs["body"]["profile_id"])
+        try:
+            payload = chat.api_chat_switch_thread_profile(
+                1,
+                chat.ThreadProfileSwitchRequest(**kwargs["body"]),
+                api_key="test",
+                request_user_scope=_scope(),
+            )
+        except HTTPException as exc:
+            return {"status_code": exc.status_code, "body": {"detail": exc.detail}}
+        return {"status_code": 200, "body": payload}
+
+    monkeypatch.setattr(invoke, "execute_loopback_request", to_switch)
+
+    def select(profile, key=None, account="account-a"):
+        return asyncio.run(
+            chat.api_chat_select_lens(
+                1,
+                chat.LensSelectionRequest(
+                    profile_id=profile, attempt_id=key or uuid4()
+                ),
+                request,
+                _scope(account),
+            )
+        )
+
+    first_key = uuid4()
+    first = select("axis", first_key)
+    second = select("b")
+    assert second["applied"] and second["revision"] == 1
+    assert select("axis", first_key) == {**first, "applied": False}
+    third = select("axis")
+    assert third["applied"] and third["revision"] == 1
+    persona_profiles.update_persona_profile(
+        "axis", account_id="account-a", system_prompt="Private revision two."
+    )
+    assert db.thread["active_profile_revision"] == 1
+    last_key = uuid4()
+    fourth = select("axis", last_key)
+    assert fourth["applied"] and fourth["revision"] == 2
+    assert select("axis", last_key) == fourth
+    assert len({r["run_id"] for r in (first, second, third, fourth)}) == 4
+    assert calls == ["axis", "b", "axis", "axis"]
+    store = command_bus.get_store()
+    for result in (first, second, third, fourth):
+        receipt = asyncio.run(
+            command_bus.get_run(result["run_id"], auth_subject="account-a")
+        )
+        assert receipt["actor_id"] == receipt["auth_subject"] == "account-a"
+        assert receipt["command_id"] == "op::guardian.profile.switch"
+        assert (
+            receipt["result_json"]["body"]["active_profile_revision"]
+            == result["revision"]
+        )
+        assert "profile" not in receipt["result_json"]["body"]
+        assert [
+            e["event_type"]
+            for e in store.list_events_after(run_id=result["run_id"], after_seq=0)
+        ] == ["run.created", "run.started", "run.completed"]
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(command_bus.get_run(result["run_id"], auth_subject="account-b"))
+        assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        select("b", last_key)
+    assert exc.value.status_code == 409
+    with pytest.raises(HTTPException) as exc:
+        select("axis", account="account-b")
+    assert exc.value.status_code == 403
+    persona_profiles.create_persona_profile(
+        account_id="account-b",
+        profile_id="foreign",
+        name="Foreign",
+        system_prompt="Private.",
+        model_provider="local",
+        model_id="model",
+        temperature=0.2,
+    )
+    with pytest.raises(HTTPException) as exc:
+        select("foreign")
+    assert exc.value.status_code == 404
+    assert (
+        db.thread["active_profile_id"] == "axis"
+        and db.thread["active_profile_revision"] == 2
+    )
