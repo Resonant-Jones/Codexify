@@ -15,6 +15,18 @@ Its [validation results](#14-validation-results) cover that path only.
 
 ## Search coverage and original-source opening
 
+The local CX-RECALL-01E candidate adds positive creation custody for
+qualifying text messages from an admitted, owner-selected saved OpenAI source.
+The private verifier distinguishes descriptive lineage, unknown or conflicting
+origin, verified origin, and a matching or changed normalized text revision.
+It checks current account, source and Project scope before hashing text and
+returns an internal locator only for a matching revision. A legacy marker or
+restored v11 assertion supplies descriptive evidence only. The native Recall
+reader continues to exclude imported evidence, including witnessed messages
+and malformed or conflicting assertions. Positive use in Recall requires the
+separate GOV-01 grant, current treatment and exposure authorization, protected
+provider continuation and deterministic coverage proof.
+
 **CX-RECALL-IMPRINT-GOV-01 · Ratified by Resonant Jones, 2026-11-25.**
 At the reviewed revision the search route returns bounded excerpts, scans at most
 500 threads, and admits native history in one authorized Project. The model worker

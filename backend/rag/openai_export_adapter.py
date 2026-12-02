@@ -8,12 +8,19 @@ import logging
 import mimetypes
 import re
 import sqlite3
-from tempfile import TemporaryDirectory
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from io import TextIOWrapper
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from tempfile import TemporaryDirectory
+from typing import Any, Iterable, Iterator, TextIO
 from urllib.parse import unquote, urlparse
+
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +58,7 @@ _MANIFEST_HINT_KEYS = {
 }
 
 # Directories that contain export metadata rather than conversation data.
-_MANIFEST_DIR_PATTERNS = (
-    "__export_file_manifests__",
-)
+_MANIFEST_DIR_PATTERNS = ("__export_file_manifests__",)
 
 _IMAGE_REFERENCE_KEYS = {
     "asset_pointer",
@@ -99,6 +104,7 @@ class OpenAIExportFileRecord:
     top_level_json_keys: list[str] = field(default_factory=list)
     json_item_count: int | None = None
     conversation_candidate: bool = False
+    _materialization: _ImportMaterialization | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,9 +184,7 @@ class OpenAIExportInventory:
         for kind, count in sorted(counts.items()):
             lines.append(f"  - {kind}: {count}")
 
-        candidates = [
-            item.path for item in self.files if item.conversation_candidate
-        ]
+        candidates = [item.path for item in self.files if item.conversation_candidate]
         if candidates:
             lines.append("Conversation candidates:")
             for path in candidates[:50]:
@@ -201,9 +205,7 @@ class OpenAIExportDiagnosticReport:
         return {
             "inventory": self.inventory.to_dict(),
             "json_path": str(self.json_path) if self.json_path else None,
-            "summary_path": str(self.summary_path)
-            if self.summary_path
-            else None,
+            "summary_path": str(self.summary_path) if self.summary_path else None,
         }
 
 
@@ -292,7 +294,9 @@ def _has_generation_evidence(value: Any, *, parent_key: str = "") -> bool:
                 return True
         return False
     if isinstance(value, list):
-        return any(_has_generation_evidence(item, parent_key=parent_key) for item in value)
+        return any(
+            _has_generation_evidence(item, parent_key=parent_key) for item in value
+        )
     if parent_key in _GENERATION_EVIDENCE_KEYS:
         return is_positive(value)
     return False
@@ -371,7 +375,8 @@ def _extract_generation_model(message: dict[str, Any]) -> str | None:
 
 def build_openai_export_asset_evidence_index(
     inventory: OpenAIExportInventory,
-    *, selected_source: bool = False,
+    *,
+    selected_source: bool = False,
 ) -> dict[str, list[OpenAIExportImageEvidence]]:
     """Index image and PDF references using explicit message/export evidence.
 
@@ -390,7 +395,10 @@ def build_openai_export_asset_evidence_index(
     conversations = adapter.iter_conversations(
         inventory, **({"preserve_duplicates": True} if selected_source else {})
     )
-    from guardian.core.openai_import_routing import UnresolvedOpenAIGroup, classify_openai_group
+    from guardian.core.openai_import_routing import (
+        UnresolvedOpenAIGroup,
+        classify_openai_group,
+    )
 
     asset_alias_counts: dict[str, int] = {}
     for record in inventory.files:
@@ -415,9 +423,12 @@ def build_openai_export_asset_evidence_index(
                 classify_openai_group(conversation)
             except UnresolvedOpenAIGroup:
                 continue
-        source_thread_id = _coerce_nonempty(
-            conversation.get("conversation_id") or conversation.get("id")
-        ) or None
+        source_thread_id = (
+            _coerce_nonempty(
+                conversation.get("conversation_id") or conversation.get("id")
+            )
+            or None
+        )
         mapping = conversation.get("mapping")
         if not isinstance(mapping, dict):
             continue
@@ -437,7 +448,9 @@ def build_openai_export_asset_evidence_index(
             uploaded = role in {"user", "human"}
             evidence = OpenAIExportImageEvidence(
                 source_tag=(
-                    "generated" if generated else "uploaded" if uploaded else "unclassified"
+                    "generated"
+                    if generated
+                    else "uploaded" if uploaded else "unclassified"
                 ),
                 source_thread_id=source_thread_id,
                 source_message_id=_coerce_nonempty(message.get("id") or node_id)
@@ -447,9 +460,11 @@ def build_openai_export_asset_evidence_index(
                 evidence_kind=(
                     "generation_metadata"
                     if generated
-                    else "user_message_attachment"
-                    if uploaded
-                    else "message_asset_reference"
+                    else (
+                        "user_message_attachment"
+                        if uploaded
+                        else "message_asset_reference"
+                    )
                 ),
             )
             for reference in references:
@@ -464,10 +479,13 @@ def build_openai_export_asset_evidence_index(
 
 def build_openai_export_image_evidence_index(
     inventory: OpenAIExportInventory,
-    *, selected_source: bool = False,
+    *,
+    selected_source: bool = False,
 ) -> dict[str, list[OpenAIExportImageEvidence]]:
     """Compatibility name for the shared image/document reference index."""
-    return build_openai_export_asset_evidence_index(inventory, selected_source=selected_source)
+    return build_openai_export_asset_evidence_index(
+        inventory, selected_source=selected_source
+    )
 
 
 def resolve_openai_export_image_evidence(
@@ -517,9 +535,7 @@ def resolve_openai_export_image_evidence(
         }
         return OpenAIExportImageEvidence(
             source_tag="unclassified",
-            source_thread_id=(
-                next(iter(thread_ids)) if len(thread_ids) == 1 else None
-            ),
+            source_thread_id=(next(iter(thread_ids)) if len(thread_ids) == 1 else None),
             source_message_id=(
                 next(iter(message_ids)) if len(message_ids) == 1 else None
             ),
@@ -544,7 +560,11 @@ class OpenAIExportFileClassifier:
     """Classify export files from content, not filename extension."""
 
     def classify_path(
-        self, path: Path, *, relative_to: Path | None = None
+        self,
+        path: Path,
+        *,
+        relative_to: Path | None = None,
+        materialization: _ImportMaterialization | None = None,
     ) -> OpenAIExportFileRecord:
         resolved = path.resolve()
         root = relative_to.resolve() if relative_to else resolved.parent
@@ -553,8 +573,14 @@ class OpenAIExportFileClassifier:
         except ValueError:
             rel_path = resolved.name
 
-        size = resolved.stat().st_size
-        with resolved.open("rb") as fh:
+        input_context = (
+            materialization.open_verified(path)
+            if materialization
+            else resolved.open("rb")
+        )
+        with input_context as fh:
+            size = fh.seek(0, 2)
+            fh.seek(0)
             sample = fh.read(_SAMPLE_BYTES)
         record = OpenAIExportFileRecord(
             path=rel_path,
@@ -564,13 +590,12 @@ class OpenAIExportFileClassifier:
             detected_kind="unknown_binary",
             first_bytes_hex=sample[:16].hex(),
             magic_signature=_magic_signature(sample),
+            _materialization=materialization,
         )
         self._classify_sample(record, sample)
         return record
 
-    def _classify_sample(
-        self, record: OpenAIExportFileRecord, sample: bytes
-    ) -> None:
+    def _classify_sample(self, record: OpenAIExportFileRecord, sample: bytes) -> None:
         if not sample:
             record.detected_kind = "empty"
             record.parse_success = True
@@ -609,19 +634,21 @@ class OpenAIExportFileClassifier:
         record.detected_kind = "unknown_binary"
 
     def _probe_json(self, record: OpenAIExportFileRecord) -> None:
-        with Path(record.absolute_path).open("r", encoding="utf-8-sig") as source:
+        with _open_record_text(record) as source:
             is_array = source.read(4096).lstrip().startswith("[")
         if is_array:
             try:
                 first_items: list[Any] = []
                 first_dict: dict[str, Any] | None = None
                 count = 0
-                for item in _iter_json_array(Path(record.absolute_path)):
+                for item in _iter_json_array(record):
                     if count < 5:
                         first_items.append(item)
                     if first_dict is None and isinstance(item, dict):
                         first_dict = item
                     count += 1
+            except ImportMaterializationError:
+                raise
             except Exception as exc:
                 record.parse_error = str(exc)
                 if self._probe_jsonl(record):
@@ -637,10 +664,9 @@ class OpenAIExportFileClassifier:
             record.conversation_candidate = _payload_has_conversation_shape(first_items)
             return
         try:
-            payload = Path(record.absolute_path).read_text(
-                encoding="utf-8-sig"
-            )
-            parsed = json.loads(payload)
+            parsed = _load_json_record(record)
+        except ImportMaterializationError:
+            raise
         except Exception as exc:
             record.parse_error = str(exc)
             if self._probe_jsonl(record):
@@ -653,31 +679,27 @@ class OpenAIExportFileClassifier:
         if isinstance(parsed, dict):
             record.detected_kind = "json_object"
             record.top_level_json_keys = sorted(str(key) for key in parsed.keys())
-            record.conversation_candidate = _payload_has_conversation_shape(
-                parsed
-            )
+            record.conversation_candidate = _payload_has_conversation_shape(parsed)
             return
         if isinstance(parsed, list):
             record.detected_kind = "json_array"
             record.json_item_count = len(parsed)
-            first_dict = next(
-                (item for item in parsed if isinstance(item, dict)), None
-            )
+            first_dict = next((item for item in parsed if isinstance(item, dict)), None)
             if first_dict is not None:
                 record.top_level_json_keys = sorted(
                     str(key) for key in first_dict.keys()
                 )
-            record.conversation_candidate = _payload_has_conversation_shape(
-                parsed
-            )
+            record.conversation_candidate = _payload_has_conversation_shape(parsed)
             return
 
         record.detected_kind = "json_scalar"
 
     def _probe_jsonl(self, record: OpenAIExportFileRecord) -> bool:
         try:
-            with Path(record.absolute_path).open("r", encoding="utf-8-sig") as source:
+            with _open_record_text(record) as source:
                 lines = [line for _, line in zip(range(_JSON_PREVIEW_LINES), source)]
+        except ImportMaterializationError:
+            raise
         except Exception as exc:
             record.parse_error = str(exc)
             return False
@@ -720,12 +742,20 @@ class OpenAIExportDetector:
     def __init__(self, classifier: OpenAIExportFileClassifier | None = None):
         self.classifier = classifier or OpenAIExportFileClassifier()
 
-    def scan(self, root_path: str | Path) -> OpenAIExportInventory:
+    def scan(
+        self,
+        root_path: str | Path,
+        *,
+        materialization: _ImportMaterialization | None = None,
+    ) -> OpenAIExportInventory:
         root = Path(root_path).expanduser().resolve()
         if not root.exists():
             raise FileNotFoundError(f"OpenAI export path does not exist: {root}")
 
-        if root.is_file():
+        if materialization is not None:
+            files = materialization.files(root)
+            relative_root = root
+        elif root.is_file():
             files = [root]
             relative_root = root.parent
         else:
@@ -733,7 +763,11 @@ class OpenAIExportDetector:
             relative_root = root
 
         records = [
-            self.classifier.classify_path(path, relative_to=relative_root)
+            self.classifier.classify_path(
+                path,
+                relative_to=relative_root,
+                **({"materialization": materialization} if materialization else {}),
+            )
             for path in files
         ]
 
@@ -777,8 +811,12 @@ class OpenAILegacyExportAdapter:
         return list(self.iter_conversations(inventory))
 
     def iter_conversations(
-        self, inventory: OpenAIExportInventory, *, scratch_dir: Path | None = None,
-        preserve_duplicates: bool = False
+        self,
+        inventory: OpenAIExportInventory,
+        *,
+        scratch_dir: Path | None = None,
+        preserve_duplicates: bool = False,
+        materialization: _ImportMaterialization | None = None,
     ) -> Iterator[dict[str, Any]]:
         candidates = [
             record
@@ -793,8 +831,11 @@ class OpenAILegacyExportAdapter:
 
         record = sorted(candidates, key=lambda item: item.path)[0]
         yield from _iter_normalized_conversations(
-            [record], export_format="legacy", scratch_dir=scratch_dir,
-            preserve_duplicates=preserve_duplicates
+            [record],
+            export_format="legacy",
+            scratch_dir=scratch_dir,
+            preserve_duplicates=preserve_duplicates,
+            materialization=materialization,
         )
 
 
@@ -812,11 +853,15 @@ class OpenAIShardedExportAdapter:
         *,
         scratch_dir: Path | None = None,
         preserve_duplicates: bool = False,
+        materialization: _ImportMaterialization | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield in legacy adapter order without retaining the export corpus."""
         yield from _iter_normalized_conversations(
-            inventory.files, export_format="sharded", scratch_dir=scratch_dir,
-            preserve_duplicates=preserve_duplicates
+            inventory.files,
+            export_format="sharded",
+            scratch_dir=scratch_dir,
+            preserve_duplicates=preserve_duplicates,
+            materialization=materialization,
         )
 
 
@@ -834,9 +879,12 @@ def _prepare_conversation_for_selected_source(conversation: dict[str, Any]) -> N
         # source IDs for aggregate/checkpoint accounting. This private key
         # exists only to identify a warning and can never be a scoped thread
         # source identity (including if an archive supplies this prefix).
-        source_id = UNRESOLVED_RECORD_PREFIX + hashlib.sha256(
-            json.dumps(conversation, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()[:32]
+        source_id = (
+            UNRESOLVED_RECORD_PREFIX
+            + hashlib.sha256(
+                json.dumps(conversation, sort_keys=True, ensure_ascii=False).encode()
+            ).hexdigest()[:32]
+        )
     conversation["id"] = source_id
     conversation["conversation_id"] = source_id
 
@@ -847,23 +895,34 @@ def _iter_normalized_conversations(
     export_format: str,
     scratch_dir: Path | None,
     preserve_duplicates: bool = False,
+    materialization: _ImportMaterialization | None = None,
 ) -> Iterator[dict[str, Any]]:
     seen: set[str] = set()
     with TemporaryDirectory(prefix="openai-messages-", dir=scratch_dir) as tmp:
         with sqlite3.connect(Path(tmp) / "messages.sqlite3") as db:
             db.execute("PRAGMA journal_mode=OFF")
             db.execute(
-                "CREATE TABLE messages (conversation_id TEXT, ordinal INTEGER, "
-                "sort_key REAL, source_path TEXT, payload TEXT)"
+                "CREATE TABLE messages (conversation_id TEXT, ordinal INTEGER PRIMARY KEY, "
+                "sort_key REAL, source_path TEXT, payload TEXT, tag BLOB)"
             )
             ordinal = 0
+            staged_messages = 0
             for record in records:
+                if (
+                    materialization is not None
+                    and record._materialization is not materialization
+                ):
+                    raise ImportMaterializationError(
+                        "OpenAI adapter input lacks verified lineage"
+                    )
                 if record.detected_kind not in {"json_object", "json_array", "jsonl"}:
                     continue
                 try:
                     for payload in _iter_json_payloads(record):
                         extracted, message_records = _extract_conversation_payload(
-                            payload, source_path=record.path, export_format=export_format
+                            payload,
+                            source_path=record.path,
+                            export_format=export_format,
                         )
                         for conversation in extracted:
                             if preserve_duplicates:
@@ -879,34 +938,57 @@ def _iter_normalized_conversations(
                                 or message.get("chat_id")
                             )
                             if conversation_id:
-                                db.execute(
-                                    "INSERT INTO messages VALUES (?, ?, ?, ?, ?)",
-                                    (conversation_id, ordinal,
-                                     _timestamp_sort_key(message), source_path,
-                                     json.dumps(message)),
+                                fields = (
+                                    conversation_id,
+                                    ordinal,
+                                    _timestamp_sort_key(message),
+                                    source_path,
+                                    json.dumps(message),
                                 )
+                                tag = (
+                                    materialization._tag("message-spool", *fields)
+                                    if materialization
+                                    else None
+                                )
+                                db.execute(
+                                    "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
+                                    (*fields, tag),
+                                )
+                                staged_messages += 1
                             ordinal += 1
-                except sqlite3.Error:
+                except (ImportMaterializationError, sqlite3.Error):
                     raise
                 except Exception as exc:
                     logger.warning(
                         "Skipping OpenAI export JSON payload path=%s error=%s",
-                        record.path, exc,
+                        record.path,
+                        exc,
                     )
             db.execute(
                 "CREATE INDEX messages_order ON messages(conversation_id, sort_key, ordinal)"
             )
+            recovered_messages = 0
             for (conversation_id,) in db.execute(
                 "SELECT DISTINCT conversation_id FROM messages ORDER BY conversation_id"
             ):
-                rows = [
-                    (json.loads(payload), source_path)
-                    for payload, source_path in db.execute(
-                        "SELECT payload, source_path FROM messages "
-                        "WHERE conversation_id = ? ORDER BY sort_key, ordinal",
-                        (conversation_id,),
-                    )
-                ]
+                rows = []
+                for ordinal, sort_key, source_path, payload, tag in db.execute(
+                    "SELECT ordinal, sort_key, source_path, payload, tag FROM messages "
+                    "WHERE conversation_id = ? ORDER BY sort_key, ordinal",
+                    (conversation_id,),
+                ):
+                    if materialization is not None:
+                        materialization._check(
+                            tag,
+                            "message-spool",
+                            conversation_id,
+                            ordinal,
+                            sort_key,
+                            source_path,
+                            payload,
+                        )
+                    rows.append((json.loads(payload), source_path))
+                    recovered_messages += 1
                 for conversation in _synthesize_conversations_from_message_records(
                     rows, export_format=export_format
                 ):
@@ -914,14 +996,19 @@ def _iter_normalized_conversations(
                     if preserve_duplicates or source_id not in seen:
                         seen.add(source_id)
                         yield conversation
+            if materialization is not None and recovered_messages != staged_messages:
+                raise ImportMaterializationError(
+                    "OpenAI message spool row count conflicts"
+                )
 
 
 def diagnose_openai_export_path(
     root_path: str | Path,
     *,
     output_dir: str | Path | None = None,
+    materialization: _ImportMaterialization | None = None,
 ) -> OpenAIExportDiagnosticReport:
-    inventory = OpenAIExportDetector().scan(root_path)
+    inventory = OpenAIExportDetector().scan(root_path, materialization=materialization)
     report = OpenAIExportDiagnosticReport(inventory=inventory)
     if output_dir is not None:
         write_diagnostic_report(report, output_dir)
@@ -937,9 +1024,7 @@ def import_openai_export_path(
 ) -> dict[str, Any]:
     """Diagnose and optionally import an OpenAI export root."""
 
-    report = diagnose_openai_export_path(
-        root_path, output_dir=diagnostic_output_dir
-    )
+    report = diagnose_openai_export_path(root_path, output_dir=diagnostic_output_dir)
     inventory = report.inventory
 
     stats: dict[str, Any] = {
@@ -955,9 +1040,7 @@ def import_openai_export_path(
         "json_files": len(inventory.json_files),
         "orphaned_export_assets": len(inventory.attachment_files),
         "diagnostic_report": str(report.json_path) if report.json_path else None,
-        "diagnostic_summary": str(report.summary_path)
-        if report.summary_path
-        else None,
+        "diagnostic_summary": str(report.summary_path) if report.summary_path else None,
     }
     if diagnose_only:
         return stats
@@ -983,9 +1066,7 @@ def import_openai_export_path(
         )
         return stats
 
-    from backend.rag.chatgpt_migration import (
-        ingest_chatgpt_conversation_records,
-    )
+    from backend.rag.chatgpt_migration import ingest_chatgpt_conversation_records
 
     import_stats = ingest_chatgpt_conversation_records(
         conversations,
@@ -1109,6 +1190,8 @@ def _has_conversation_payload(record: OpenAIExportFileRecord) -> bool:
                 payload.append(item)
         else:
             payload = _load_json_record(record)
+    except ImportMaterializationError:
+        raise
     except Exception:
         return False
     return _payload_has_conversation_shape(payload) and not _payload_is_manifest(
@@ -1124,7 +1207,7 @@ def _payload_is_manifest(payload: Any) -> bool:
     for item in items:
         if not isinstance(item, dict):
             continue
-        keys = set(str(key) for key in item.keys())
+        keys = {str(key) for key in item.keys()}
         # Strong manifest signals: multiple file-metadata keys with no conversation keys
         if len(keys & _MANIFEST_HINT_KEYS) >= 2 and not (
             keys & _CONVERSATION_HINT_KEYS
@@ -1154,29 +1237,44 @@ def _is_modern_marker(record: OpenAIExportFileRecord) -> bool:
     return Path(record.path).name.lower() == "report.html"
 
 
+@contextmanager
+def _open_record_text(record: OpenAIExportFileRecord) -> Iterator[TextIO]:
+    path = Path(record.absolute_path)
+    if record._materialization is None:
+        with path.open("r", encoding="utf-8-sig") as source:
+            yield source
+        return
+    with (
+        record._materialization.open_verified(path) as snapshot,
+        TextIOWrapper(snapshot, encoding="utf-8-sig") as source,
+    ):
+        yield source
+
+
 def _load_json_record(record: OpenAIExportFileRecord) -> Any:
-    return json.loads(Path(record.absolute_path).read_text(encoding="utf-8-sig"))
+    with _open_record_text(record) as source:
+        return json.load(source)
 
 
 def _iter_json_payloads(record: OpenAIExportFileRecord) -> Iterator[Any]:
     if record.detected_kind == "json_array":
-        yield from _iter_json_array(Path(record.absolute_path))
+        yield from _iter_json_array(record)
         return
     if record.detected_kind == "json_object":
         yield _load_json_record(record)
         return
     if record.detected_kind == "jsonl":
-        with Path(record.absolute_path).open("r", encoding="utf-8-sig") as fh:
+        with _open_record_text(record) as fh:
             for line in fh:
                 raw = line.strip()
                 if raw:
                     yield json.loads(raw)
 
 
-def _iter_json_array(path: Path) -> Iterator[Any]:
+def _iter_json_array(record: OpenAIExportFileRecord) -> Iterator[Any]:
     """Decode one top-level array element at a time from a source file."""
     decoder = json.JSONDecoder()
-    with path.open("r", encoding="utf-8-sig") as source:
+    with _open_record_text(record) as source:
         buffer = ""
         position = 0
         eof = False
@@ -1204,7 +1302,7 @@ def _iter_json_array(path: Path) -> Iterator[Any]:
             raise ValueError("Expected JSON array")
         position += 1
         if token() == "]":
-            if buffer[position + 1:].strip():
+            if buffer[position + 1 :].strip():
                 raise ValueError("Trailing content after JSON array")
             for chunk in iter(lambda: source.read(1024 * 1024), ""):
                 if chunk.strip():
@@ -1226,7 +1324,7 @@ def _iter_json_array(path: Path) -> Iterator[Any]:
                 raise ValueError("Malformed JSON array delimiter")
             yield value
             if delimiter == "]":
-                if buffer[position + 1:].strip():
+                if buffer[position + 1 :].strip():
                     raise ValueError("Trailing content after JSON array")
                 for chunk in iter(lambda: source.read(1024 * 1024), ""):
                     if chunk.strip():
@@ -1241,7 +1339,7 @@ def _iter_json_array(path: Path) -> Iterator[Any]:
 
 def _payload_has_conversation_shape(payload: Any) -> bool:
     if isinstance(payload, dict):
-        keys = set(str(key) for key in payload.keys())
+        keys = {str(key) for key in payload.keys()}
         if "mapping" in keys or "messages" in keys:
             return True
         if _looks_like_per_message_record(payload):
@@ -1392,8 +1490,7 @@ def _synthesize_conversations_from_message_records(
         container = {
             "id": conv_id,
             "conversation_id": conv_id,
-            "title": _coerce_nonempty(rows[0][1].get("title"))
-            or "Imported Chat",
+            "title": _coerce_nonempty(rows[0][1].get("title")) or "Imported Chat",
         }
         messages = [row[1] for row in rows]
         source_path = rows[0][2]
@@ -1439,7 +1536,8 @@ def _synthesize_conversation_from_messages(
             or raw_message.get("id")
             or raw_message.get("message_id")
         )
-        if not node_id:
+        synthetic_identity = not node_id
+        if synthetic_identity:
             node_id = _build_stable_id(
                 "openai-message", source_thread_id, idx, raw_message
             )
@@ -1451,6 +1549,7 @@ def _synthesize_conversation_from_messages(
             "id": node_id,
             "parent": parent,
             "children": [],
+            **({"_codexify_synthetic_identity": True} if synthetic_identity else {}),
             "message": {
                 "id": node_id,
                 "author": {"role": role},
@@ -1591,7 +1690,7 @@ def _build_stable_id(*parts: Any) -> str:
 
 
 def _dedupe_conversations(
-    conversations: Iterable[dict[str, Any]]
+    conversations: Iterable[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     deduped: dict[str, dict[str, Any]] = {}
     for conversation in conversations:

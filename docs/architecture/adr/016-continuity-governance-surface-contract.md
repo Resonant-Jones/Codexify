@@ -57,6 +57,25 @@ The native-message custody prerequisite below has local Stage 1B candidate proof
 A native custody assertion cannot prove imported origin. Retain provider and source
 lineage through extraction, review, promotion, export, restore and subsequent use.
 
+**Saved OpenAI source witness.** The local 01E candidate implements the
+positive imported-origin prerequisite for newly materialized text messages.
+The canonical writer binds an admitted job's account and saved logical source
+to the locked thread and its active owned Project. It stores
+`openai_saved_source_v1` on the message with a versioned
+`extra_meta.imported_message_origin` assertion. The assertion records the
+original conversation and mapping-node keys, attributed and normalized roles,
+normalization profile, source time and its basis, acquisition time, and SHA-256
+of the inserted normalized UTF-8 text. These facts describe a Guardian import
+operation. Source attribution and archive contents retain their existing trust
+limits.
+
+The private verifier checks current owner, logical source, thread, and Project
+and verifies byte equivalence in one PostgreSQL snapshot. Its locator grants
+no disclosure, learning, or replay authority. The existing native reader
+continues to exclude imported evidence. Archive v11 retains source assertions
+with a non-promoting restore. Legacy and descriptive import rows remain
+unproven. See the [01E proof](../proofs/2026-11-30-imported-message-origin-custody.md).
+
 **Inference locality.** Whenever imported transcript content or an import-derived
 Personal Fact enters an inference pipeline, use only an approved local path. This
 covers historical extraction, content-bearing embedding and reranking, tool-result

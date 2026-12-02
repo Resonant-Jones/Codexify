@@ -145,6 +145,18 @@ def reject_native_origin_custody_claim(metadata: Any) -> None:
         raise ValueError("Message metadata cannot supply native origin custody")
 
 
+def reject_imported_origin_claim(metadata: Any) -> None:
+    from guardian.core.imported_message_provenance import (
+        IMPORTED_CUSTODY_FIELD,
+        IMPORTED_ORIGIN_KEY,
+    )
+
+    if isinstance(metadata, dict) and (
+        IMPORTED_CUSTODY_FIELD in metadata or IMPORTED_ORIGIN_KEY in metadata
+    ):
+        raise ValueError("Message metadata cannot supply imported origin custody")
+
+
 def strip_reserved_origin(metadata: Any) -> Dict[str, Any]:
     """Return ``metadata`` without the reserved origin member.
 
@@ -232,6 +244,7 @@ def apply_native_origin_assertion(
     only value that may occupy the reserved member.
     """
     reject_native_origin_custody_claim(metadata)
+    reject_imported_origin_claim(metadata)
     protected = strip_reserved_origin(metadata)
     if assertion is None:
         return protected
@@ -279,7 +292,11 @@ def merge_protected_message_metadata(
     reject_native_origin_custody_claim(incoming_extra_meta)
     merged = dict(stored_extra_meta) if isinstance(stored_extra_meta, dict) else {}
     for key, value in (incoming_extra_meta or {}).items():
-        if key == RESERVED_MESSAGE_ORIGIN_KEY:
+        if key in (
+            RESERVED_MESSAGE_ORIGIN_KEY,
+            "imported_message_origin",
+            "imported_origin_custody",
+        ):
             continue
         merged[key] = value
     return merged
@@ -297,6 +314,7 @@ MERGE_MESSAGE_METADATA_SQL = """
     UPDATE chat_messages
     SET extra_meta = COALESCE(extra_meta, '{}'::jsonb) || (
         %s::jsonb - 'message_origin' - 'native_origin_custody'
+                  - 'imported_message_origin' - 'imported_origin_custody'
     )
     WHERE thread_id = %s
       AND id = %s
