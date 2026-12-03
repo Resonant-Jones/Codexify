@@ -123,3 +123,20 @@ describe("Persona Studio acknowledgement persistence", () => {
     expect(screen.getByDisplayValue("Backend Persona Copy")).toBeInTheDocument();
   });
 });
+
+it("requires an authored choice to replace a Lens model with inheritance", async () => {
+  const user = userEvent.setup();
+  render(<PersonaStudioPage />);
+  await screen.findByDisplayValue("Backend Persona");
+  await user.click(screen.getByTestId("persona-studio-advanced-toggle"));
+  const section = screen.getByTestId("persona-studio-form-section-model");
+  await user.click(section.querySelector("button")!);
+  await user.selectOptions(screen.getByLabelText("Model intent"), "INHERIT");
+  expect(screen.queryByLabelText("Model provider")).toBeNull();
+  await user.click(screen.getByTestId("persona-studio-action-save"));
+  await waitFor(() => expect(screen.getByTestId("persona-studio-save-status")).toHaveTextContent("Saved · rev 13"));
+  const [id, body] = personaStudioApiMock.updatePersonaProfile.mock.calls[0];
+  expect(id).toBe("profile-1");
+  expect(body).toMatchObject({ expected_revision: 12, manifest: { apiVersion: "codexify.persona/v2" } });
+  expect("manifest" in body && body.manifest.model).toEqual({ intent: "INHERIT" });
+});

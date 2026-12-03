@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
+from guardian.cognition.system_profiles.manifest import manifest_revisions
 from guardian.core.auth import AuthenticatedUser
 from guardian.core.db import NATIVE_ORIGIN_CUSTODY_FIELD, contains_reserved_origin
 from guardian.core.media_signing import extract_media_path
@@ -665,7 +665,7 @@ def _validate_persona_profile_export(
         profile_id = str(row.get("profile_id") or "").strip()
         try:
             revision_number = int(row.get("revision"))
-            manifest = PersonaProfileManifest.model_validate(row.get("manifest_json"))
+            manifest = manifest_revisions.validate_python(row.get("manifest_json"))
         except Exception as exc:
             raise RuntimeError("persona_profile_export_invalid_manifest") from exc
         api_version = str(row.get("api_version") or "").strip()

@@ -5161,9 +5161,9 @@ class PersonaProfile(Base):
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
-    model_provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    model_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    temperature: Mapped[float] = mapped_column(Float, nullable=False)
+    model_provider: Mapped[str | None] = mapped_column(String(64))
+    model_id: Mapped[str | None] = mapped_column(String(255))
+    temperature: Mapped[float | None] = mapped_column(Float)
     current_revision: Mapped[int] = mapped_column(
         Integer,
         default=1,
@@ -5198,6 +5198,11 @@ class PersonaProfile(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "(model_provider IS NULL AND model_id IS NULL AND temperature IS NULL) OR "
+            "(model_provider IS NOT NULL AND model_id IS NOT NULL AND temperature IS NOT NULL)",
+            name="persona_profiles_model_tuple_check",
+        ),
         CheckConstraint(
             "temperature >= 0.0 AND temperature <= 2.0",
             name="persona_profiles_temperature_check",

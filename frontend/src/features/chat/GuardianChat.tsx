@@ -404,7 +404,7 @@ type ProfileMode = "local" | "cloud";
 type SystemProfileOption = {
   id: string;
   name: string;
-  mode: ProfileMode;
+  mode: ProfileMode | null;
   providerOverride?: string | null;
   modelOverride?: string | null;
 };
@@ -412,7 +412,7 @@ type SystemProfileOption = {
 type ResolvedProfileState = {
   id: string;
   name: string;
-  mode: ProfileMode;
+  mode: ProfileMode | null;
   providerOverride: string | null;
   modelOverride: string | null;
 };
@@ -727,7 +727,7 @@ function normalizeProfileOption(
   return {
     id,
     name: normalizeProfileName(raw.name, id),
-    mode: profileModeFromValue(raw.mode ?? raw.provider_override),
+    mode: raw.model_intent === "INHERIT" ? null : profileModeFromValue(raw.mode ?? raw.provider_override),
     providerOverride:
       raw.provider_override != null ? String(raw.provider_override) : null,
     modelOverride:
@@ -2484,11 +2484,8 @@ export function GuardianChat({
         fallbackThread?.active_profile_id ??
         "default"
     );
-    const fallbackMode = profileModeFromValue(
-      fallbackThread?.profileMode ??
-        fallbackThread?.providerOverride ??
-        fallbackThread?.provider_override
-    );
+    const mode = fallbackThread?.profileMode ?? fallbackThread?.providerOverride ?? fallbackThread?.provider_override;
+    const fallbackMode = mode ? profileModeFromValue(mode) : PROFILE_FALLBACK_OPTIONS.find(option => option.id === fallbackId)?.mode ?? null;
     setAvailableProfiles(PROFILE_FALLBACK_OPTIONS);
     setResolvedProfile({
       id: fallbackId,

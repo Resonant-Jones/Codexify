@@ -368,6 +368,11 @@ export default function MyGuardianPanel(props: Props) {
             Describe your assistant's personality, communication style, and manner of participation.
             Guardian's protective responsibilities remain in effect.
           </p>
+          <p className="text-xs text-[var(--muted)]">
+            {!manifest || manifest.model.intent === "INHERIT"
+              ? "This Lens uses your conversation and turn model settings."
+              : "This Lens requests its own model settings. You can edit them in Lens Editor."}
+          </p>
           <Textarea
             id="guardian-character"
             aria-describedby="guardian-character-help"
