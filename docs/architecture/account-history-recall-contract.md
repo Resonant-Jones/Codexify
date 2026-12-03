@@ -1593,3 +1593,12 @@ actually executed.
   authenticated authority and canonical Project ownership, and it never
   accepts a caller-supplied account, Project, or grant. The request-scoped
   grant governs the **model-facing** recall path, not the owner's direct call.
+
+
+## Retrospective comparison of existing OpenAI history (CX-RECALL-01F)
+
+A trusted internal caller may explicitly select one existing message, its current authorized Project and an OpenAI archive for comparison. Guardian checks the server-resolved account, Project, thread, source, record-read restrictions and exclusions before opening files. It repeats these checks in a fresh read-only PostgreSQL snapshot after traversal. The returned finding is private and content-free. It carries the verification time, exact compared content digest and evidence manifest digest only on an authorized match.
+
+An original-job-linked match requires a completed selected-source job, its accepted scoped conversation checkpoint, a complete equivalent manifest and exactly one eligible source record. The linkage describes evidence from an identified job at conversation granularity. Per-message acquisition remains historically unwitnessed. A newly supplied archive can corroborate the same identifiers, normalized UTF-8 content, attributed role and available historical time, including for a legacy thread without a saved source. Generic import metadata, title, text equality and the general checkpoint cannot independently establish a match.
+
+Guardian compares checked loose files or checked ZIP members and resolves duplicate identities before import deduplication. If the 1 MiB classification sample ends before it identifies the input and bytes remain unread, the private verifier returns `incomplete / classification_prefix_exhausted`. An unresolved member prevents a unique match across the selected archive, even when another member contains the requested record. Ambiguity, unsupported records, unavailable bytes, denied authority and incomplete traversal have distinct outcomes. The canonical row, attachments, Project placement, creation custody, job and checkpoint retain their original values. The operation has no public or model consumer. Historical-read eligibility, evidence retention, erasure and later reauthorization require separate governance. [Local qualification receipt](proofs/2026-12-02-retrospective-import-verification.md)
