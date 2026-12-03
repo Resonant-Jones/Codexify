@@ -191,12 +191,14 @@ class ResolvedSystemProfile(SystemProfilePayload):
         return self
 
 
-def _canonical_profile(manifest: ManifestRevision) -> ResolvedSystemProfile:
+def _canonical_profile(
+    manifest: ManifestRevision, *, profile_id: str, revision: int
+) -> ResolvedSystemProfile:
     provider, model, temperature = model_projection(manifest)
     return ResolvedSystemProfile(
-        profile_id=manifest.profile_identity,
-        active_profile_id=manifest.profile_identity,
-        active_profile_revision=manifest.revision,
+        profile_id=profile_id,
+        active_profile_id=profile_id,
+        active_profile_revision=revision,
         source="persona_profile_revision",
         name=manifest.identity.name,
         system_prompt=manifest.prompt.system_prompt,
@@ -235,7 +237,7 @@ def _resolve_persona_revision(
         )
         if manifest is None:
             raise ProfileResolutionError()
-        return _canonical_profile(manifest)
+        return _canonical_profile(manifest, profile_id=profile_id, revision=revision)
     except Exception as exc:
         raise ProfileResolutionError() from exc
 
@@ -332,7 +334,11 @@ def _load_backend_catalog(
     catalog: dict[str, SystemProfilePayload] = {}
     for profile in backend_profiles:
         try:
-            parsed = _canonical_profile(profile.manifest)
+            parsed = _canonical_profile(
+                profile.manifest,
+                profile_id=profile.id,
+                revision=profile.current_revision,
+            )
         except Exception:
             continue
         catalog[parsed.profile_id] = parsed
