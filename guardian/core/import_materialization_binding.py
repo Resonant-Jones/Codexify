@@ -8,7 +8,7 @@ import json
 import os
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -48,36 +48,26 @@ class _VerifiedConversation(dict):
         self._envelope = (ordinal, payload, tag)
 
 
-class _ImportMaterialization:
-    """Minted by the staging service after verifying the admitted manifest.
+class _CheckedArchive:
+    """File and scratch integrity shared by import and verification readers."""
 
-    The filesystem and SQLite scratch can carry data but cannot issue evidence.
-    The signer is private to the trusted worker, adapter and normalizer.
-    """
-
-    def __init__(self, snapshot: dict[str, Any], root: Path):
-        self._scope = (
-            snapshot["job_id"],
-            snapshot["user_id"],
-            snapshot["openai_import_source_id"],
-        )
-        self.staging_locator = snapshot["staging_locator"]
-        self.manifest = json.dumps(snapshot["staged_manifest"], sort_keys=True)
+    def __init__(self, manifest: list[dict[str, Any]], root: Path):
         self.root = root
         self._files = {
             root / item["path"]: _VerifiedInput(int(item["size"]), item["sha256"])
-            for item in snapshot["staged_manifest"]
+            for item in manifest
         }
         self.__key: bytes | None = secrets.token_bytes(32)
 
     def close(self) -> None:
         self.__key = None
 
-    def require_scope(
-        self, job_id: str | None, account_id: str, source_id: str | None
-    ) -> None:
-        if self.__key is None or (job_id, account_id, source_id) != self._scope:
-            raise ImportMaterializationError("OpenAI materialization scope conflicts")
+    @property
+    def _closed(self) -> bool:
+        return self.__key is None
+
+    def check_progress(self) -> None:
+        """Creation uses the worker lifecycle. Verification also has a read deadline."""
 
     def files(self, root: Path) -> list[Path]:
         actual = {
@@ -122,6 +112,7 @@ class _ImportMaterialization:
                     "OpenAI parser input is not a regular file"
                 )
             while chunk := source.read(1024 * 1024):
+                self.check_progress()
                 size += len(chunk)
                 if size > expected.size:
                     raise ImportMaterializationError(
@@ -157,6 +148,42 @@ class _ImportMaterialization:
             raise ImportMaterializationError(
                 "OpenAI materialization record integrity conflicts"
             )
+
+
+class _VerificationArchive(_CheckedArchive):
+    """Private comparison reader. This type has no creation or job authority."""
+
+    def __init__(
+        self,
+        manifest: list[dict[str, Any]],
+        root: Path,
+        check_deadline: Callable[[], None],
+    ):
+        super().__init__(manifest, root)
+        self._check_deadline = check_deadline
+
+    def check_progress(self) -> None:
+        self._check_deadline()
+
+
+class _ImportMaterialization(_CheckedArchive):
+    """Execution-local normalized-record authority for the admitted import."""
+
+    def __init__(self, snapshot: dict[str, Any], root: Path):
+        self._scope = (
+            snapshot["job_id"],
+            snapshot["user_id"],
+            snapshot["openai_import_source_id"],
+        )
+        self.staging_locator = snapshot["staging_locator"]
+        self.manifest = json.dumps(snapshot["staged_manifest"], sort_keys=True)
+        super().__init__(snapshot["staged_manifest"], root)
+
+    def require_scope(
+        self, job_id: str | None, account_id: str, source_id: str | None
+    ) -> None:
+        if self._closed or (job_id, account_id, source_id) != self._scope:
+            raise ImportMaterializationError("OpenAI materialization scope conflicts")
 
     def _verified_conversation(
         self, ordinal: int, payload: str, tag: bytes

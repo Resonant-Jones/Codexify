@@ -19,7 +19,8 @@ from urllib.parse import unquote, urlparse
 
 from guardian.core.import_materialization_binding import (
     ImportMaterializationError,
-    _ImportMaterialization,
+    _CheckedArchive,
+    _VerificationArchive,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ class OpenAIExportFileRecord:
     top_level_json_keys: list[str] = field(default_factory=list)
     json_item_count: int | None = None
     conversation_candidate: bool = False
-    _materialization: _ImportMaterialization | None = field(default=None, repr=False)
+    _materialization: _CheckedArchive | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -564,7 +565,7 @@ class OpenAIExportFileClassifier:
         path: Path,
         *,
         relative_to: Path | None = None,
-        materialization: _ImportMaterialization | None = None,
+        materialization: _CheckedArchive | None = None,
     ) -> OpenAIExportFileRecord:
         resolved = path.resolve()
         root = relative_to.resolve() if relative_to else resolved.parent
@@ -601,6 +602,13 @@ class OpenAIExportFileClassifier:
             record.parse_success = True
             return
 
+        if isinstance(record._materialization, _VerificationArchive):
+            prefix = sample.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if prefix[:1] in (b"{", b"["):
+                self._probe_json(record)
+                return
+            if not prefix and len(sample) < record.size:
+                raise ClassificationPrefixExhausted
         magic_kind = _detect_magic_kind(sample)
         if magic_kind:
             record.detected_kind = magic_kind
@@ -746,7 +754,7 @@ class OpenAIExportDetector:
         self,
         root_path: str | Path,
         *,
-        materialization: _ImportMaterialization | None = None,
+        materialization: _CheckedArchive | None = None,
     ) -> OpenAIExportInventory:
         root = Path(root_path).expanduser().resolve()
         if not root.exists():
@@ -816,7 +824,7 @@ class OpenAILegacyExportAdapter:
         *,
         scratch_dir: Path | None = None,
         preserve_duplicates: bool = False,
-        materialization: _ImportMaterialization | None = None,
+        materialization: _CheckedArchive | None = None,
     ) -> Iterator[dict[str, Any]]:
         candidates = [
             record
@@ -853,7 +861,7 @@ class OpenAIShardedExportAdapter:
         *,
         scratch_dir: Path | None = None,
         preserve_duplicates: bool = False,
-        materialization: _ImportMaterialization | None = None,
+        materialization: _CheckedArchive | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield in legacy adapter order without retaining the export corpus."""
         yield from _iter_normalized_conversations(
@@ -889,14 +897,87 @@ def _prepare_conversation_for_selected_source(conversation: dict[str, Any]) -> N
     conversation["conversation_id"] = source_id
 
 
+class AmbiguousOpenAIIdentity(ImportMaterializationError):
+    """Duplicate or contradictory keys make an evidence selection ambiguous."""
+
+
+class ClassificationPrefixExhausted(ImportMaterializationError):
+    """The verified sample ended before a record type could be determined."""
+
+
+class UnsupportedOpenAIRecord(ImportMaterializationError):
+    """The archive does not establish an attributable source record."""
+
+
+def _require_explicit_role(raw: dict, message: dict, *, synthesized: bool) -> str:
+    roles = []
+    for envelope in (raw, message) if raw is not message else (raw,):
+        for key in ("role", "sender", "author"):
+            value = envelope.get(key)
+            if isinstance(value, dict):
+                value = value.get("role")
+            if value is not None:
+                if not isinstance(value, str) or not value.strip():
+                    raise UnsupportedOpenAIRecord("Unsupported source role")
+                roles.append(value.strip().lower())
+        if synthesized:
+            metadata = envelope.get("metadata") or {}
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("is_user_system_message")
+                or metadata.get("is_visually_hidden_from_conversation")
+            ):
+                raise UnsupportedOpenAIRecord("Filtered message envelope")
+    if not roles or any(role in ("human", "model") for role in roles):
+        raise UnsupportedOpenAIRecord("Explicit original role required")
+    if len(set(roles)) != 1:
+        raise AmbiguousOpenAIIdentity("Contradictory source roles")
+    return roles[0]
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise AmbiguousOpenAIIdentity("Duplicate JSON object key")
+    return value
+
+
+def _decoder_options(record: OpenAIExportFileRecord) -> dict[str, Any]:
+    if isinstance(record._materialization, _VerificationArchive):
+        return {"object_pairs_hook": _unique_object}
+    return {}
+
+
+def _consistent_identity(*values: Any) -> None:
+    present = [value for value in values if value is not None and value != ""]
+    if any(
+        not isinstance(value, str)
+        or not value
+        or value.strip() != value
+        or value != present[0]
+        for value in present
+    ):
+        raise AmbiguousOpenAIIdentity("Contradictory external identity")
+
+
+def _check_child_conversation(conversation_id: str, *envelopes: Any) -> None:
+    for envelope in envelopes:
+        if isinstance(envelope, dict):
+            _consistent_identity(
+                conversation_id,
+                *(envelope.get(k) for k in ("conversation_id", "thread_id", "chat_id")),
+            )
+
+
 def _iter_normalized_conversations(
     records: Iterable[OpenAIExportFileRecord],
     *,
     export_format: str,
     scratch_dir: Path | None,
     preserve_duplicates: bool = False,
-    materialization: _ImportMaterialization | None = None,
+    materialization: _CheckedArchive | None = None,
 ) -> Iterator[dict[str, Any]]:
+    strict = isinstance(materialization, _VerificationArchive)
     seen: set[str] = set()
     with TemporaryDirectory(prefix="openai-messages-", dir=scratch_dir) as tmp:
         with sqlite3.connect(Path(tmp) / "messages.sqlite3") as db:
@@ -916,6 +997,12 @@ def _iter_normalized_conversations(
                         "OpenAI adapter input lacks verified lineage"
                     )
                 if record.detected_kind not in {"json_object", "json_array", "jsonl"}:
+                    if strict and (
+                        record.detected_kind
+                        in {"invalid_json", "zip", "unknown_binary", "text"}
+                        or record.extension in {".json", ".jsonl", ".zip"}
+                    ):
+                        raise ValueError("Unsupported or incomplete archive input")
                     continue
                 try:
                     for payload in _iter_json_payloads(record):
@@ -923,15 +1010,43 @@ def _iter_normalized_conversations(
                             payload,
                             source_path=record.path,
                             export_format=export_format,
+                            strict=strict,
                         )
                         for conversation in extracted:
+                            if strict:
+                                _consistent_identity(
+                                    conversation.get("id"),
+                                    conversation.get("conversation_id"),
+                                    conversation.get("thread_id"),
+                                    conversation.get("chat_id"),
+                                )
+                                parent = conversation.get("id") or conversation.get(
+                                    "conversation_id"
+                                )
+                                for node in conversation["mapping"].values():
+                                    if isinstance(node, dict):
+                                        _check_child_conversation(
+                                            parent, node, node.get("message")
+                                        )
                             if preserve_duplicates:
                                 _prepare_conversation_for_selected_source(conversation)
                             source_id = _conversation_identity(conversation)
                             if preserve_duplicates or source_id not in seen:
-                                seen.add(source_id)
+                                if not preserve_duplicates:
+                                    seen.add(source_id)
                                 yield conversation
                         for message, source_path in message_records:
+                            if strict:
+                                _consistent_identity(
+                                    *(
+                                        message.get(k)
+                                        for k in (
+                                            "conversation_id",
+                                            "thread_id",
+                                            "chat_id",
+                                        )
+                                    )
+                                )
                             conversation_id = _coerce_nonempty(
                                 message.get("conversation_id")
                                 or message.get("thread_id")
@@ -959,6 +1074,8 @@ def _iter_normalized_conversations(
                 except (ImportMaterializationError, sqlite3.Error):
                     raise
                 except Exception as exc:
+                    if strict:
+                        raise
                     logger.warning(
                         "Skipping OpenAI export JSON payload path=%s error=%s",
                         record.path,
@@ -990,11 +1107,12 @@ def _iter_normalized_conversations(
                     rows.append((json.loads(payload), source_path))
                     recovered_messages += 1
                 for conversation in _synthesize_conversations_from_message_records(
-                    rows, export_format=export_format
+                    rows, export_format=export_format, strict=strict
                 ):
                     source_id = _conversation_identity(conversation)
                     if preserve_duplicates or source_id not in seen:
-                        seen.add(source_id)
+                        if not preserve_duplicates:
+                            seen.add(source_id)
                         yield conversation
             if materialization is not None and recovered_messages != staged_messages:
                 raise ImportMaterializationError(
@@ -1006,7 +1124,7 @@ def diagnose_openai_export_path(
     root_path: str | Path,
     *,
     output_dir: str | Path | None = None,
-    materialization: _ImportMaterialization | None = None,
+    materialization: _CheckedArchive | None = None,
 ) -> OpenAIExportDiagnosticReport:
     inventory = OpenAIExportDetector().scan(root_path, materialization=materialization)
     report = OpenAIExportDiagnosticReport(inventory=inventory)
@@ -1253,7 +1371,7 @@ def _open_record_text(record: OpenAIExportFileRecord) -> Iterator[TextIO]:
 
 def _load_json_record(record: OpenAIExportFileRecord) -> Any:
     with _open_record_text(record) as source:
-        return json.load(source)
+        return json.load(source, **_decoder_options(record))
 
 
 def _iter_json_payloads(record: OpenAIExportFileRecord) -> Iterator[Any]:
@@ -1268,12 +1386,12 @@ def _iter_json_payloads(record: OpenAIExportFileRecord) -> Iterator[Any]:
             for line in fh:
                 raw = line.strip()
                 if raw:
-                    yield json.loads(raw)
+                    yield json.loads(raw, **_decoder_options(record))
 
 
 def _iter_json_array(record: OpenAIExportFileRecord) -> Iterator[Any]:
     """Decode one top-level array element at a time from a source file."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(**_decoder_options(record))
     with _open_record_text(record) as source:
         buffer = ""
         position = 0
@@ -1383,6 +1501,7 @@ def _extract_conversation_payload(
     *,
     source_path: str,
     export_format: str,
+    strict: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], str]]]:
     conversations: list[dict[str, Any]] = []
     message_records: list[tuple[dict[str, Any], str]] = []
@@ -1393,6 +1512,7 @@ def _extract_conversation_payload(
                 item,
                 source_path=source_path,
                 export_format=export_format,
+                strict=strict,
             )
             conversations.extend(nested_conversations)
             message_records.extend(nested_messages)
@@ -1400,6 +1520,54 @@ def _extract_conversation_payload(
 
     if not isinstance(payload, dict):
         return conversations, message_records
+
+    if strict:
+        mapped = isinstance(payload.get("mapping"), dict)
+        listed = isinstance(payload.get("messages"), list)
+        standalone = _looks_like_per_message_record(payload)
+        if mapped:
+            from guardian.core.openai_import_routing import (
+                UnresolvedOpenAIGroup,
+                original_openai_conversation_id,
+            )
+
+            _consistent_identity(
+                *(
+                    payload.get(k)
+                    for k in ("id", "conversation_id", "thread_id", "chat_id")
+                )
+            )
+            try:
+                original_openai_conversation_id(payload)
+            except UnresolvedOpenAIGroup as exc:
+                raise UnsupportedOpenAIRecord(
+                    "Mapping lacks an exact original conversation"
+                ) from exc
+        if not standalone and isinstance(payload.get("message"), dict):
+            raise UnsupportedOpenAIRecord(
+                "Message lacks an exact enclosing conversation"
+            )
+        if any(
+            key in payload and not isinstance(payload[key], list)
+            for key in _CONVERSATION_CONTAINER_KEYS
+        ):
+            raise ValueError("Unsupported conversation container shape")
+        nested_records = any(payload.get(k) for k in _CONVERSATION_CONTAINER_KEYS)
+        if sum((mapped, listed, standalone, bool(nested_records))) > 1:
+            raise AmbiguousOpenAIIdentity("Overlapping source record containers")
+        if listed and (
+            not payload["messages"]
+            or not all(isinstance(m, dict) for m in payload["messages"])
+        ):
+            raise ValueError("Empty identified conversation")
+        if not (mapped or listed or standalone or nested_records) and any(
+            k in payload for k in ("conversation_id", "thread_id", "chat_id")
+        ):
+            raise ValueError("Unresolved identified source record")
+        if ("mapping" in payload and not mapped) or (
+            "messages" in payload and not listed
+        ):
+            raise ValueError("Unsupported source record shape")
 
     if isinstance(payload.get("mapping"), dict):
         conv = dict(payload)
@@ -1414,6 +1582,7 @@ def _extract_conversation_payload(
             messages,
             source_path=source_path,
             export_format=export_format,
+            strict=strict,
         )
         if conv:
             conversations.append(conv)
@@ -1431,6 +1600,7 @@ def _extract_conversation_payload(
             nested,
             source_path=source_path,
             export_format=export_format,
+            strict=strict,
         )
         conversations.extend(nested_conversations)
         message_records.extend(nested_messages)
@@ -1472,6 +1642,7 @@ def _synthesize_conversations_from_message_records(
     records: list[tuple[dict[str, Any], str]],
     *,
     export_format: str,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     grouped: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
     for index, (record, source_path) in enumerate(records):
@@ -1499,6 +1670,7 @@ def _synthesize_conversations_from_message_records(
             messages,
             source_path=source_path,
             export_format=export_format,
+            strict=strict,
         )
         if conv:
             conversations.append(conv)
@@ -1511,6 +1683,7 @@ def _synthesize_conversation_from_messages(
     *,
     source_path: str,
     export_format: str,
+    strict: bool = False,
 ) -> dict[str, Any] | None:
     source_thread_id = _coerce_nonempty(
         container.get("id")
@@ -1518,6 +1691,15 @@ def _synthesize_conversation_from_messages(
         or container.get("thread_id")
         or container.get("chat_id")
     )
+    if strict:
+        _consistent_identity(
+            *(
+                container.get(k)
+                for k in ("id", "conversation_id", "thread_id", "chat_id")
+            )
+        )
+        if not source_thread_id:
+            raise ValueError("Unidentified synthesized conversation")
     title = _coerce_nonempty(container.get("title") or container.get("name"))
     if not source_thread_id:
         source_thread_id = _build_stable_id(
@@ -1536,6 +1718,18 @@ def _synthesize_conversation_from_messages(
             or raw_message.get("id")
             or raw_message.get("message_id")
         )
+        if strict:
+            _check_child_conversation(source_thread_id, raw_message, message)
+            _consistent_identity(
+                message.get("id"),
+                message.get("message_id"),
+                raw_message.get("id"),
+                raw_message.get("message_id"),
+            )
+            if node_id in mapping:
+                raise AmbiguousOpenAIIdentity(
+                    "Duplicate message before mapping synthesis"
+                )
         synthetic_identity = not node_id
         if synthetic_identity:
             node_id = _build_stable_id(
@@ -1543,6 +1737,12 @@ def _synthesize_conversation_from_messages(
             )
 
         role = _extract_role(raw_message, message)
+        if strict and role.strip().lower() != _require_explicit_role(
+            raw_message, message, synthesized=True
+        ):
+            raise UnsupportedOpenAIRecord(
+                "Normalization would change the attributed role"
+            )
         content = _extract_content(raw_message, message)
         create_time = _extract_create_time(raw_message, message)
         mapping[node_id] = {
