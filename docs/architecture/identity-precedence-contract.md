@@ -346,6 +346,14 @@ Device-local nickname and occupation may
 accompany an ordinary web chat request. Legacy Notes remain available for
 explicit copying. Saving device preferences leaves the manifest alone.
 
+The pinned revision supplies its canonical character prompt in either model
+intent. A v2 INHERIT Lens supplies zero inference overrides. The ordinary
+conversation, turn, and runtime rules select the provider, model, and
+sampling. A v1 or v2 EXPLICIT revision contributes its authored settings
+through the existing resolver and provider checks. Switching Lenses replaces
+only the selected revision's contribution. Saving a new mode requires an
+authored revision and leaves previously accepted work bound to its snapshot.
+
 My Guardian’s **Apply to this conversation** action submits an owned Lens ID
 and a fresh attempt identifier to the authenticated chat API. The server
 binds the human actor to the authenticated account and invokes

@@ -109,11 +109,12 @@ describe("Persona Studio canonical saved-state authority", () => {
     expect(hook.result.current.selectedProfile?.config).toMatchObject({
       identity: { name: "Sparse", description: "" },
       prompt: { systemPrompt: "Sparse prompt", styleNotes: "", directives: "" },
-      model: { provider: "local", model: "sparse", temperature: 0, topK: 40, topP: 0.95, maxTokens: 4096 },
+      model: { provider: "local", model: "sparse", temperature: 0 },
       voice: { enabled: false, voicePreset: "", wakeWord: "" },
       tools: { pinnedTools: [], allowedTools: [], skills: [], permissions: { web: false } },
       retrieval: { enabled: false },
     });
+    expect(hook.result.current.selectedProfile?.config.model).toEqual(sparse.manifest.model);
     expect(hook.result.current.selectedSavedManifest).toEqual(sparse.manifest);
     expect(hook.result.current.isDirty).toBe(false);
   });
@@ -330,5 +331,39 @@ describe("Persona Studio canonical saved-state authority", () => {
     expect(hook.result.current.savedRevision).toBe(17);
     expect(hook.result.current.selectedProfile?.name).toBe("Draft");
     expect(hook.result.current.isDirty).toBe(true);
+  });
+});
+
+it.each([
+  { intent: "INHERIT" } as const,
+  { intent: "EXPLICIT", provider: "local", model: "authored", temperature: 0 } as const,
+])("preserves v2 model intent and the acknowledged base for a character edit", async model => {
+  const base = { ...manifest, apiVersion: "codexify.persona/v2" as const, model };
+  resetPersonaStudioApiMock([normalizeProfile({ id: base.profileIdentity, manifest: base })]);
+  const hook = renderHook(usePersonaStudioLocalDraftState);
+  await waitFor(() => expect(hook.result.current.savedRevision).toBe(base.revision));
+  await act(async () => { await hook.result.current.saveCharacterPrompt(base.profileIdentity, "Exact\n  character."); });
+  const [, body] = personaStudioApiMock.updatePersonaProfile.mock.calls[0];
+  const { revision, ...authored } = base;
+  expect(body).toEqual({ expected_revision: revision, manifest: {
+    ...authored, prompt: { ...base.prompt, systemPrompt: "Exact\n  character." },
+  } });
+  hook.unmount();
+  const reloaded = renderHook(usePersonaStudioLocalDraftState);
+  await waitFor(() => expect(reloaded.result.current.savedRevision).toBe(revision + 1));
+  expect(reloaded.result.current.selectedProfile?.config.model).toEqual(model);
+});
+
+it("rebases unrelated Lens Editor work on its own acknowledged v2 character save", async () => {
+  const base = { ...manifest, apiVersion: "codexify.persona/v2" as const, model: { intent: "INHERIT" as const } };
+  resetPersonaStudioApiMock([normalizeProfile({ id: base.profileIdentity, manifest: base })]);
+  const hook = renderHook(usePersonaStudioLocalDraftState);
+  await waitFor(() => expect(hook.result.current.savedRevision).toBe(base.revision));
+  rename(hook, "Independent draft");
+  await act(async () => { await hook.result.current.saveCharacterPrompt(base.profileIdentity, "Edited character."); });
+  await act(async () => hook.result.current.saveSelectedProfile());
+  await waitFor(() => expect(hook.result.current.savedRevision).toBe(base.revision + 2));
+  expect(hook.result.current.selectedSavedManifest).toMatchObject({
+    identity: { name: "Independent draft" }, prompt: { systemPrompt: "Edited character." }, model: base.model,
   });
 });

@@ -9,7 +9,10 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
+from guardian.cognition.system_profiles.manifest import (
+    manifest_revisions,
+    model_projection,
+)
 from guardian.extensions.tokens import (
     EXTENSION_INSTALL_BINDING_SCOPES,
     EXTENSION_INSTALL_BINDING_STATUSES,
@@ -1818,7 +1821,7 @@ class AccountRestoreService:
             profile_id = str(row.get("profile_id") or "").strip()
             try:
                 revision_number = int(row.get("revision"))
-                persona_manifest = PersonaProfileManifest.model_validate(
+                persona_manifest = manifest_revisions.validate_python(
                     row.get("manifest_json")
                 )
             except Exception as exc:
@@ -2626,17 +2629,18 @@ class AccountRestoreService:
             profile_id = str(profile["id"])
             current_revision = int(profile["current_revision"])
             revision_row = revisions_by_key[(profile_id, current_revision)]
-            persona_manifest = PersonaProfileManifest.model_validate(
+            persona_manifest = manifest_revisions.validate_python(
                 revision_row["manifest_json"]
             )
+            provider, model, temperature = model_projection(persona_manifest)
             prepared.append(
                 {
                     "id": profile_id,
                     "name": persona_manifest.identity.name,
                     "system_prompt": persona_manifest.prompt.system_prompt,
-                    "model_provider": persona_manifest.model.provider,
-                    "model_id": persona_manifest.model.model,
-                    "temperature": persona_manifest.model.temperature,
+                    "model_provider": provider,
+                    "model_id": model,
+                    "temperature": temperature,
                     "current_revision": current_revision,
                     "created_at": profile["created_at"],
                     "updated_at": profile["updated_at"],

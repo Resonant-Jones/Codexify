@@ -15,12 +15,15 @@ from pydantic import (
     model_validator,
 )
 
+from guardian.cognition.system_profiles.manifest import (
+    InheritedModel,
+    ManifestRevision,
+    model_projection,
+)
 from guardian.tasks.types import PersonaSelectionSnapshot
 
 try:  # pragma: no cover - optional backend catalog
-    from guardian.cognition.system_profiles import (
-        store as persona_profile_store,
-    )
+    from guardian.cognition.system_profiles import store as persona_profile_store
 except Exception:  # pragma: no cover - backend store may be unavailable in tests
     persona_profile_store = None
 
@@ -174,11 +177,36 @@ class SystemProfilePayload(BaseModel):
 class ResolvedSystemProfile(SystemProfilePayload):
     """Fully resolved profile payload used by the completion runtime."""
 
+    model_intent: Literal["EXPLICIT", "INHERIT"] | None = None
     active_profile_id: str | None = None
     active_profile_revision: int | None = Field(default=None, strict=True, gt=0)
     source: str = "default"
 
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _canonical_mode(self) -> ResolvedSystemProfile:
+        if self.model_intent == "INHERIT":
+            self.mode = None
+        return self
+
+
+def _canonical_profile(manifest: ManifestRevision) -> ResolvedSystemProfile:
+    provider, model, temperature = model_projection(manifest)
+    return ResolvedSystemProfile(
+        profile_id=manifest.profile_identity,
+        active_profile_id=manifest.profile_identity,
+        active_profile_revision=manifest.revision,
+        source="persona_profile_revision",
+        name=manifest.identity.name,
+        system_prompt=manifest.prompt.system_prompt,
+        model_intent=(
+            "INHERIT" if isinstance(manifest.model, InheritedModel) else "EXPLICIT"
+        ),
+        provider_override=provider,
+        model_override=model,
+        temperature_override=temperature,
+    )
 
 
 class ProfileResolutionError(RuntimeError):
@@ -207,17 +235,7 @@ def _resolve_persona_revision(
         )
         if manifest is None:
             raise ProfileResolutionError()
-        return ResolvedSystemProfile(
-            profile_id=profile_id,
-            active_profile_id=profile_id,
-            active_profile_revision=revision,
-            source="persona_profile_revision",
-            name=manifest.identity.name,
-            system_prompt=manifest.prompt.system_prompt,
-            provider_override=manifest.model.provider,
-            model_override=manifest.model.model,
-            temperature_override=manifest.model.temperature,
-        )
+        return _canonical_profile(manifest)
     except Exception as exc:
         raise ProfileResolutionError() from exc
 
@@ -314,17 +332,7 @@ def _load_backend_catalog(
     catalog: dict[str, SystemProfilePayload] = {}
     for profile in backend_profiles:
         try:
-            raw = persona_profile_store.persona_profile_to_dict(profile)
-            payload = {
-                "profile_id": raw.get("id"),
-                "name": raw.get("name"),
-                "provider_override": raw.get("model_provider"),
-                "model_override": raw.get("model_id"),
-                "temperature_override": raw.get("temperature"),
-                "system_prompt": raw.get("system_prompt"),
-                "system_prompt_blocks": {},
-            }
-            parsed = SystemProfilePayload.model_validate(payload)
+            parsed = _canonical_profile(profile.manifest)
         except Exception:
             continue
         catalog[parsed.profile_id] = parsed
@@ -525,8 +533,8 @@ def list_available_system_profiles(
                 "id": profile.profile_id,
                 "profile_id": profile.profile_id,
                 "name": profile.name or _default_profile_name(profile.profile_id),
-                "mode": profile.mode
-                or _normalize_mode(None, profile.provider_override),
+                "mode": profile.mode,
+                "model_intent": getattr(profile, "model_intent", None),
                 "provider_override": profile.provider_override,
                 "model_override": profile.model_override,
                 "temperature_override": profile.temperature_override,

@@ -359,12 +359,12 @@ ADR-082 establishes one ownership model before implementation creates a
 second. Persona Studio may author the mask; it may not quietly inherit the
 keys to the kingdom.
 
-## Proposed extension — model intent for canonical Lenses
+## Accepted extension — model intent for canonical Lenses
 
-**2026-12-02 · Proposed for implementation authorization.** This extension
+**2026-12-02 · Accepted by the operator for isolated implementation and verification.** This extension
 applies to account-owned Persona Profiles selected as Lenses. The accepted
-decision above and the release HOLD stand. The source baseline for this
-proposal is `ed33f01d89d8`.
+decision above and the release HOLD stand. The proposal at `49490469397f` used
+`ed33f01d89d8` as its source baseline.
 
 ### What the author chooses
 
@@ -375,19 +375,18 @@ proposal is `ed33f01d89d8`.
 
 Both modes preserve Guardian's role and the existing treatment of all other
 manifest fields. Model intent grants no provider, tool, memory, or retrieval
-authority. A new character-only Lens created in My Guardian would start in
-`INHERIT`. Lens Editor would expose the choice explicitly. Editing a character
+authority. A new character-only Lens created in My Guardian starts in
+`INHERIT`. Lens Editor exposes the choice explicitly. Editing a character
 prompt in either surface preserves the selected revision's model intent and
 unrelated configuration, including when the authored values match defaults.
 
 ### Manifest, API, and database compatibility
 
 The v1 validator requires a nonempty provider and model plus a temperature in
-range. The current-row SQL projection and API response require the same three
-values. The store converts the projected temperature to a float, the browser
-decoder substitutes zero for a missing temperature, and restore reads the
-three fields directly from the manifest. Making only the editor fields
-optional would leave several readers unable to represent the author's choice.
+range. Before this extension, the current-row SQL projection and API response also
+required these values. The browser substituted zero for a missing temperature
+and restore read the tuple directly from the manifest. All readers therefore
+need the versioned contract before a deployment enables v2 writes.
 
 | Manifest version | Write and read contract |
 | --- | --- |
@@ -469,11 +468,11 @@ expanded schema and a v2-capable reader/worker set, with new v2 writes
 suspended. Rehearse reading, executing pinned work, and exporting after that
 rollback. Keep history intact throughout.
 
-### Implementation scope submitted for authorization
+### Authorized implementation scope
 
 Paths are repository-relative. Inside each row, filenames are relative to
-the directory in the first column. This is a proposed write boundary for a
-separate implementation. Historical migrations and evidence stay intact.
+the directory in the first column. The operator approved this write boundary on
+2026-12-02. Historical migrations and evidence stay intact.
 
 | Directory | Files | Purpose |
 | --- | --- | --- |
@@ -487,7 +486,7 @@ separate implementation. Historical migrations and evidence stay intact.
 | `docs/architecture/` | `persona-studio.md`, `identity-precedence-contract.md`, `user-facing-settings-catalog.md`, `00-current-state.md` | Document implemented behavior after proof. Limit the current-state edit to the mechanically checked migration head and count. |
 | `docs/qualification/` | `registry.json` | Regenerate only if the canonical generator reports drift. Preserve evidence and verdicts. |
 
-| Test directory | Files in the proposed test-edit boundary |
+| Test directory | Files in the authorized test-edit boundary |
 | --- | --- |
 | `tests/migration/` | **new** `test_inherited_lens_model_projection.py` |
 | `guardian/tests/` | `test_persona_profiles.py`, `test_persona_profile_runtime.py` |
@@ -517,8 +516,7 @@ command authority, and account defaults outside the write boundary.
 | Export and restore | Restore an owned mixed-version archive on PostgreSQL, including an INHERIT current revision and a thread pinned to an older EXPLICIT revision, then reverse the modes. Compare revisions, manifests, SQL tuples, bindings, pins, and re-export. Repeating restore preserves history. Tampered, incompatible, and foreign records fail before writes. |
 | Upgrade and recovery | Upgrade a populated v1 database, compare pre/post historical records, reject partial SQL tuples, and exercise both rollback points. Verify an old reader fails closed on a v2 archive. |
 
-Implementation requires operator authorization. Prove the matrix on an
-isolated AIR-equivalent runtime first. Subsequent AIR qualification requires
+The operator authorized implementation and isolated verification. AIR qualification requires
 separate deployment approval, normal authentication as the standard AIR bot
 account, and a fresh bot-owned conversation. Use authorized DeepSeek and the
 existing opt-in provider capture. Record the requested settings, canonical
@@ -527,3 +525,99 @@ sampling, and verification of both the Guardian role and exact synthetic prompt.
 Correlate one provider turn to exactly one persisted assistant reply and reload
 the thread. Keep raw private content out of diagnostics. AIR deployment is
 blocked and release qualification remains HOLD.
+
+### Isolated verification on 2026-12-02
+
+The authenticated API, queue, completion worker, PostgreSQL database and browser
+used disposable account state. The opt-in capture recorded the request delivered
+to local Whoosh'd/MLX Gemma `gemma-4-12B-it-qat-4bit`. Each comparison below
+used the same independent inputs in an ordinary conversation and in a second
+conversation pinned to `inherit-02cadbe1c` revision 1. Both sides dispatched to
+the same local model with provider-default temperature 0.7. The worker had no
+Lens provider, model or temperature override on the INHERIT side.
+
+| Independent configuration | Effective provider source | Effective model source | Control / INHERIT thread | Persisted assistant IDs |
+| --- | --- | --- | --- | --- |
+| Empty thread, explicit local turn model | Turn | Turn | 25 / 26 | 57 / 58 |
+| Empty thread, no requested model | Ordinary accepted provider | Runtime default | 27 / 28 | 59 / 60 |
+| Saved conversation provider and model | Thread | Thread | 29 / 30 | 61 / 62 |
+| Partial thread, reasoning mode only | Runtime default | Runtime default | 31 / 32 | 63 / 64 |
+| Saved local configuration, conflicting turn provider | Thread | Thread | 33 / 34 | 65 / 66 |
+
+New conversations already carried model settings. Empty and partial configurations
+were seeded on fresh synthetic threads to cover those historical states. A trial
+with an unavailable turn model was rejected on both sides. Only one local model
+was advertised. The conflicting provider case therefore used the same advertised
+model ID.
+
+For thread 26, the owned selection receipt was `run_548020703d6a4f8c`.
+Accepted task `16be2e49-c049-42b2-96e4-ad485c026dec` retained revision 1.
+The complete outbound system message contained the revised Guardian role and
+the canonical multiline character text, including its blank line, indentation,
+internal trailing spaces and Cyrillic. The canonical character SHA-256 was
+`ace6bb9cc5b2d49d162e6fa4ab72531c4bdd109e3b24929f3d9ba2588fa01255`.
+The captured request SHA-256 was
+`e4a883e0d4e101ca24f962795265e5f9be2362d1486b74dd6e40cdf4acdf6b40`.
+A second message read returned exactly one assistant reply, ID 58.
+
+Two additional turns were accepted before reselection and dispatched while new
+v2 revision writes were suspended. Thread 35 executed EXPLICIT revision 1 at
+0.23, and thread 36 executed INHERIT revision 1 at 0.7. The independently saved
+model equaled the first Lens's model and survived both switches. Authoring
+EXPLICIT revision 2 at 0.81 after acceptance left both queued snapshots intact.
+Each turn produced one assistant reply, IDs 67 and 68 respectively.
+
+My Guardian and Lens Editor each saved and reloaded a character edit on an
+original v1 Lens, a v2 EXPLICIT Lens, and a v2 INHERIT Lens in Chrome. Each of
+the six acknowledgements matched an independent canonical GET, including the
+unchanged model object and unrelated fields. Creating through My Guardian
+produced only `{"intent":"INHERIT"}` in the canonical model.
+
+PostgreSQL upgraded from `d7a4e912c6b0` to the single head `4f89a1c72e6d`
+(157 revision files). Before the first v2 write, the previous application
+reader recovered the identical v1 manifest on the expanded and rolled-back
+schemas. PostgreSQL rejected partial tuples and refused a downgrade with v2
+history behind a fully concrete current projection. With v2 writes suspended,
+the matched readers recovered an older pin, completed accepted work and
+exported the account. Mixed-history restores in both mode orders preserved
+ownership, revisions and pins on re-export. The v1-only restore binary rejected
+a mixed archive that the v2 archive reader validated.
+
+A separate rehearsal used one conversation (38), three successive workers and a
+v1 Lens with an authored model ID different from the thread's selected Gemma ID.
+Each deliberate selection produced a completed, owner-bound receipt. Retrying
+the same attempt returned that receipt. The worker executed the accepted pin
+even when selection advanced before dispatch. Independent thread configuration
+and the effective provider/model were identical across all three turns.
+Only the two explicit revisions contributed sampling. Readback after each
+completion found exactly one additional assistant message.
+
+| Accepted Lens and revision | Selection receipt | Accepted task | Outbound temperature | Persisted assistant |
+| --- | --- | --- | --- | --- |
+| `v1-prior-4101eb99` r1 | `run_385da457497d4bdb` | `e8a7dc09-a36d-4e78-af09-0b7c297bbb7f` | 0.23 | 73 |
+| `v2-character-4101eb99` r1 | `run_1c6a7e47ef8445a3` | `fccddd83-d017-482e-bfb7-735f1a615b02` | 0.7 | 75 |
+| `v2-character-4101eb99` r2 | `run_eddddcfb03db447b` | `f3d39cd5-9824-48d1-9289-4b4105c0d448` | 0.81 | 77 |
+
+The revision-1 INHERIT request SHA-256 was
+`5ea764d4045dcf0db05ad0cb43c9e4dd749728a361e2cdf5cdd836e2e9d6320c`. Its complete system
+message contained the revised Guardian role and the exact canonical multiline
+character. The earlier v1 revision contributed its historical prompt and
+sampling even though the thread had already selected the later Lens. A
+PostgreSQL race between two writers at the same base also produced exactly one
+new revision and one stale-write conflict.
+
+The focused frontend run passed 88 tests. The full frontend rerun passed
+2,692 application tests and 84 extension tests, with one application test
+skipped. An earlier full run during concurrent provider work reported five
+failures. The requested backend groups returned 6 passed / 1 failed and
+123 passed / 1 failed. Both failures reproduced on the proposal baseline:
+the legacy completion fake lacks `_sa_session`, and the historical adapter
+test queries `openai_import_source_id` before that column exists. The separate
+PostgreSQL receipt, enqueue and archive regression run passed all 66 tests.
+Frontend typecheck reproduced the same 115 baseline diagnostics, matching
+file, diagnostic code and message after ignoring line and column offsets.
+
+**Implementation status.** The seven cases above have isolated implementation
+evidence. The local capture establishes payload delivery and assistant
+persistence. Live AIR qualification still requires separate operator approval
+and an authenticated standard-bot DeepSeek turn. Release qualification is HOLD.

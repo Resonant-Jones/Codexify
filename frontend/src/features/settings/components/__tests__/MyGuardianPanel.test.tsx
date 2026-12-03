@@ -41,6 +41,11 @@ it("creates a canonical Lens and recovers the acknowledged text on remount", asy
   expect(await screen.findByText("Saved, revision 1")).toBeInTheDocument();
   expect(await screen.findByText("Saved but not applied to the conversation.")).toBeInTheDocument();
   expect(personaStudioApiMock.createPersonaProfile).toHaveBeenCalledTimes(1);
+  expect(personaStudioApiMock.createPersonaProfile.mock.calls[0][0]).toMatchObject({
+    manifest: { apiVersion: "codexify.persona/v2", model: { intent: "INHERIT" } },
+  });
+  const body = personaStudioApiMock.createPersonaProfile.mock.calls[0][0];
+  expect("manifest" in body && body.manifest.model).toEqual({ intent: "INHERIT" });
   page.unmount();
   render(<MyGuardianPanel {...props} />);
   expect(await screen.findByLabelText("Character prompt")).toHaveValue(prompt);
