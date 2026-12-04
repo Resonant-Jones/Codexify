@@ -14,10 +14,12 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from threading import Event, Lock, Thread
 from typing import Any
 
@@ -43,14 +45,18 @@ from guardian.core.chat_completion_service import (
     ToolLoopExecutionError,
 )
 from guardian.core.chat_postgres_deadline import (
+    accepted_child_deadline_bounds,
     accepted_postgres_query_scope,
+    postgres_assistant_retry_cutoff,
     postgres_operation_scope,
     use_postgres_terminal_budget,
 )
 from guardian.core.chat_redis_deadline import (
     accepted_redis_scope,
+    redis_assistant_retry_cutoff,
     use_redis_terminal_budget,
 )
+from guardian.core.chat_thinking_effort import validate_effort
 from guardian.core.completion_terminal import (
     CompletionTerminalError,
     require_successful_terminal,
@@ -63,6 +69,7 @@ from guardian.core.config import (
 )
 from guardian.core.db import (
     MERGE_MESSAGE_METADATA_SQL,
+    AssistantAcceptancePending,
     ChatAttemptReconciliation,
     GuardianDB,
     get_chat_completion_attempt_by_task_id,
@@ -70,8 +77,10 @@ from guardian.core.db import (
     observe_chat_completion_attempt_terminal,
     record_chat_completion_attempt_success,
     record_chat_completion_attempt_terminal_event,
+    reject_native_origin_custody_claim,
 )
 from guardian.core.hosted_room_completion_context import (
+    HostedRoomCompletionValidationError,
     ValidatedHostedRoomCompletionContext,
     validate_hosted_room_completion_context,
 )
@@ -298,6 +307,7 @@ def _persist_turn_id_metadata(*, thread_id: int, message_id: int, turn_id: str) 
 def _persist_message_extra_meta(
     *, thread_id: int, message_id: int, payload: dict[str, Any]
 ) -> bool:
+    reject_native_origin_custody_claim(payload)
     chatlog_db = getattr(dependencies, "chatlog_db", None)
     if chatlog_db is None:
         return False
@@ -308,13 +318,7 @@ def _persist_message_extra_meta(
 
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            """
-            UPDATE chat_messages
-            SET extra_meta = COALESCE(extra_meta, '{}'::jsonb) || %s::jsonb
-            WHERE thread_id = %s
-              AND id = %s
-            RETURNING id
-            """,
+            MERGE_MESSAGE_METADATA_SQL,
             (json.dumps(payload or {}), thread_id, message_id),
         )
         row = cur.fetchone()
@@ -492,13 +496,20 @@ def _record_chat_completion_attempt_link(
     task: ChatCompletionTask, assistant_message_id: int
 ) -> bool:
     try:
+        repo = dependencies.chatlog_db
+        # On the canonical writer a duplicate lookup may verify only an
+        # existing binding. Turn metadata or a cache hit cannot create one.
+        atomic_persist = getattr(
+            type(repo), "create_assistant_message_for_completion_attempt", None
+        )
         recorded = record_chat_completion_attempt_success(
-            dependencies.chatlog_db,
+            repo,
             request_id=task.request_id,
             backend_task_id=task.task_id,
             thread_id=task.thread_id,
             turn_id=_extract_turn_id(task),
             assistant_message_id=assistant_message_id,
+            require_existing_binding=callable(atomic_persist),
         )
         if not recorded:
             logger.warning(
@@ -519,8 +530,9 @@ def _record_chat_completion_attempt_link(
 
 
 def _record_chat_completion_attempt_terminal(
-    task: ChatCompletionTask, event_type: str
+    task: ChatCompletionTask, event_type: str, *, require_accepted: bool = False
 ) -> bool:
+    terminal_guard = {"require_accepted": True} if require_accepted else {}
     try:
         recorded = record_chat_completion_attempt_terminal_event(
             dependencies.chatlog_db,
@@ -529,6 +541,7 @@ def _record_chat_completion_attempt_terminal(
             thread_id=task.thread_id,
             turn_id=_extract_turn_id(task),
             event_type=event_type,
+            **terminal_guard,
         )
         if not recorded:
             logger.warning(
@@ -1474,6 +1487,10 @@ def _degraded_provider_model_fallback(
     return selected_model
 
 
+class _UnverifiedDuplicateTurnBinding(RuntimeError):
+    """An advisory match cannot complete this exact accepted attempt."""
+
+
 class AssistantPersistenceError(RuntimeError):
     def __init__(self, message: str, *, metadata: dict[str, Any] | None = None):
         super().__init__(message)
@@ -1816,6 +1833,52 @@ async def _build_messages_for_llm_compat(
     return await builder(task)
 
 
+# The producer's default Redis operation timeout is two seconds. Allow at
+# most that long for the pending acknowledgement and preserve time for cleanup.
+_ASSISTANT_ACK_WAIT_SECONDS = 2.0
+_ASSISTANT_ACK_POLL_SECONDS = 0.05
+_ASSISTANT_ACK_CLEANUP_RESERVE_SECONDS = 5.0
+
+
+def _persist_assistant_after_acceptance(
+    persist: Callable[..., tuple[int, bool]],
+    check_cancelled: Callable[[], None],
+    *,
+    terminal_end: float | None,
+) -> tuple[int, bool]:
+    try:
+        return persist()
+    except AssistantAcceptancePending:
+        if terminal_end is None:
+            raise
+        retry_end = min(
+            time.monotonic() + _ASSISTANT_ACK_WAIT_SECONDS,
+            terminal_end - _ASSISTANT_ACK_CLEANUP_RESERVE_SECONDS,
+        )
+        with (
+            postgres_assistant_retry_cutoff(retry_end),
+            redis_assistant_retry_cutoff(retry_end),
+        ):
+            while True:
+                now = time.monotonic()
+                if now >= terminal_end:
+                    raise AcceptedChatTaskDeadlineExceeded(attempted=True)
+                if now >= retry_end:
+                    raise
+                check_cancelled()
+                remaining = retry_end - time.monotonic()
+                if remaining <= 0:
+                    continue
+                time.sleep(min(_ASSISTANT_ACK_POLL_SECONDS, remaining))
+                if time.monotonic() >= retry_end:
+                    continue
+                check_cancelled()
+                try:
+                    return persist(require_existing_attempt=True)
+                except AssistantAcceptancePending:
+                    continue
+
+
 def _run_chat_completion_task_compat(
     task: ChatCompletionTask,
     *,
@@ -1826,6 +1889,11 @@ def _run_chat_completion_task_compat(
     persist_assistant_message: bool = True,
     state_callback: Any = None,
 ) -> dict[str, Any]:
+    deadline_bounds = (
+        accepted_child_deadline_bounds()
+        if persist_assistant_message and task.request_id
+        else None
+    )
     hosted_room_context: ValidatedHostedRoomCompletionContext | None = None
     if getattr(task, "hosted_room_invocation", None) is not None:
         hosted_room_context = validate_hosted_room_completion_context(
@@ -2003,6 +2071,13 @@ def _run_chat_completion_task_compat(
         execution_model: str,
     ) -> str:
         nonlocal last_dispatch_messages, image_routing_meta
+        validate_effort(
+            getattr(task, "thinking_effort", None),
+            execution_provider,
+            execution_model,
+            getattr(task, "reasoning_mode", None),
+            settings,
+        )
         # The queued compatibility entry point does not call the service's
         # run_chat_completion_task. Apply its shared image preparation here,
         # after lane resolution and before every actual dispatch (including
@@ -2441,24 +2516,21 @@ def _run_chat_completion_task_compat(
     terminal_evidence = require_successful_terminal(result)
     result["terminal_evidence"] = terminal_evidence.as_dict()
     payload_summary["terminal_evidence"] = terminal_evidence.as_dict()
-    if callable(cancel_check) and cancel_check():
-        raise ChatTaskCancelled(
-            provider=final_provider,
-            model=final_model,
-            visible_output_emitted=bool(terminal_evidence.visible_output_emitted),
-        )
 
+    def check_cancelled() -> None:
+        if callable(cancel_check) and cancel_check():
+            raise ChatTaskCancelled(
+                provider=final_provider,
+                model=final_model,
+                visible_output_emitted=bool(terminal_evidence.visible_output_emitted),
+            )
+
+    check_cancelled()
     if not persist_assistant_message:
         return result
 
     use_postgres_terminal_budget()
     use_redis_terminal_budget()
-    if hosted_room_context is not None:
-        hosted_room_context = validate_hosted_room_completion_context(
-            dependencies.chatlog_db,
-            task,
-        )
-
     tool_loop_observability = _tool_loop_observability_payload(
         result=result,
         task=task,
@@ -2517,23 +2589,22 @@ def _run_chat_completion_task_compat(
             # binds the assistant to its exact durable attempt and mints the
             # reserved native-origin assertion in the same transaction, so the
             # assertion is written by the insert that creates the message.
-            message_id, completion_attempt_linked = atomic_persist(
-                thread_id=task.thread_id,
-                content=assistant_text,
-                request_id=task.request_id,
-                backend_task_id=task.task_id,
-                turn_id=_extract_turn_id(task),
-                hosted_room_participant_id=(
-                    hosted_room_context.actor_participant_id
-                    if hosted_room_context is not None
-                    else None
+            message_id, completion_attempt_linked = _persist_assistant_after_acceptance(
+                partial(
+                    atomic_persist,
+                    thread_id=task.thread_id,
+                    content=assistant_text,
+                    user_id=task.user_id,
+                    request_id=task.request_id,
+                    backend_task_id=task.task_id,
+                    turn_id=_extract_turn_id(task),
+                    **(
+                        {"hosted_task": task} if hosted_room_context is not None else {}
+                    ),
+                    extra_meta=atomic_completion_meta,
                 ),
-                sender_display_name_snapshot=(
-                    hosted_room_context.sender_display_name_snapshot
-                    if hosted_room_context is not None
-                    else None
-                ),
-                extra_meta=atomic_completion_meta,
+                check_cancelled,
+                terminal_end=deadline_bounds[1] if deadline_bounds else None,
             )
             result["_durable_completion_linked"] = completion_attempt_linked
             metadata_persisted_atomically = True
@@ -2548,6 +2619,9 @@ def _run_chat_completion_task_compat(
                 assistant_text,
             )
         else:
+            hosted_room_context = validate_hosted_room_completion_context(
+                dependencies.chatlog_db, task
+            )
             message_id = dependencies.chatlog_db.create_message(
                 task.thread_id,
                 "assistant",
@@ -2558,6 +2632,8 @@ def _run_chat_completion_task_compat(
                 ),
             )
             result["_durable_completion_linked"] = False
+    except (ChatTaskCancelled, HostedRoomCompletionValidationError):
+        raise
     except Exception as exc:
         persistence_meta = {
             "error": "assistant_message_persist_failed",
@@ -2919,12 +2995,53 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
         turn_id,
     )
 
+    repo = dependencies.chatlog_db
+    canonical_attempt = task.request_id and callable(
+        getattr(type(repo), "has_conflicting_assistant_completion", None)
+    )
+
+    def reconcile_canonical_duplicate() -> bool:
+        attempt = get_chat_completion_attempt_by_task_id(repo, task.task_id)
+        if not _attempt_matches_task(attempt, task) or attempt is None:
+            raise _UnverifiedDuplicateTurnBinding("Duplicate turn binding unverified")
+        if (
+            attempt["completed_message_id"] is not None
+            or attempt["terminal_event_type"]
+        ):
+            use_postgres_terminal_budget()
+            use_redis_terminal_budget()
+            if not _publish_durable_terminal_if_present(
+                task,
+                run_id=run_id,
+                started=started,
+                lifecycle_timings=lifecycle_timings,
+                result=None,
+            ):
+                raise _UnverifiedDuplicateTurnBinding("Durable turn outcome unverified")
+            return True
+        if repo.has_conflicting_assistant_completion(
+            thread_id=task.thread_id,
+            turn_id=turn_id,
+            request_id=task.request_id,
+            user_id=task.user_id,
+        ):
+            raise RuntimeError("Another accepted attempt completed this turn")
+        if attempt["deadline_snapshot"] is None:
+            raise _UnverifiedDuplicateTurnBinding("Duplicate turn binding unverified")
+        # The hint has no canonical completion behind it. Leave the task in
+        # its original work budget and allow the normal admission checks.
+        return False
+
     completion_result: dict[str, Any] | None = None
     try:
         existing_message_id = _find_assistant_message_for_turn(
             thread_id=task.thread_id,
             turn_id=turn_id,
         )
+        if existing_message_id is not None and canonical_attempt:
+            if reconcile_canonical_duplicate():
+                return
+            existing_message_id = None
         if existing_message_id is not None:
             use_postgres_terminal_budget()
             use_redis_terminal_budget()
@@ -2932,13 +3049,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                 task, existing_message_id
             )
             if task.request_id and not attempt_linked:
-                logger.warning(
-                    "[chat-worker] duplicate_turn_completion_not_projected_without_attempt_link thread_id=%s turn_id=%s task_id=%s",
-                    task.thread_id,
-                    turn_id,
-                    task.task_id,
+                raise _UnverifiedDuplicateTurnBinding(
+                    "Duplicate turn binding unverified"
                 )
-                return
             duration_ms = int((time.monotonic() - started) * 1000)
             terminal_timings = _finalize_lifecycle_timings(lifecycle_timings)
             logger.warning(
@@ -3012,6 +3125,10 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                 thread_id=task.thread_id,
                 turn_id=turn_id,
             )
+            if existing_message_id is not None and canonical_attempt:
+                if reconcile_canonical_duplicate():
+                    return
+                existing_message_id = None
             if existing_message_id is not None:
                 use_postgres_terminal_budget()
                 use_redis_terminal_budget()
@@ -3019,13 +3136,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                     task, existing_message_id
                 )
                 if task.request_id and not attempt_linked:
-                    logger.warning(
-                        "[chat-worker] duplicate_turn_completion_not_projected_without_attempt_link thread_id=%s turn_id=%s task_id=%s",
-                        task.thread_id,
-                        turn_id,
-                        task.task_id,
+                    raise _UnverifiedDuplicateTurnBinding(
+                        "Duplicate turn binding unverified"
                     )
-                    return
                 duration_ms = int((time.monotonic() - started) * 1000)
                 terminal_timings = _finalize_lifecycle_timings(lifecycle_timings)
                 logger.warning(
@@ -3229,20 +3342,20 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                 )
                 _record_turn_metadata_persist_failure("exception")
         if turn_id:
-            canonical_message_id = _find_assistant_message_id_by_turn_id(
+            advisory_message_id = _find_assistant_message_id_by_turn_id(
                 thread_id=task.thread_id,
                 turn_id=turn_id,
             )
-            if canonical_message_id is not None and canonical_message_id != message_id:
+            if advisory_message_id is not None and advisory_message_id != message_id:
                 logger.warning(
-                    "[chat-worker] completion_duplicate_turn_detected thread_id=%s turn_id=%s task_id=%s canonical_message_id=%s duplicate_message_id=%s",
+                    "[chat-worker] completion_duplicate_turn_detected thread_id=%s "
+                    "turn_id=%s task_id=%s message_id=%s advisory_message_id=%s",
                     task.thread_id,
                     turn_id,
                     task.task_id,
-                    canonical_message_id,
                     message_id,
+                    advisory_message_id,
                 )
-                message_id = canonical_message_id
 
         logger.info(
             "[chat-worker] assistant_message_persisted thread_id=%s turn_id=%s task_id=%s assistant_message_id=%s",
@@ -3444,9 +3557,14 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
     except Exception as exc:
         use_postgres_terminal_budget()
         use_redis_terminal_budget()
-        terminal_recorded = _record_chat_completion_attempt_terminal(
-            task, TaskEventType.TASK_FAILED.value
-        )
+        if isinstance(exc, _UnverifiedDuplicateTurnBinding):
+            terminal_recorded = _record_chat_completion_attempt_terminal(
+                task, TaskEventType.TASK_FAILED.value, require_accepted=True
+            )
+        else:
+            terminal_recorded = _record_chat_completion_attempt_terminal(
+                task, TaskEventType.TASK_FAILED.value
+            )
         if not terminal_recorded and _publish_durable_terminal_if_present(
             task,
             run_id=run_id,

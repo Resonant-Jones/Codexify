@@ -266,3 +266,41 @@ def test_campaign_coding_claim_merge_joins_its_lineages_inside_the_current_head(
     assert len(matching) == 1, (
         f"{CAMPAIGN_CODING_CLAIM_MERGE} must be hosted by exactly one file, got {matching}"
     )
+
+
+def test_native_origin_project_policy_merge_preserves_published_parents():
+    config = Config(str(REPO_ROOT / "backend" / "alembic.ini"))
+    script = ScriptDirectory.from_config(config)
+    common = "e4b7c2d9a601"
+    parents = ("8db7efa11401", "f6d9b2c4a701")
+    merge = "b70a1d9e2c64"
+
+    assert script.get_revision(merge).down_revision == parents
+    for parent in parents:
+        assert script.get_revision(parent).down_revision == common
+
+    (head,) = script.get_heads()
+    lineage = {revision.revision for revision in script.walk_revisions(head=head)}
+    assert {merge, *parents} <= lineage
+
+
+def test_native_custody_and_presentation_convergence_preserves_both_histories():
+    config = Config(str(REPO_ROOT / "backend" / "alembic.ini"))
+    script = ScriptDirectory.from_config(config)
+    convergence = "c4e9b1a7d263"
+    presentation = "57d4c1a98e26"
+    custody = "b70a1d9e2c64"
+
+    assert script.get_revision(convergence).down_revision == (presentation, custody)
+    assert script.get_revision(presentation).down_revision == (
+        "24fa7d10c583",
+        "8db7efa11401",
+    )
+    assert script.get_revision(custody).down_revision == (
+        "8db7efa11401",
+        "f6d9b2c4a701",
+    )
+    (head,) = script.get_heads()
+    assert {convergence, presentation, custody} <= {
+        revision.revision for revision in script.walk_revisions(head=head)
+    }

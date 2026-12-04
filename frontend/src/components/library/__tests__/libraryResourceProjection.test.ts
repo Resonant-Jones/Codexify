@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildLibraryResourceProjection,
+  loadNextLibraryImagePage,
   sourcesForFilter,
   toPresentationKey,
   type LibraryResourceProjection,
@@ -511,6 +512,92 @@ describe("no synthetic resources and no mutation", () => {
 
     expect(projection.resources).toEqual([]);
     expect(projection.rejected.every((r) => r.reason === "missing_source_id")).toBe(true);
+  });
+});
+
+describe("image pagination", () => {
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({
+    ...UPLOADED_IMAGE,
+    id: `image-${i}`,
+  }));
+
+  it("continues each image family in the same scope without refetching documents", async () => {
+    const { transport, calls } = createTransport(({ path, params }) => {
+      if (path === "/media/document-artifacts") {
+        return { data: { documents: [UPLOADED_DOCUMENT], count: 1 } };
+      }
+      const generated = params?.tag === "generated";
+      const images = (generated ? firstPage.map((row) => ({ ...GENERATED_IMAGE, id: row.id })) : firstPage);
+      return params?.offset === 100
+        ? { data: { images: [{ ...images[99], id: "last" }, images[99]], count: 2, next_offset: null } }
+        : { data: { images, count: 100, next_offset: 100 } };
+    });
+
+    const first = await buildLibraryResourceProjection({ scope: THREAD_SCOPE, transport });
+    expect(first.completeness.complete).toBe(false);
+    expect(first.completeness.boundedSources).toEqual([]);
+    expect(first.resources).toHaveLength(201);
+    const last = await loadNextLibraryImagePage(first, transport);
+    expect(calls.slice(3)).toEqual([
+      { path: "/media/images", params: { limit: 100, thread_id: 42, offset: 100 } },
+      { path: "/media/images", params: { limit: 100, thread_id: 42, tag: "generated", offset: 100 } },
+    ]);
+    expect(last.resources.map((row) => row.presentationKey).slice(-2)).toEqual([
+      "uploaded_image:last",
+      "generated_image:last",
+    ]);
+    expect(last.resources).toHaveLength(203);
+    expect(last.completeness.complete).toBe(true);
+  });
+
+  it("keeps loaded images and the retry offset after a failed page", async () => {
+    let fail = true;
+    const { transport, calls } = createTransport(({ params }) => {
+      if (params?.tag === "generated") return { data: { images: [], count: 0, next_offset: null } };
+      if (!params?.offset) return { data: { images: firstPage, count: 100, next_offset: 100 } };
+      if (fail) throw new Error("Image source unavailable");
+      return { data: { images: [{ ...UPLOADED_IMAGE, id: "last" }], count: 1, next_offset: null } };
+    });
+
+    const first = await buildLibraryResourceProjection({ filter: "images", scope: PROJECT_SCOPE, transport });
+    const failed = await loadNextLibraryImagePage(first, transport);
+    expect(failed.resources).toEqual(first.resources);
+    expect(failed.sources[0]).toMatchObject({ status: "failed", nextOffset: 100, returnedCount: 100 });
+    fail = false;
+    const retried = await loadNextLibraryImagePage(failed, transport);
+    expect(calls.slice(2).map(({ params }) => params?.offset)).toEqual([100, 100]);
+    expect(retried.resources).toHaveLength(101);
+    expect(retried.completeness.complete).toBe(true);
+  });
+
+  it("continues after the authenticated transport briefly holds a page request", async () => {
+    let firstAttempt = true;
+    const { transport, calls } = createTransport(({ params }) => {
+      if (params?.tag === "generated") return { data: { images: [], count: 0, next_offset: null } };
+      if (!params?.offset) return { data: { images: firstPage, count: 100, next_offset: 100 } };
+      if (firstAttempt) {
+        firstAttempt = false;
+        throw Object.assign(new Error("request held"), { code: "ERR_BACKEND_OUTAGE_FUSE", waitMs: 1 });
+      }
+      return { data: { images: [{ ...UPLOADED_IMAGE, id: "last" }], count: 1, next_offset: null } };
+    });
+    const first = await buildLibraryResourceProjection({ filter: "images", scope: PROJECT_SCOPE, transport });
+    const last = await loadNextLibraryImagePage(first, transport);
+    expect(calls.slice(2).map(({ params }) => params?.offset)).toEqual([100, 100]);
+    expect(last.resources).toHaveLength(101);
+    expect(last.completeness.complete).toBe(true);
+  });
+
+  it("recognizes an exactly full final page and rejects a non-advancing offset", async () => {
+    const { transport } = createTransport(({ params }) =>
+      params?.tag === "generated"
+        ? { data: { images: firstPage, count: 100, next_offset: 0 } }
+        : { data: { images: firstPage, count: 100, next_offset: null } }
+    );
+    const projection = await buildLibraryResourceProjection({ filter: "images", scope: PROJECT_SCOPE, transport });
+    expect(projection.sources[0]).toMatchObject({ status: "complete", returnedCount: 100 });
+    expect(projection.sources[1].status).toBe("uncertain");
+    expect(projection.sources.every((source) => source.nextOffset === undefined)).toBe(true);
   });
 });
 

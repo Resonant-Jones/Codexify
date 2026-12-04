@@ -45,6 +45,38 @@ describe("Composer draft sync", () => {
     window.localStorage.clear();
   });
 
+  it.each([true, false])("renders one labelled Solar effort control, compact=%s", (compactMobile) => {
+    const onChange = vi.fn();
+    const props = { onSend: vi.fn(), draftScopeKey: "tab", modelOptions: [{ value: "fixture", label: "Fixture" }],
+      thinkingEffortLevels: ["low", "high", "max"], compactMobile, onThinkingEffortChange: onChange };
+    const view = render(<Composer {...props} activeInferenceMode="think" />);
+    fireEvent.click(screen.getByRole("button", { name: "Thinking effort: Provider default" }));
+    const control = screen.getByRole("slider", { name: "Thinking effort" });
+    expect(control).toHaveAttribute("aria-valuetext", "Provider default");
+    expect(control).toHaveAttribute("max", "2");
+    fireEvent.keyDown(control, { key: "Home" });
+    expect(onChange).toHaveBeenCalledWith("low");
+    view.rerender(<Composer {...props} activeInferenceMode="no_think" />);
+    expect(screen.queryByRole("slider", { name: "Thinking effort" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Thinking effort:/ })).toBeNull();
+  });
+
+  it("offers the native OpenAI levels supplied by the catalog", () => {
+    const onChange = vi.fn();
+    render(<Composer onSend={vi.fn()} draftScopeKey="openai" activeInferenceMode="think"
+      modelOptions={[{ value: "gpt-6-sol", label: "GPT-6 Sol" }]}
+      thinkingEffortLevels={["low", "medium", "high", "xhigh", "max"]}
+      onThinkingEffortChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Thinking effort: Provider default" }));
+    const slider = screen.getByRole("slider", { name: "Thinking effort" });
+    const panel = screen.getByRole("dialog", { name: "Thinking effort" });
+    expect(slider).toHaveAttribute("min", "0");
+    expect(slider).toHaveAttribute("max", "4");
+    expect(panel.textContent).toContain("Extra high");
+    fireEvent.change(slider, { target: { value: "3" } });
+    expect(onChange).toHaveBeenCalledWith("xhigh");
+  });
+
   it("renders without crashing when no project context is provided", () => {
     expect(() =>
       render(<Composer onSend={vi.fn()} draftScopeKey="tab-1" draftValue="" />)

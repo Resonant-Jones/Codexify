@@ -257,3 +257,19 @@ export async function fetchSystemPromptInspectorSnapshot(
     warnings: normalizeWarnings(prompt.warnings),
   };
 }
+
+export function settingsRequestError(error: unknown, surface: string): string {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } } | null)?.response;
+  const status = response?.status;
+  if (status === 404) {
+    const detail = response?.data?.detail;
+    if (typeof detail === "string" && detail.trim().toLowerCase() !== "not found") {
+      return `${surface} could not find the requested record in this scope. Check the selected conversation and retry.`;
+    }
+    return `${surface} is unavailable on this runtime. Check the runtime route inventory.`;
+  }
+  if (status === 401) return `Sign in again to access ${surface}.`;
+  if (status === 403) return `This account does not have access to ${surface}.`;
+  if (status) return `${surface} request failed (HTTP ${status}). Retry after checking the connection.`;
+  return `${surface} request failed. Check your connection and retry.`;
+}

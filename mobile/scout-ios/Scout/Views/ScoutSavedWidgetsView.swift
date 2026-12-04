@@ -91,7 +91,7 @@ private struct ScoutSavedWidgetThumbnail: View {
     }
 }
 
-private struct ScoutSavedWidgetLaunch: View {
+struct ScoutSavedWidgetLaunch: View {
     let widget: ScoutSavedWidget
     let service: ScoutSavedWidgets
     @Environment(\.dismiss) private var dismiss

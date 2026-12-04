@@ -44,11 +44,10 @@ describe("ProjectList imported project presentation", () => {
 
   it("gives the first, middle, and last tiles independently reachable action menus", async () => {
     const onPick = vi.fn();
-    const onRenameProject = vi.fn();
+    const onRequestRename = vi.fn();
     const onArchiveProject = vi.fn();
     const onRestoreProject = vi.fn();
     const onDeleteProject = vi.fn();
-    vi.spyOn(window, "prompt").mockReturnValue("My renamed home");
     vi.spyOn(window, "confirm").mockReturnValue(true);
 
     render(
@@ -61,7 +60,7 @@ describe("ProjectList imported project presentation", () => {
         search=""
         currentId={null}
         onPick={onPick}
-        onRenameProject={onRenameProject}
+        onRequestRename={onRequestRename}
         onArchiveProject={onArchiveProject}
         onRestoreProject={onRestoreProject}
         onDeleteProject={onDeleteProject}
@@ -85,7 +84,7 @@ describe("ProjectList imported project presentation", () => {
     expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Rename/i }));
     await waitFor(() => {
-      expect(onRenameProject).toHaveBeenCalledWith("general", "My renamed home");
+      expect(onRequestRename).toHaveBeenCalledWith(expect.objectContaining({ id: "general", name: "My Home" }));
     });
 
     fireEvent.click(triggers[2]);
@@ -108,7 +107,7 @@ describe("ProjectList imported project presentation", () => {
         search=""
         currentId={null}
         onPick={vi.fn()}
-        onRenameProject={vi.fn()}
+        onRequestRename={vi.fn()}
         onArchiveProject={vi.fn()}
         onRestoreProject={vi.fn()}
         onDeleteProject={vi.fn()}

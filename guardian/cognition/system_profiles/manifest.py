@@ -6,9 +6,9 @@ environmental authority are deliberately absent and remain server-owned.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 PERSONA_PROFILE_API_VERSION = "codexify.persona/v1"
 
@@ -138,16 +138,53 @@ class PersonaProfileManifestWrite(_StrictManifestModel):
     retrieval: PersonaRetrievalConfig | None = None
 
 
+class InheritedModel(_StrictManifestModel):
+    intent: Literal["INHERIT"]
+
+
+class ExplicitModel(PersonaModelConfig):
+    intent: Literal["EXPLICIT"]
+
+
+class PersonaProfileManifestWriteV2(PersonaProfileManifestWrite):
+    api_version: Literal["codexify.persona/v2"] = Field(alias="apiVersion")
+    model: Annotated[InheritedModel | ExplicitModel, Field(discriminator="intent")]
+
+
 class PersonaProfileManifest(PersonaProfileManifestWrite):
     """Persisted immutable V1 manifest snapshot."""
 
     revision: int = Field(gt=0)
 
 
+class PersonaProfileManifestV2(PersonaProfileManifestWriteV2):
+    revision: int = Field(gt=0)
+
+
+ManifestWrite = Annotated[
+    PersonaProfileManifestWrite | PersonaProfileManifestWriteV2,
+    Field(discriminator="api_version"),
+]
+ManifestRevision = Annotated[
+    PersonaProfileManifest | PersonaProfileManifestV2,
+    Field(discriminator="api_version"),
+]
+manifest_writes = TypeAdapter(ManifestWrite)
+manifest_revisions = TypeAdapter(ManifestRevision)
+
+
+def model_projection(
+    manifest: ManifestWrite,
+) -> tuple[str, str, float] | tuple[None, None, None]:
+    if isinstance(manifest.model, InheritedModel):
+        return None, None, None
+    return manifest.model.provider, manifest.model.model, manifest.model.temperature
+
+
 def assign_manifest_revision(
-    manifest: PersonaProfileManifestWrite,
+    manifest: ManifestWrite,
     revision: int,
-) -> PersonaProfileManifest:
+) -> ManifestRevision:
     """Create a persisted snapshot with a server-assigned revision."""
     payload = manifest.model_dump(
         mode="json",
@@ -155,7 +192,7 @@ def assign_manifest_revision(
         exclude_none=True,
     )
     payload["revision"] = revision
-    return PersonaProfileManifest.model_validate(payload)
+    return manifest_revisions.validate_python(payload)
 
 
 def build_legacy_manifest(
@@ -184,7 +221,7 @@ def build_legacy_manifest(
 
 
 def authored_manifest_dict(
-    manifest: PersonaProfileManifestWrite | PersonaProfileManifest,
+    manifest: ManifestWrite,
 ) -> dict[str, Any]:
     """Return normalized authored content without persistence revision."""
     payload = manifest.model_dump(
@@ -197,7 +234,7 @@ def authored_manifest_dict(
 
 
 def persisted_manifest_dict(
-    manifest: PersonaProfileManifest,
+    manifest: ManifestRevision,
 ) -> dict[str, Any]:
     """Return the canonical external representation of one snapshot."""
     return manifest.model_dump(
@@ -209,6 +246,15 @@ def persisted_manifest_dict(
 
 __all__ = [
     "PERSONA_PROFILE_API_VERSION",
+    "ExplicitModel",
+    "InheritedModel",
+    "ManifestRevision",
+    "ManifestWrite",
+    "PersonaProfileManifestWriteV2",
+    "PersonaProfileManifestV2",
+    "manifest_revisions",
+    "manifest_writes",
+    "model_projection",
     "PersonaCapabilityConfig",
     "PersonaCapabilityPermissions",
     "PersonaIdentityConfig",

@@ -19,6 +19,7 @@ import {
   type ChatRequestState,
 } from "@/contracts/runtimeTokens";
 import type { ChatExecution, StreamChunk } from "@/types/chat";
+import { readImportedIntelligentUi, type ImportedIntelligentUi } from "./components/generativeUi/importedIntelligentUi";
 
 export type ChatAttachment = {
   id: string;
@@ -38,6 +39,7 @@ export type ChatMessage = {
   created_at: string;
   attachments?: ChatAttachment[];
   execution?: ChatExecution;
+  importedIntelligentUi?: ImportedIntelligentUi;
   turn_id?: string | null;
   audio_status?: "unavailable" | "pending" | "ready" | "failed";
   audio_url?: string | null;
@@ -399,6 +401,9 @@ const normalizeMessage = (
   const id = Number(base.id ?? base.message_id ?? base.messageId);
   const role = String(base.role ?? "").trim();
   const content = normalizeMessageContent(base.content);
+  const importedIntelligentUi = readImportedIntelligentUi(
+    content, role, base.metadata ?? base.extra_meta ?? base.extraMeta,
+  );
   const createdAtRaw = base.created_at ?? base.createdAt;
   const createdAt = createdAtRaw ? String(createdAtRaw) : "";
   const attachments = normalizeAttachments(raw);
@@ -430,6 +435,7 @@ const normalizeMessage = (
     created_at: createdAt,
     attachments: attachments.length ? attachments : undefined,
     execution,
+    ...(importedIntelligentUi && { importedIntelligentUi }),
     turn_id: turnId,
     audio_status: audioStatus,
     audio_url: normalizeAudioUrl(audioUrlRaw),
@@ -483,6 +489,8 @@ const sameMessage = (a: ChatMessage, b: ChatMessage): boolean => {
     a.thread_id === b.thread_id &&
     a.role === b.role &&
     a.content === b.content &&
+    (a.importedIntelligentUi === b.importedIntelligentUi ||
+      JSON.stringify(a.importedIntelligentUi) === JSON.stringify(b.importedIntelligentUi)) &&
     (a.created_at || "") === (b.created_at || "") &&
     sameExecution(a.execution, b.execution) &&
     (a.turn_id || null) === (b.turn_id || null) &&

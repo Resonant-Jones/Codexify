@@ -13,6 +13,8 @@ struct ScoutGuardianThreadMessagesProbe {
         endpoint: ScoutEndpointProfile,
         threadId: Int,
         apiKey: String? = nil,
+        accountSession: ScoutAccountSession? = nil,
+        beforeMessageID: Int? = nil,
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutGuardianThreadMessagesResult {
         var urlString = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,6 +32,7 @@ struct ScoutGuardianThreadMessagesProbe {
             urlString = String(urlString.dropLast())
         }
         urlString += "/api/chat/\(threadId)/messages"
+        if let beforeMessageID { urlString += "?before_message_id=\(beforeMessageID)" }
 
         guard let url = URL(string: urlString),
               let scheme = url.scheme, !scheme.isEmpty,
@@ -47,7 +50,7 @@ struct ScoutGuardianThreadMessagesProbe {
         request.timeoutInterval = 5
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)

@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { vi, beforeEach, describe, expect, it } from "vitest";
-import CreateProjectModal from "../CreateProjectModal";
+import ProjectFormModal from "../ProjectFormModal";
 import SidebarRoot from "../SidebarRoot";
 import api from "@/lib/api";
 
@@ -97,10 +97,10 @@ describe("CreateProjectModal", () => {
 
   it("renders a visible modal surface", () => {
     render(
-      <CreateProjectModal
+      <ProjectFormModal
         open
         onClose={() => undefined}
-        onCreateProject={vi.fn()}
+        onSubmit={vi.fn()}
       />
     );
 

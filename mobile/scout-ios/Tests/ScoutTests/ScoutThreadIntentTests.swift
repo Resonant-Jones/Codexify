@@ -216,4 +216,113 @@ final class ScoutThreadIntentTests: XCTestCase {
         } catch { XCTAssertEqual(error as? ScoutThreadActionError, .changedConnection) }
         XCTAssertEqual(ThreadIntentURLProtocol.requests.count, 1)
     }
+
+    func testFirstMessageUsesSelectedProjectAndDoesNotRequestReply() async throws {
+        let selected = try context()
+        let service = actions(selected)
+        let projectID = "project.v1.\(selected.scope).42"
+        let projects = #"[{"id":42,"name":"Field notes"}]"#
+        ThreadIntentURLProtocol.onRequest = {
+            if ThreadIntentURLProtocol.requests.last?.httpMethod == "POST" {
+                ThreadIntentURLProtocol.body = #"{"created_thread":true,"thread_id":9,"thread":{"id":9,"title":"A dictated note","project_id":42},"message":{"id":10}}"#
+            } else {
+                ThreadIntentURLProtocol.body = projects
+            }
+        }
+
+        var confirmed = false
+        let thread = try await service.saveFirstMessage("  A dictated note  ", projectID: projectID) { node, project in
+            XCTAssertEqual(node, selected.endpoint.name)
+            XCTAssertEqual(project, "Field notes")
+            XCTAssertEqual(ThreadIntentURLProtocol.requests.map(\.httpMethod), ["GET"])
+            confirmed = true
+        }
+
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(thread.threadID, 9)
+        let writes = ThreadIntentURLProtocol.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(writes.map { $0.url?.path }, ["/vault/api/chat/messages"])
+        let write = try XCTUnwrap(writes.first)
+        var data = write.httpBody
+        if data == nil, let stream = write.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count > 0 { data = Data(buffer.prefix(count)) }
+        }
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(data)) as? [String: Any])
+        XCTAssertEqual(body["content"] as? String, "A dictated note")
+        XCTAssertEqual(body["project_id"] as? Int, 42)
+    }
+
+    func testFirstMessageCannotDispatchAfterAccountOrConnectionChange() async throws {
+        var selected = try context()
+        let service = ScoutThreadActions(current: { selected }, session: session)
+        do {
+            _ = try await service.saveFirstMessage("Keep this thought", projectID: nil) { _, _ in
+                selected = try self.context()
+            }
+            XCTFail("Expected stale context to block the write")
+        } catch {
+            XCTAssertEqual(error as? ScoutThreadActionError, .changedConnection)
+        }
+        XCTAssertTrue(ThreadIntentURLProtocol.requests.isEmpty)
+    }
+
+    func testFindThreadCanReadBeyondTheFirstPage() async throws {
+        let selected = try context()
+        ThreadIntentURLProtocol.onRequest = {
+            if ThreadIntentURLProtocol.requests.last?.url?.query == nil {
+                ThreadIntentURLProtocol.body = #"{"threads":[{"id":1,"title":"Recent"}],"has_more":true}"#
+            } else {
+                ThreadIntentURLProtocol.body = #"{"threads":[{"id":2,"title":"Earlier field notes"}],"has_more":false}"#
+            }
+        }
+        let result = try await actions(selected).findThreads("Field notes")
+        XCTAssertEqual(result.map(\.threadID), [2])
+        XCTAssertEqual(ThreadIntentURLProtocol.requests.last?.url?.query, "limit=200&offset=1")
+    }
+
+    func testCheckReplyRequiresTheExactPersistedAssistantMessage() async throws {
+        let selected = try context()
+        let service = actions(selected)
+        let threadID = selected.reference(id: 7, title: "Existing").id
+        var messageID = 25
+        ThreadIntentURLProtocol.onRequest = {
+            if ThreadIntentURLProtocol.requests.last?.url?.path.hasSuffix("/tasks") == true {
+                ThreadIntentURLProtocol.body = #"{"tasks":[{"task_id":"task-target","state":"terminal","event_type":"task.completed","completed_message_id":26}]}"#
+            } else {
+                ThreadIntentURLProtocol.body = """
+                {"messages":[{"id":\(messageID),"role":"assistant","content":"Saved reply"}]}
+                """
+            }
+        }
+
+        let unavailable = try await service.checkReply(threadID: threadID, taskID: "task-target")
+        XCTAssertEqual(unavailable, .outputUnavailable)
+
+        messageID = 26
+        let ready = try await service.checkReply(threadID: threadID, taskID: "task-target")
+        XCTAssertEqual(ready, .ready)
+    }
+
+
+    func testPhotoSubmissionUsesCanonicalImageContentAndKeepsPlainTextCompatibility() throws {
+        let photo = Data([0xFF, 0xD8, 0xFF])
+        let encoded = try JSONEncoder().encode(ScoutChatSubmission.photo(photo, caption: "Field note"))
+        let parts = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        XCTAssertEqual(parts.first?["text"] as? String, "Field note")
+        let image = try XCTUnwrap(parts.last?["image_url"] as? [String: String])
+        XCTAssertEqual(image["url"], "data:image/jpeg;base64,/9j/")
+
+        let stored = """
+        {"id":26,"role":"user","content":"Field note [Image attached]","metadata":{"original_content":\(String(decoding: encoded, as: UTF8.self))}}
+        """
+        let message = try JSONDecoder().decode(ScoutChatMessageSummary.self, from: Data(stored.utf8))
+        XCTAssertEqual(message.photoURL, image["url"])
+        let plain = try JSONEncoder().encode(ScoutChatSubmission.text("Field note"))
+        XCTAssertEqual(try JSONDecoder().decode(String.self, from: plain), "Field note")
+    }
+
 }

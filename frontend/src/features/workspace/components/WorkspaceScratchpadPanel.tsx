@@ -1,6 +1,5 @@
 import React from "react";
 
-import Textarea from "@/components/ui/textarea";
 import api from "@/lib/api";
 
 import WorkspaceNoteSaveModal from "./WorkspaceNoteSaveModal";
@@ -125,25 +124,30 @@ export default function WorkspaceScratchpadPanel({
         Thread: {threadKey}
       </div>
 
-      <Textarea
-        id={textareaId}
-        data-testid="workspace-scratchpad-textarea"
-        aria-label="Notes"
-        aria-describedby={statusId}
-        value={text}
-        rows={12}
-        spellCheck={false}
-        placeholder={scratchpadPlaceholder}
-        className="min-h-[14rem] flex-1 resize-none rounded-[var(--radius)] border px-3 py-3 text-sm leading-6"
+      {/* Expand the shell into the gap to keep the original writing area. */}
+      <div
+        className="-m-1 flex min-h-[calc(14rem+0.5rem)] flex-1 overflow-hidden rounded-[var(--card-radius)] border p-1 focus-within:ring-2 focus-within:ring-[var(--accent)]"
         style={{
           borderColor: "var(--panel-border)",
           background:
             "color-mix(in oklab, var(--panel-bg) 94%, transparent)",
         }}
-        onChange={(event) => {
-          setText(event.target.value);
-        }}
-      />
+      >
+        <textarea
+          id={textareaId}
+          data-testid="workspace-scratchpad-textarea"
+          aria-label="Notes"
+          aria-describedby={statusId}
+          value={text}
+          rows={12}
+          spellCheck={false}
+          placeholder={scratchpadPlaceholder}
+          className="min-h-0 w-full resize-none border-0 bg-transparent p-3 text-sm leading-6 focus:outline-none"
+          onChange={(event) => {
+            setText(event.target.value);
+          }}
+        />
+      </div>
 
       <div
         data-testid="workspace-scratchpad-actions"

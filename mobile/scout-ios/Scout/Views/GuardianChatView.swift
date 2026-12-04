@@ -19,6 +19,7 @@ private let ScoutThreadRenamedNotification = Notification.Name("ScoutThreadRenam
 
 struct GuardianChatView: View {
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
+    @AppStorage("scout.accountSessionGeneration") private var accountGeneration = 0
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scoutAccentTheme) private var accentTheme
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
@@ -33,6 +34,12 @@ struct GuardianChatView: View {
     @AccessibilityFocusState private var sidebarCloseFocused: Bool
     @StateObject private var conversation = ScoutConversationState()
     @StateObject private var composer = ScoutComposerFlow()
+    @StateObject private var shortcutRouter = ScoutShortcutRouter.shared
+    @State private var shortcutConflict: ScoutShortcutRouter.Request?
+    @State private var showShortcutConflict = false
+    @State private var shortcutError: String?
+    @State private var shortcutProjectName: String?
+    @State private var shortcutLibraryItem: ScoutLibraryReference?
     @State private var threads: [ScoutChatThreadSummary]?
     @State private var projects: [ScoutProject]?
     @State private var selectedProjectID: Int?
@@ -108,10 +115,41 @@ struct GuardianChatView: View {
             .simultaneousGesture(sidebarOpenGesture)
         }
         .task { await loadThreads() }
+        .task(id: shortcutRouter.pending?.id) { handleShortcut() }
+        .sheet(item: $shortcutLibraryItem) { reference in
+            if let context = try? ScoutThreadActionContext.selected(), context.scope == reference.scope {
+                switch reference.item {
+                case .resource(let resource):
+                    ScoutLibraryPreview(resource: resource, service: context.library())
+                case .widget(let widget):
+                    ScoutSavedWidgetLaunch(widget: widget, service: ScoutSavedWidgets(transport: context.library()))
+                }
+            } else {
+                ContentUnavailableView("Library item unavailable", systemImage: "books.vertical")
+            }
+        }
+        .onChange(of: composer.phase) { _, _ in handleShortcut() }
+        .alert("Replace your current draft?", isPresented: $showShortcutConflict, presenting: shortcutConflict) { request in
+            Button("Keep Current Draft", role: .cancel) { shortcutConflict = nil; handleShortcut() }
+            Button("Replace Draft", role: .destructive) {
+                shortcutConflict = nil
+                applyShortcut(request)
+                handleShortcut()
+            }
+        } message: { _ in
+            Text("The shortcut will open a different destination or fill the composer with new text.")
+        }
         .onReceive(NotificationCenter.default.publisher(for: ScoutThreadRenamedNotification)) { _ in
             Task { await loadThreads() }
         }
         .onChange(of: sidebarTab) { _, _ in searchText = "" }
+        .alert("Unable to Open Shortcut", isPresented: Binding(
+            get: { shortcutError != nil }, set: { if !$0 { shortcutError = nil } }
+        )) {
+            Button("OK") { shortcutError = nil }
+        } message: {
+            Text(shortcutError ?? "")
+        }
     }
 
     private var workspaceContent: some View {
@@ -143,7 +181,8 @@ struct GuardianChatView: View {
         if isNewThread {
             let selectedDraftID = draftID
             DraftThreadView(projectID: draftProjectID,
-                projectName: projects?.first(where: { $0.id == draftProjectID })?.name ?? "General", composer: composer,
+                projectName: projects?.first(where: { $0.id == draftProjectID })?.name ?? shortcutProjectName ?? "General",
+                composer: composer,
                 isDraftCurrent: { isNewThread && draftID == selectedDraftID },
                 onCreated: { id, title in
                     openCreatedThread(id, title: title, draftID: selectedDraftID)
@@ -500,6 +539,72 @@ struct GuardianChatView: View {
         historyButtonFocused = true
     }
 
+    private func handleShortcut() {
+        guard shortcutConflict == nil, !composer.isWorking,
+              let id = shortcutRouter.pending?.id, let request = shortcutRouter.take(id) else { return }
+        guard request.scope == (try? ScoutThreadActionContext.selected().scope) else {
+            shortcutError = "The Scout account or connection changed. Run the shortcut again on the selected connection."
+            return
+        }
+
+        if !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch request.destination {
+            case .thread(let thread) where !isNewThread && selectedThread?.id == thread.threadID:
+                break
+            case .library:
+                break
+            default:
+                shortcutConflict = request
+                showShortcutConflict = true
+                return
+            }
+        }
+        applyShortcut(request)
+    }
+
+    private func applyShortcut(_ request: ScoutShortcutRouter.Request) {
+        guard let context = try? ScoutThreadActionContext.selected(), request.scope == context.scope else {
+            shortcutError = "The Scout account or connection changed. Run the shortcut again on the selected connection."
+            return
+        }
+
+        switch request.destination {
+        case .thread(let thread):
+            selectThread(thread.threadID, title: thread.title)
+        case .project(let project):
+            composer.select(nil)
+            selectedThread = nil
+            isNewThread = false
+            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+            selectProject(project.project.id)
+            shortcutProjectName = project.project.name
+            selectedRoute = .guardian
+            sidebarTab = 0
+            searchText = ""
+            openSidebar()
+        case .library(let reference):
+            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+            visitedRoutes.insert(.library)
+            selectedRoute = .library
+            if isSidebarOpen { closeSidebar() }
+            shortcutLibraryItem = reference
+        case .draft(let text, let thread, let project):
+            if let thread {
+                selectThread(thread.threadID, title: thread.title)
+                composer.select(.init(connection: .init(endpoint: context.endpoint), threadID: thread.threadID,
+                                      accountGeneration: accountGeneration))
+            } else {
+                isNewThread = false
+                selectProject(project?.project.id ?? generalProject?.id)
+                startNewThread()
+                shortcutProjectName = project?.project.name
+                composer.select(.init(connection: .init(endpoint: context.endpoint), threadID: nil,
+                                      accountGeneration: accountGeneration))
+            }
+            composer.draft = text
+        }
+    }
+
     private func selectThread(_ id: Int, title: String?) {
         if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
         if isNewThread || selectedThread?.id != id {
@@ -521,6 +626,7 @@ struct GuardianChatView: View {
             selectedThread = nil
             draftID = UUID()
             draftProjectID = selectedProjectID
+            shortcutProjectName = nil
             isNewThread = true
         }
         selectedRoute = .guardian
@@ -528,8 +634,11 @@ struct GuardianChatView: View {
     }
 
     private func selectProject(_ id: Int?) {
+        if selectedProjectID != id { shortcutProjectName = nil }
         selectedProjectID = id
-        if isNewThread { draftProjectID = id }
+        if isNewThread {
+            draftProjectID = id
+        }
     }
 
     private func openCreatedThread(_ id: Int, title: String?, draftID: UUID) {
@@ -542,7 +651,9 @@ struct GuardianChatView: View {
     }
 
     private var generalProject: ScoutProject? { projects?.first { $0.isGeneral && $0.archived_at == nil } }
-    private var selectedProjectName: String { projects?.first { $0.id == selectedProjectID }?.name ?? "General" }
+    private var selectedProjectName: String {
+        projects?.first { $0.id == selectedProjectID }?.name ?? shortcutProjectName ?? "General"
+    }
 
     private func visibleThreads(_ rows: [ScoutChatThreadSummary]) -> [ScoutChatThreadSummary] {
         let knownIDs = Set((projects ?? []).map(\.id))
@@ -587,7 +698,8 @@ struct GuardianChatView: View {
                 seenGeneral = true; return true
             }
             projects = loaded
-            if selectedProjectID == nil || !loaded.contains(where: { $0.id == selectedProjectID && $0.archived_at == nil }) {
+            if selectedProjectID == nil || (shortcutProjectName == nil &&
+                !loaded.contains(where: { $0.id == selectedProjectID && $0.archived_at == nil })) {
                 selectProject(loaded.first(where: { $0.isGeneral && $0.archived_at == nil })?.id)
             }
         } else { projectsError = projectResult.message }
@@ -2047,6 +2159,14 @@ struct GuardianGenUIMessageRow: View {
         VStack(alignment: .leading, spacing: ScoutVisualStyle.inset) {
             if !presentation.text.isEmpty || presentation.artifacts.isEmpty {
                 GuardianMessageRow(message: visible)
+            }
+            if let url = message.photoURL, let image = ScoutChatPhoto.thumbnail(from: url) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 420, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
+                    .accessibilityHidden(true)
             }
             if let threadId, renderingEnabled { ScoutWidgetSaveControls(message: message, thread: threadId) }
             ForEach(Array(presentation.artifacts.enumerated()), id: \.offset) { _, artifact in
