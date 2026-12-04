@@ -21,6 +21,7 @@ from sqlalchemy.pool import NullPool
 
 from guardian.conversation_origin import ConversationOriginSystem
 from guardian.core.chat_db import validate_message_provenance
+from guardian.core.chat_persona_attribution import capture_accepted_persona_attribution
 from guardian.core.default_project import resolve_project_id_or_default
 from guardian.core.project_lifecycle import (
     PROJECT_SYSTEM_ROLE_GENERAL,
@@ -53,6 +54,7 @@ from guardian.tasks.chat_deadline import (
     AcceptedChatTaskDeadline,
     parse_accepted_chat_task_deadline,
 )
+from guardian.tasks.types import PersonaSelectionSnapshot
 
 
 class ChatToolCheckpointError(ValueError):
@@ -604,6 +606,7 @@ def create_chat_completion_attempt(
     accepted_account_id: str | None = None,
     authored_turn: AuthoredChatTurn | None = None,
     accepted_user_message_id: int | None = None,
+    persona_selection_snapshot: PersonaSelectionSnapshot | None = None,
 ) -> None:
     """Commit the authenticated resource binding before publishing the task."""
     if deadline_snapshot is not None:
@@ -694,6 +697,9 @@ def create_chat_completion_attempt(
             turn_lock_token=turn_lock_token,
             accepted_account_id=accepted_account_id,
             accepted_user_message_id=source_id,
+            accepted_persona_attribution=capture_accepted_persona_attribution(
+                session, persona_selection_snapshot, accepted_account_id
+            ),
         )
         if (
             source_id is not None
@@ -1001,6 +1007,7 @@ def get_chat_completion_attempt_by_task_id(
             "completed_message_id": attempt.completed_message_id,
             "terminal_event_type": attempt.terminal_event_type,
             "terminal_outcome": attempt.terminal_outcome,
+            "accepted_persona_attribution": attempt.accepted_persona_attribution,
             "deadline_snapshot": attempt.deadline_snapshot,
             "created_at": attempt.created_at,
             "accepted_at": attempt.accepted_at,
@@ -1047,6 +1054,7 @@ def list_chat_completion_attempts_for_thread(
                     "completed_message_id": completed_message_id,
                     "terminal_event_type": attempt.terminal_event_type,
                     "terminal_outcome": attempt.terminal_outcome,
+                    "accepted_persona_attribution": attempt.accepted_persona_attribution,
                     "deadline_snapshot": attempt.deadline_snapshot,
                     "created_at": attempt.created_at,
                     "accepted_at": attempt.accepted_at,

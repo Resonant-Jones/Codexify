@@ -1233,6 +1233,7 @@ def enqueue_chat_completion(
             turn_id=turn_id,
             deadline_snapshot=deadline,
             turn_lock_token=locked.lease_token,
+            persona_selection_snapshot=task.persona_selection_snapshot,
             **(
                 {
                     "accepted_account_id": accepted_account_id,

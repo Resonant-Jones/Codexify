@@ -63,6 +63,9 @@ from guardian.db.migrations.versions import (
 from guardian.db.migrations.versions import (
     d7a4e912c6b0_imported_message_origin_custody as imported_origin_schema,
 )
+from guardian.db.migrations.versions import (
+    f2a6b1c9d704_accepted_chat_persona_attribution as persona_attribution_schema,
+)
 from guardian.extensions.tokens import (
     CAPABILITY_ENTRY_PROVENANCE_CLASSES,
     CAPABILITY_REGISTRY_STATUSES,
@@ -1658,6 +1661,9 @@ class ChatCompletionAttempt(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     # Original authenticated ordinary-chat custody; NULL legacy rows confer none.
     accepted_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    accepted_persona_attribution: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+    )
     # A historical identity snapshot. Source deletion leaves it unresolved.
     accepted_user_message_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True
@@ -1703,6 +1709,9 @@ class ChatCompletionAttempt(Base):
             name="ck_chat_attempt_source_requires_account",
         ),
         CheckConstraint(
+            persona_attribution_schema.SHAPE, name=persona_attribution_schema.CHECK
+        ).ddl_if(dialect="postgresql"),
+        CheckConstraint(
             _AcceptedIntentRevisionCheck(intent_schema.REVISION_CHECK),
             name=intent_schema.CHECK,
         ),
@@ -1727,11 +1736,11 @@ class ChatCompletionAttempt(Base):
     )
 
 
-for _intent_ddl in intent_schema.CUSTODY_DDL:
+for _custody_ddl in (*intent_schema.CUSTODY_DDL, *persona_attribution_schema.CUSTODY_DDL):
     event.listen(
         ChatCompletionAttempt.__table__,
         "after_create",
-        DDL(_intent_ddl).execute_if(dialect="postgresql"),
+        DDL(_custody_ddl).execute_if(dialect="postgresql"),
     )
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -62,8 +62,8 @@ def acceptance(monkeypatch):
         "chatlog_db",
         SimpleNamespace(
             get_chat_thread=lambda _id: {
-                "active_profile_id": None,
-                "active_profile_revision": None,
+                "active_profile_id": "selected-profile",
+                "active_profile_revision": 2,
             }
         ),
     )
@@ -84,7 +84,7 @@ def acceptance(monkeypatch):
     )
 
     def create(_db, *, request_id, backend_task_id, thread_id, turn_id,
-               deadline_snapshot, turn_lock_token):
+               deadline_snapshot, turn_lock_token, persona_selection_snapshot):
         events.append("commit_attempt")
         rows[backend_task_id] = {
             "request_id": request_id,
@@ -94,6 +94,7 @@ def acceptance(monkeypatch):
             "accepted_at": None,
             "deadline_snapshot": deadline_snapshot.to_dict(),
             "turn_lock_token": turn_lock_token,
+            "selection": asdict(persona_selection_snapshot),
         }
 
     def mark(_db, *, backend_task_id):
@@ -102,6 +103,9 @@ def acceptance(monkeypatch):
 
     def enqueue(task, _queue):
         events.append("enqueue")
+        assert rows[task.task_id]["selection"] == asdict(task.persona_selection_snapshot) == {
+            "profile_id": "selected-profile", "profile_revision": 2,
+        }
         assert rows[task.task_id]["thread_id"] == task.thread_id
         assert rows[task.task_id]["request_id"] == task.request_id
         assert rows[task.task_id]["deadline_snapshot"] == {
