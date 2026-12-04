@@ -46,6 +46,9 @@ from starlette.responses import StreamingResponse
 
 from guardian.cognition.identity_policy import can_run_deep_identity_modeling
 from guardian.cognition.system_profiles.resolver import ProfileResolutionError
+from guardian.command_bus.contracts import ActorSpec, InvokeArguments, InvokeRequest
+from guardian.command_bus.invoke import execute_invoke
+from guardian.command_bus.loopback_http_adapter import resolve_loopback_base
 from guardian.context.context_directive_resolver import (
     resolve_context_request_plans,
     serialize_context_request_plans,
@@ -94,15 +97,18 @@ from guardian.core.chat_completion_service import (
     read_provider_request_captures,
     reconcile_chat_attempt_receipts,
     resolve_thread_completion_settings,
-    split_history_and_latest_turn,
     store_provider_request_capture,
 )
 from guardian.core.chat_postgres_deadline import postgres_operation_scope
+from guardian.core.chat_thinking_effort import validate_effort
 from guardian.core.db import (
     MERGE_MESSAGE_METADATA_SQL,
+    StaleChatTurnError,
     find_conflicting_source_lineage,
     get_chat_completion_attempt_by_task_id,
     list_chat_completion_attempts_for_thread,
+    reject_imported_origin_claim,
+    reject_native_origin_custody_claim,
 )
 from guardian.core.dependencies import RequestUserScope
 from guardian.core.dependencies import get_account_user_scope as get_request_user_scope
@@ -141,6 +147,7 @@ from guardian.queue.redis_queue import (
     run_with_redis_timeout,
 )
 from guardian.queue.turn_lock import acquire_turn_lock, release_turn_lock
+from guardian.routes import command_bus as command_bus_routes
 from guardian.services import iddb_settings_service
 from guardian.slash_commands import (
     MAX_SEARCH_QUERY_LENGTH,
@@ -210,6 +217,28 @@ def _resolve_thread_owner_hint(
             )
         return account_id
     return account_id
+
+
+def _native_message_writer_scope(
+    scope: RequestUserScope, api_key: str, request: Request | None
+) -> dict[str, Any]:
+    """Add a writer principal only when the request has bound authority."""
+    if scope.account_id:
+        return {"authenticated_account_id": scope.account_id}
+    if (
+        request is None
+        or scope.multi_user_enabled
+        or _core_dependencies.is_private_preview()
+        or _core_dependencies._auth_mode() != "local"
+        or scope.user_id != get_single_user_id()
+    ):
+        return {}
+    local_key = _core_dependencies._valid_local_api_key_candidate(
+        request.headers.get("X-API-Key"), request.headers.get("Authorization")
+    )
+    if local_key is not None and local_key[1] == api_key:
+        return {"authenticated_account_id": scope.user_id}
+    return {}
 
 
 def _scope_query_user_id(
@@ -570,8 +599,18 @@ class ThreadConfigUpdate(BaseModel):
         return value
 
 
+class LensSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: StrictStr = Field(
+        min_length=1, max_length=128, pattern=r"^\S(?:.*\S)?$"
+    )
+    attempt_id: uuid.UUID
+
+
 class ThreadProfileSwitchRequest(BaseModel):
     profile_id: StrictStr
+    canonical_lens_only: bool = False
 
     model_config = ConfigDict(extra="forbid")
 
@@ -606,6 +645,13 @@ class ChatMessageCreateRequest(BaseModel):
     contextSource: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_custody_field(cls, value: Any) -> Any:
+        reject_native_origin_custody_claim(value)
+        reject_imported_origin_claim(value)
+        return value
+
 
 class ThreadMoveRequest(BaseModel):
     toProjectId: StrictStr | int
@@ -630,6 +676,10 @@ class ChatCompletionRequest(BaseModel):
     max_context: Optional[int] = 50
     provider: Optional[str] = None
     reasoning_mode: Optional[str] = None
+    thinking_effort: (
+        Literal["default", "low", "medium", "high", "xhigh", "max"] | None
+    ) = None
+    expected_message_id: int | None = Field(default=None, strict=True, gt=0)
     system_override: Optional[str] = None
     preferred_name: Optional[str] = None
     profession: Optional[str] = None
@@ -1084,6 +1134,14 @@ def _automatic_collection_consent_granted(owner: str) -> bool:
     return True
 
 
+def _reject_custody_field(metadata: Any) -> None:
+    try:
+        reject_native_origin_custody_claim(metadata)
+        reject_imported_origin_claim(metadata)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _reject_conflicting_source_lineage(metadata: dict[str, Any] | None) -> None:
     """Refuse ordinary message metadata that asserts imported source lineage.
 
@@ -1120,6 +1178,7 @@ def _create_native_user_message(
     thread_id: int,
     role: str,
     content: str,
+    authenticated_account_id: str | None,
     extra_meta: dict[str, Any] | None = None,
 ) -> int:
     """Create the canonical message row at the trusted native-creation seam.
@@ -1153,6 +1212,7 @@ def _create_native_user_message(
                 role=role,
                 content=content,
                 extra_meta=extra_meta or None,
+                user_id=authenticated_account_id,
             )
         logger.error(
             "[chat.messages] store lacks the trusted native creation seam; "
@@ -1167,6 +1227,7 @@ def _persist_message_to_thread(
     role: str,
     content: str | list[dict[str, Any]],
     owner: str,
+    authenticated_account_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     # Refuse a conflicting source claim before anything is written, so a
@@ -1249,6 +1310,7 @@ def _persist_message_to_thread(
             thread_id=thread_id,
             role=role,
             content=db_content,
+            authenticated_account_id=authenticated_account_id,
             extra_meta=merged_meta or None,
         )
     except Exception as exc:
@@ -2042,7 +2104,8 @@ def _fetch_message_extra_meta(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, extra_meta
+                    SELECT id, extra_meta - 'imported_message_origin'
+                                          - 'imported_origin_custody' AS extra_meta
                     FROM chat_messages
                     WHERE thread_id = %s
                       AND id = ANY(%s::int[])
@@ -2591,6 +2654,7 @@ def chat_post_message(
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
     """Post a new message to a chat thread."""
+    _reject_custody_field(body)
     role = body.get("role")
     raw_content = body.get("content", "")
     content = raw_content.strip() if isinstance(raw_content, str) else raw_content
@@ -2611,6 +2675,7 @@ def chat_post_message(
     )
     try:
         message_metadata = _coerce_message_meta(body.get("metadata"))
+        _reject_custody_field(message_metadata)
         context_source = normalize_source_mode(body.get("contextSource"))
         if context_source:
             message_metadata["contextSource"] = context_source
@@ -2620,6 +2685,7 @@ def chat_post_message(
             content=content,
             owner=str(owner),
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -2674,6 +2740,7 @@ def chat_post_message_create_on_send(
     # here, so the conflicting-lineage refusal runs at the request boundary: a
     # native thread must never be created carrying imported-source claims.
     _reject_conflicting_source_lineage(body.metadata)
+    _reject_custody_field(body.metadata)
 
     if requested_thread_id is None:
         requested_title = (
@@ -2728,6 +2795,7 @@ def chat_post_message_create_on_send(
             content=content,
             owner=owner,
             message_metadata=message_metadata or None,
+            **_native_message_writer_scope(request_user_scope, api_key, request),
         )
     except HTTPException as exc:
         if exc.status_code == 429 and isinstance(exc.detail, dict):
@@ -2857,6 +2925,13 @@ def chat_list_messages(
     }
 
 
+def _stale_authored_turn() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="The authored message changed. Review the current turn and retry.",
+    )
+
+
 @router.post("/{thread_id}/complete")
 async def chat_complete(
     thread_id: int,
@@ -2905,68 +2980,17 @@ async def chat_complete(
             thread_id, request_user_scope
         )
 
-    limit = int(body.max_context or 50)
-    try:
-        items = chatlog_db.list_messages(
-            thread_id,
-            limit=limit,
-            offset=0,
-            user_id=_request_account_id(request_user_scope),
-        )
-    except TypeError:
-        items = chatlog_db.list_messages(thread_id, limit=limit, offset=0)
-    try:
-        items = sorted(items, key=lambda m: m.get("id") or 0)
-    except Exception:
-        pass
-    message_ids = [
-        message_id
-        for message_id in (_coerce_message_id(item.get("id")) for item in items)
-        if message_id is not None
-    ]
-    if message_ids:
-        backfill = _fetch_message_extra_meta(
-            thread_id=thread_id,
-            message_ids=message_ids,
-        )
-        if backfill:
-            for item in items:
-                message_id = _coerce_message_id(item.get("id"))
-                if message_id is None or item.get("extra_meta"):
-                    continue
-                metadata = backfill.get(message_id)
-                if metadata:
-                    item["extra_meta"] = metadata
-    context: List[Dict[str, str]] = []
-    for msg in items:
-        role = str(msg.get("role") or "").strip()
-        msg_content = msg.get("content")
-        if isinstance(msg_content, list):
-            # Structured content (multimodal): extract text for context check
-            text_parts = [
-                str(p.get("text", "")).strip()
-                for p in msg_content
-                if isinstance(p, dict) and p.get("type") == "text"
-            ]
-            text_content = " ".join(t for t in text_parts if t)
-            if text_content:
-                context.append({"role": role, "content": text_content})
-        elif (
-            isinstance(msg_content, str)
-            and msg_content.strip()
-            and msg_content.strip().lower() != "null"
-        ):
-            context.append({"role": role, "content": msg_content})
-    if not context:
-        raise HTTPException(status_code=400, detail="Thread has no usable context")
-    latest_turn = split_history_and_latest_turn(items)["latest_turn"]
-    if latest_turn is None:
-        raise HTTPException(status_code=400, detail="Thread has no usable context")
-    latest_turn_message_id = (
-        _coerce_message_id(latest_turn.get("id"))
-        if isinstance(latest_turn, dict)
-        else None
+    account_id = _request_account_id(request_user_scope)
+    has_receipt = body.expected_message_id is not None
+    if body.thinking_effort is not None and not has_receipt:
+        raise _stale_authored_turn()
+    latest_turn = chatlog_db.resolve_authored_chat_turn(
+        thread_id, user_id=account_id, message_id=body.expected_message_id
     )
+    if latest_turn is None:
+        if has_receipt:
+            raise _stale_authored_turn()
+        raise HTTPException(status_code=400, detail="Thread has no usable context")
 
     requested_source_mode = normalize_source_mode(
         body.source_mode
@@ -2984,6 +3008,23 @@ async def chat_complete(
     model = thread_execution.model
     reasoning_mode = thread_execution.reasoning_mode
     source_mode = thread_execution.source_mode
+    if body.thinking_effort is not None:
+        if (requested_provider, requested_model) != (
+            provider,
+            model,
+        ) or body.reasoning_mode != "think":
+            raise HTTPException(
+                status_code=409,
+                detail="Thinking effort selection changed. Review the route and retry.",
+            )
+        validate_effort(
+            body.thinking_effort,
+            provider,
+            model,
+            reasoning_mode,
+            llm_settings,
+            check_inventory=True,
+        )
 
     requested_depth_raw = normalize_requested_depth_raw(body.depth_mode)
     # Binary projection: deep iff raw request is exactly "deep".
@@ -3073,7 +3114,6 @@ async def chat_complete(
     internal_depth_mode = map_internal_depth_mode(
         requested_depth_raw, effective_depth_mode
     )
-    account_id = _request_account_id(request_user_scope)
     doc_context_override = await _build_doc_context_override(
         thread_id=thread_id,
         depth_mode=internal_depth_mode,
@@ -3114,7 +3154,7 @@ async def chat_complete(
         request_id=root_request_id,
         user_id=account_id,
         thread_id=thread_id,
-        latest_turn_message_id=latest_turn_message_id,
+        latest_turn_message_id=latest_turn["id"],
         latest_turn_messages=_detect_structured_latest_turn(latest_turn),
         provider=provider,
         model=requested_model,
@@ -3125,6 +3165,7 @@ async def chat_complete(
         ),
         provider_pinned=bool(provider),
         reasoning_mode=body.reasoning_mode,
+        thinking_effort=body.thinking_effort,
         max_context=body.max_context,
         depth_mode=internal_depth_mode,
         requested_source_mode=requested_source_mode,
@@ -3175,7 +3216,10 @@ async def chat_complete(
             turn_id=turn_id,
             request_id=root_request_id,
             account_acceptance_scope=request_user_scope,
+            authored_turn_has_receipt=has_receipt,
         )
+    except StaleChatTurnError as exc:
+        raise _stale_authored_turn() from exc
     except ChatCompletionEnqueueError as exc:
         if exc.reason == "turn_in_flight":
             raise HTTPException(status_code=429, detail="turn_in_flight")
@@ -3393,6 +3437,31 @@ def chat_get_thread_profile(
     }
 
 
+class _OwnedLensSwitchTarget:
+    """Narrow the existing resolver's DB interface to owned, revisioned selections."""
+
+    def __init__(self, db, account_id: str):
+        self.db = db
+        self.account_id = account_id
+
+    def get_chat_thread(self, thread_id):
+        thread = self.db.get_chat_thread(thread_id)
+        if not thread or thread.get("user_id") != self.account_id:
+            raise HTTPException(
+                status_code=403, detail="Conversation ownership required"
+            )
+        return thread
+
+    def set_thread_active_profile_id(self, thread_id, profile_id, *, profile_revision):
+        # Catalog and flow overrides can share a Lens ID. Only the resolver's
+        # owned Persona branch passes an immutable revision to this same setter.
+        if profile_revision is None:
+            raise HTTPException(status_code=404, detail="Owned Lens unavailable")
+        return self.db.set_thread_active_profile_id(
+            thread_id, profile_id, profile_revision=profile_revision
+        )
+
+
 def _switch_thread_profile_payload(
     thread_id: int,
     body: ThreadProfileSwitchRequest,
@@ -3408,13 +3477,32 @@ def _switch_thread_profile_payload(
         thread=thread,
     )
 
+    switch_db = chatlog_db
+    if body.canonical_lens_only:
+        account_id = request_user_scope.account_id
+        if not account_id or thread.get("user_id") != account_id:
+            raise HTTPException(
+                status_code=403, detail="Conversation ownership required"
+            )
+        switch_db = _OwnedLensSwitchTarget(chatlog_db, account_id)
+
     try:
         resolved = switch_thread_profile(
             thread_id,
             body.profile_id,
-            chatlog_db=chatlog_db,
+            chatlog_db=switch_db,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
+        if body.canonical_lens_only:
+            if isinstance(exc, ValueError):
+                raise HTTPException(
+                    status_code=404, detail="Owned Lens unavailable"
+                ) from exc
+            raise HTTPException(
+                status_code=503, detail="Lens selection unavailable"
+            ) from exc
         logger.warning(
             "[chat.profile.switch] failed thread_id=%s profile_id=%s err=%s",
             thread_id,
@@ -3436,8 +3524,9 @@ def _switch_thread_profile_payload(
         "active_profile_revision": resolved.active_profile_revision,
         "provider_override": resolved.provider_override,
         "model_override": resolved.model_override,
-        "profile": resolved.model_dump(mode="json"),
     }
+    if not body.canonical_lens_only:
+        payload["profile"] = resolved.model_dump(mode="json")
 
     try:
         event_bus.emit_event(
@@ -5314,11 +5403,13 @@ def api_chat_post_message(
     body: Dict[str, Any] = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/{thread_id}/messages used in tests."""
     return chat_post_message(
         thread_id,
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
@@ -5361,10 +5452,12 @@ def api_chat_post_message_create_on_send(
     body: ChatMessageCreateRequest = Body(...),
     api_key: str = Depends(require_api_key),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+    request: Request = None,
 ):
     """Compat alias for POST /chat/messages used by draft tabs."""
     return chat_post_message_create_on_send(
         body,
+        request=request,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
@@ -5422,11 +5515,18 @@ def api_chat_get_thread_profile(
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
     """Compat alias for GET /chat/{thread_id}/profile."""
-    return chat_get_thread_profile(
+    state = chat_get_thread_profile(
         thread_id,
         api_key=api_key,
         request_user_scope=request_user_scope,
     )
+    try:
+        state["lens_selection_available"] = bool(
+            command_bus_routes.get_store()._has_db() and resolve_loopback_base()
+        )
+    except RuntimeError:
+        state["lens_selection_available"] = False
+    return state
 
 
 @api_chat_router.patch("/{thread_id}/profile", operation_id="guardian.profile.switch")
@@ -5773,8 +5873,8 @@ async def receive_provider_request_capture(
 # argument, or historical message content.
 
 
-def _history_recall_principal(request: Request) -> RequestUserScope:
-    """Bind the recall account to authenticated authority only.
+def _authenticated_account_principal(request: Request) -> RequestUserScope:
+    """Bind the account to authenticated authority only.
 
     A caller-supplied ``X-User-Id`` header never establishes the principal.
     A static operator key binds to the configured local account; it is never
@@ -5855,6 +5955,94 @@ def _history_recall_principal(request: Request) -> RequestUserScope:
     return scope
 
 
+@api_chat_router.post("/{thread_id}/lens-selection", include_in_schema=False)
+async def api_chat_select_lens(
+    thread_id: int,
+    body: LensSelectionRequest,
+    request: Request,
+    principal: RequestUserScope = Depends(_authenticated_account_principal),
+):
+    """Invoke the governed switch for one deliberate, authenticated selection."""
+    thread = _require_thread_account_scope(thread_id, principal)
+    account_id = principal.account_id
+    if not account_id or thread.get("user_id") != account_id:
+        raise HTTPException(status_code=403, detail="Conversation ownership required")
+    store = command_bus_routes.get_store()
+    if not store._has_db():
+        raise HTTPException(status_code=503, detail="Durable Lens receipts unavailable")
+
+    command_id = "op::guardian.profile.switch"
+    key = uuid.uuid5(
+        uuid.NAMESPACE_URL, f"lens-selection/{account_id}/{body.attempt_id}"
+    )
+    invocation = InvokeRequest(
+        invoke_version="1.0",
+        command_id=command_id,
+        actor=ActorSpec(kind="human", id=account_id),
+        arguments=InvokeArguments(
+            path_params={"thread_id": thread_id},
+            body={"profile_id": body.profile_id, "canonical_lens_only": True},
+        ),
+        idempotency_key=str(key),
+    )
+    outcome = await execute_invoke(
+        payload=invocation,
+        auth_subject=account_id,
+        store=store,
+        app=request.app,
+        inbound_headers={
+            k: v
+            for k, v in request.headers.items()
+            if k in {"authorization", "cookie", "x-api-key"}
+        },
+        execution_lane="tools",
+        allow_write_execution=True,
+    )
+    receipt = await command_bus_routes.get_run(
+        outcome["run_id"], auth_subject=account_id
+    )
+    if receipt["command_id"] != command_id:
+        raise HTTPException(status_code=503, detail="Lens receipt unavailable")
+    status = receipt["status"]
+    result = receipt.get("result_json") or {}
+    switched = result.get("body") or {}
+    if status == "blocked":
+        raise HTTPException(status_code=403, detail="Lens selection blocked by policy")
+    if status in {"queued", "running"}:
+        return JSONResponse(
+            {"run_id": receipt["run_id"], "status": status}, status_code=202
+        )
+    if result.get("status_code") in {403, 404}:
+        raise HTTPException(
+            status_code=result["status_code"], detail="Owned Lens unavailable"
+        )
+    if (
+        status != "completed"
+        or result.get("status_code") != 200
+        or not isinstance(switched, dict)
+        or switched.get("ok") is not True
+        or switched.get("active_profile_id") != body.profile_id
+        or not switched.get("active_profile_revision")
+    ):
+        raise HTTPException(status_code=409, detail="Lens switch did not complete")
+
+    state = chat_get_thread_profile(thread_id, request_user_scope=principal)
+    pin = state["profile"]
+    applied = (
+        state["ok"]
+        and pin.get("source") == "persona_profile_revision"
+        and pin.get("active_profile_id") == body.profile_id
+        and pin.get("active_profile_revision") == switched["active_profile_revision"]
+    )
+    return {
+        "run_id": receipt["run_id"],
+        "status": status,
+        "applied": applied,
+        "profile_id": body.profile_id,
+        "revision": switched["active_profile_revision"],
+    }
+
+
 @api_chat_router.get(
     "/projects/{project_id}/history/search",
     operation_id="history.search",
@@ -5865,7 +6053,7 @@ def api_chat_search_account_history(
     start: Optional[str] = Query(default=None, max_length=MAX_DATE_BOUND_CHARACTERS),
     end: Optional[str] = Query(default=None, max_length=MAX_DATE_BOUND_CHARACTERS),
     limit: int = Query(default=MAX_RETURNED_MATCHES, ge=1, le=MAX_RETURNED_MATCHES),
-    principal: RequestUserScope = Depends(_history_recall_principal),
+    principal: RequestUserScope = Depends(_authenticated_account_principal),
 ):
     """Search the authenticated account's native conversation history.
 

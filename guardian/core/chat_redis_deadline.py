@@ -25,6 +25,25 @@ from guardian.tasks.chat_deadline import (
     AcceptedChatTaskDeadlineExceeded,
 )
 
+_retry_end: ContextVar[float | None] = ContextVar(
+    "redis_assistant_retry_end", default=None
+)
+
+
+@contextmanager
+def redis_assistant_retry_cutoff(end: float):
+    """Narrow physical waits without replacing the accepted task's budget."""
+    budget = _budget.get()
+    if budget is None or budget.operation or not math.isfinite(end):
+        raise ValueError("Assistant retry requires an accepted task deadline")
+    inherited = _retry_end.get()
+    token = _retry_end.set(end if inherited is None else min(end, inherited))
+    try:
+        budget.remaining()
+        yield
+    finally:
+        _retry_end.reset(token)
+
 
 @dataclass
 class _Budget:
@@ -38,7 +57,8 @@ class _Budget:
     def remaining(self):
         if self.invalid:
             raise ValueError("accepted chat deadline snapshot is invalid")
-        remaining = (self.terminal_end if self.terminal else self.work_end) - time.monotonic()
+        now = time.monotonic()
+        remaining = (self.terminal_end if self.terminal else self.work_end) - now
         if remaining <= 0:
             if self.operation:
                 raise RedisTimeoutError("Redis operation deadline exceeded")
@@ -46,6 +66,11 @@ class _Budget:
             if self.terminal:
                 error.detail["message"] = "Accepted chat task terminal deadline exceeded."
             raise error
+        cutoff = _retry_end.get()
+        if cutoff is not None:
+            remaining = min(remaining, cutoff - now)
+            if remaining <= 0:
+                raise RedisTimeoutError("Assistant persistence retry cutoff expired")
         return remaining
 
     def sleep(self, seconds):
@@ -223,7 +248,6 @@ class _HandshakeSocket(_DeadlineSocket):
             self.sock.close()
             raise
         return remaining if self.policy_timeout is None else min(self.policy_timeout, remaining)
-
 
 
 _DNS_PROGRAM = """

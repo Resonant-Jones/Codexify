@@ -1,9 +1,10 @@
 import HelpAndLearning from "@/features/onboarding/HelpAndLearning";
+import AccountAppearancePanel from "./components/AccountAppearancePanel";
+import { accountPresentation, useAccountPresentation } from "./accountPresentation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import SegmentedThemeControl from "@/components/controls/SegmentedThemeControl";
 import { ThemeMode, ExtColors } from "@/types/ui";
 import { ChevronRight, ImagePlus } from "lucide-react";
@@ -27,9 +28,8 @@ import {
   getConnectionLogo,
   getConnectionMonogram,
 } from "@/features/connectors/connectorLogos";
-import ImprintReviewPanel from "@/features/settings/components/ImprintReviewPanel";
+import MyGuardianPanel from "./components/MyGuardianPanel";
 import PersonalFactsPanel from "@/features/settings/components/PersonalFactsPanel";
-import SystemPromptInspector from "@/features/settings/components/SystemPromptInspector";
 import FeedbackSettingsPanel from "@/features/settings/components/FeedbackSettingsPanel";
 import SettingsPanelDock from "@/features/settings/components/SettingsPanelDock";
 import SettingsPanelShell from "@/features/settings/components/SettingsPanelShell";
@@ -49,6 +49,7 @@ import {
   invokeTauriCommand,
   isTauriRuntime,
   openExternalUrl,
+  resolveApiUrl,
   resolveBackendUrl,
   saveDesktopConnectionSettings,
 } from "@/lib/runtimeConfig";
@@ -62,12 +63,12 @@ import {
   setRuntimeApiKey,
 } from "@/lib/api";
 import { SUPPORTED_PROFILE_ROUTE_LABELS } from "@/contracts/supportedProfileRoutes";
+import { downloadAsset, notifyAssetActionError } from "@/lib/assetActions";
 import { GuardianEventSource } from "@/lib/guardianEventSource";
 import { useRuntimeRouteCapabilities } from "@/lib/runtimeRouteCapabilities";
 import type { RuntimeConfig } from "@/lib/runtimeConfig";
 import {
   GLASS_TREATMENTS,
-  DEFAULT_GLASS_TREATMENT,
   type GlassTreatment,
 } from "@/theme/glassTreatment";
 
@@ -105,7 +106,7 @@ type SettingsTabDefinition = {
 const SETTINGS_TAB_DEFINITIONS: SettingsTabDefinition[] = [
   { value: "appearance", label: "Appearance" },
   { value: "feedback", label: "Feedback" },
-  { value: "system", label: "Imprint" },
+  { value: "system", label: "My Guardian" },
   { value: "connectors", label: "Connectors" },
   { value: "data", label: "Data" },
   { value: "connection", label: "Connection", requiresDesktop: true },
@@ -137,7 +138,7 @@ function normalizeSettingsTab(value: unknown): SettingsTab | null {
   if (!compact) return null;
   if (compact === "appearance") return "appearance";
   if (compact === "feedback") return "feedback";
-  if (compact === "system" || compact === "imprint") return "system";
+  if (compact === "system" || compact === "imprint" || compact === "myguardian") return "system";
   if (compact === "connectors") return "connectors";
   if (compact === "data") return "data";
   if (compact === "connection") return "connection";
@@ -319,7 +320,6 @@ export function SettingsView({
   guardianName,
   setGuardianName,
   userName,
-  setUserName,
   role,
   setRole,
   notes,
@@ -332,7 +332,6 @@ export function SettingsView({
   setFade,
   resolved,
   wallpaper,
-  setWallpaper,
   extColors,
   setExtColors,
   dashboardThreadRows,
@@ -347,6 +346,9 @@ export function SettingsView({
   glassTreatmentOverridden,
   onStartFeedbackConversation,
   onOpenConfigurationInspector,
+  threadId,
+  onOpenConversation,
+  onOpenLensEditor,
 }: {
   mode: ThemeMode;
   setMode: (m: ThemeMode) => void;
@@ -384,6 +386,9 @@ export function SettingsView({
   glassTreatmentEffective?: GlassTreatment;
   glassTreatmentOverridden?: boolean;
   onStartFeedbackConversation?: () => void;
+  threadId?: number;
+  onOpenConversation?: () => void;
+  onOpenLensEditor?: () => void;
   onOpenConfigurationInspector?: () => void;
 }) {
   const desktopMode = isTauriRuntime();
@@ -412,16 +417,15 @@ export function SettingsView({
   const [migrationStats, setMigrationStats] = useState<MigrationStats | null>(
     null
   );
-  const [name, setName] = useState(guardianName);
-  const [uName, setUName] = useState(userName);
-  const [uRole, setURole] = useState(role);
-  const [memo, setMemo] = useState(notes);
+  const accountAppearance = useAccountPresentation();
   const [desktopBackendBaseUrl, setDesktopBackendBaseUrl] = useState("");
   const [desktopShareBaseUrl, setDesktopShareBaseUrl] = useState("");
   const [desktopApiKeyInput, setDesktopApiKeyInput] = useState("");
   const [runtimeConfigSnapshot, setRuntimeConfigSnapshot] =
     useState<RuntimeConfig | null>(null);
   const [connectionBusy, setConnectionBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const privatePreview = import.meta.env.VITE_PRIVATE_PREVIEW === "true";
   const [connectionMessage, setConnectionMessage] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [importTaskId, setImportTaskId] = useState<string | null>(null);
@@ -437,12 +441,12 @@ export function SettingsView({
   const isImportTerminal = isTerminalStatus(importStatus);
   const shouldShowImportStatusPanel = importStatus !== "idle" && !importPanelHidden;
   const importElapsed = formatElapsed(importStartedAt, importNow);
-  const [localSaveMessage, setLocalSaveMessage] = useState<string | null>(null);
   const {
     ready: runtimeCapabilitiesReady,
     states: runtimeRouteStates,
   } = useRuntimeRouteCapabilities([
     SUPPORTED_PROFILE_ROUTE_LABELS.IMPRINT,
+    SUPPORTED_PROFILE_ROUTE_LABELS.SYSTEM_PROMPT,
     SUPPORTED_PROFILE_ROUTE_LABELS.CONNECTIONS,
     SUPPORTED_PROFILE_ROUTE_LABELS.CONNECTORS,
   ]);
@@ -475,13 +479,6 @@ export function SettingsView({
     }
     setImportPanelHidden(true);
   }
-  useEffect(() => setName(guardianName), [guardianName]);
-  useEffect(() => setUName(userName), [userName]);
-  useEffect(() => setURole(role), [role]);
-  useEffect(() => setMemo(notes), [notes]);
-  useEffect(() => {
-    setLocalSaveMessage(null);
-  }, [memo, name, uName, uRole]);
   useEffect(() => {
     persistSettingsTab(tab);
   }, [tab]);
@@ -782,14 +779,6 @@ export function SettingsView({
     }
   }, [desktopMode, tab]);
 
-  function handleSave() {
-    setGuardianName(name);
-    setUserName(uName);
-    setRole(uRole);
-    setNotes(memo);
-    setLocalSaveMessage("Saved locally.");
-  }
-
   const [fileLabel, setFileLabel] = useState<string>("");
   const [, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -799,23 +788,13 @@ export function SettingsView({
   function onUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files && e.target.files[0];
     if (!f) return;
+    e.currentTarget.value = "";
     setUploading(true);
     setFileLabel(f.name);
-    const rd = new FileReader();
-    rd.onload = () => {
-      const url = String(rd.result || "");
-      setWallpaper(url);
-      if (typeof window !== "undefined") {
-        // Mark that the user has uploaded a file at least once
-        localStorage.setItem("cfy.hasUserUpload", "true");
-      }
-      setUploading(false);
-    };
-    rd.onerror = () => setUploading(false);
-    rd.readAsDataURL(f);
+    void accountPresentation.uploadWallpaper(f, accountAppearance.epoch).finally(() => setUploading(false));
   }
   function clearWallpaper() {
-    setWallpaper(null);
+    void accountPresentation.uploadWallpaper(null, accountAppearance.epoch);
     setFileLabel("");
     if (fileRef.current) fileRef.current.value = "";
   }
@@ -918,6 +897,20 @@ export function SettingsView({
 
   async function handleDownloadExport() {
     if (typeof window === "undefined") return;
+    if (privatePreview) {
+      setExportBusy(true);
+      try {
+        await downloadAsset({
+          url: resolveApiUrl("/exports/account.zip"),
+          filename: "Codexify-Export.zip",
+        });
+      } catch {
+        notifyAssetActionError("download", "your account export. Please try again or contact Preview support.");
+      } finally {
+        setExportBusy(false);
+      }
+      return;
+    }
     const exportUrl = resolveBackendUrl("/exports/chatgpt.zip");
     if (desktopMode) {
       const opened = await openExternalUrl(exportUrl);
@@ -948,6 +941,8 @@ export function SettingsView({
     const scrollContainer = settingsScrollContainerRef.current;
     if (!scrollContainer) return;
     scrollContainer.scrollTop = tabScrollPositionsRef.current[tab] ?? 0;
+    // Keep the restored tab visible in the horizontally scrolling phone dock.
+    tabButtonRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);
 
   useEffect(() => {
@@ -1059,7 +1054,7 @@ export function SettingsView({
               className="flex min-h-full w-full min-w-0 flex-col gap-[var(--shell-gap)]"
               style={{ maxWidth: SETTINGS_DENSITY.contentMaxWidth }}
             >
-            <HelpAndLearning />
+            {tab !== "system" && <HelpAndLearning />}
             {tab === "system" && (
           <SettingsSectionCard
             data-testid="settings-system-surface"
@@ -1069,71 +1064,18 @@ export function SettingsView({
             aria-labelledby={getSettingsTabButtonId("system")}
             className="space-y-[var(--shell-gap)]"
           >
-            <div
-              className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border p-[var(--card-pad)]"
-              style={{
-                borderColor: "var(--panel-border)",
-                background: "color-mix(in srgb, var(--panel-bg) 92%, transparent)",
-              }}
-            >
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-semibold" style={SETTINGS_DENSITY.sectionTitle}>Local Preview</div>
-                <p className="text-xs leading-5" style={{ color: "var(--muted)" }}>
-                  These values are local preview context only. The backend proposal
-                  truth is generated and reviewed in the Imprint workspace below.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 gap-[var(--radius-micro)] sm:grid-cols-2">
-                <div className="space-y-[calc(var(--radius-micro)/2)]">
-                  <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Guardian Nickname</div>
-                  <Input value={name} onChange={(e) => setName(e.target.value)} className="w-48 h-8 text-xs" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-                </div>
-                <div className="space-y-[calc(var(--radius-micro)/2)]">
-                  <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>User Nickname</div>
-                  <Input value={uName} onChange={(e) => setUName(e.target.value)} className="w-48 h-8 text-xs" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-                </div>
-                <div className="space-y-[calc(var(--radius-micro)/2)] sm:col-span-2">
-                  <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Occupation / Role</div>
-                  <Input value={uRole} onChange={(e) => setURole(e.target.value)} className="h-9" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-                </div>
-              </div>
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Notes</div>
-                <Textarea value={memo} onChange={(e) => setMemo(e.target.value)} rows={4} className="w-full" style={{ color: "var(--text)", background: "transparent", borderColor: "var(--panel-border)" }} />
-              </div>
-              <div className="flex items-center gap-[calc(var(--radius-micro)/2)]">
-                <Button
-                  type="button"
-                  onClick={handleSave}
-                  className="rounded-[var(--tile-radius,19px)]"
-                >
-                  Save
-                </Button>
-                {localSaveMessage ? (
-                  <span className="text-xs" style={{ color: "var(--muted)" }}>
-                    {localSaveMessage}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-
-            <SettingsSectionCard
-              data-testid="imprint-workspace"
-              data-layout-span="full"
-              className="space-y-[var(--shell-gap)]"
-            >
-              <div className="space-y-[calc(var(--radius-micro)/2)]">
-                <div className="text-sm font-semibold" style={SETTINGS_DENSITY.sectionTitle}>Imprint Workspace</div>
-                <p className="text-xs leading-5" style={{ color: "var(--muted)" }}>
-                  Generate Proposal uses the backend authority path. Review, edit,
-                  and inspect the returned proposal through the mounted panels.
-                </p>
-              </div>
-              <ImprintReviewPanel />
-              <SystemPromptInspector />
-            </SettingsSectionCard>
+            <MyGuardianPanel
+              guardianName={guardianName} role={role} notes={notes}
+              setGuardianName={setGuardianName} setRole={setRole} setNotes={setNotes}
+              imprintRoute={imprintCapability}
+              inspectorRoute={runtimeRouteStates.system_prompt ?? "unknown"}
+              threadId={threadId} onOpenConversation={onOpenConversation}
+              onOpenLensEditor={onOpenLensEditor}
+            />
           </SettingsSectionCard>
         )}
+
+        {tab === "system" && <HelpAndLearning />}
 
         {tab === "appearance" && (
           <SettingsSectionCard
@@ -1145,6 +1087,7 @@ export function SettingsView({
             className="flex min-w-0 flex-1 flex-col justify-start"
           >
             <style>{SETTINGS_APPEARANCE_GRID_LAYOUT_RULES}</style>
+            <AccountAppearancePanel />
             <div
               data-testid="settings-appearance-grid"
               data-layout-columns="responsive-two-column"
@@ -1156,13 +1099,13 @@ export function SettingsView({
               data-layout-span="column"
               className="min-w-0 space-y-[var(--shell-gap)]"
             >
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>Theme</div>
               <SegmentedThemeControl mode={mode} onChange={setMode} />
               <div className="text-xs" style={{ color: "var(--muted)" }}>Resolved: {resolved}</div>
-            </div>
+            </fieldset>
 
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || (accountAppearance.saving && !accountAppearance.wallpaperPending)} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>Wallpaper</div>
               <div className="flex items-center gap-2">
                 <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onUpload} />
@@ -1170,16 +1113,16 @@ export function SettingsView({
                   <ImagePlus className="h-4 w-4" />
                   Choose Image
                 </Button>
-                {wallpaper && (
+                {(wallpaper || accountAppearance.wallpaperPending) && (
                   <Button type="button" variant="ghost" className="rounded-[var(--tile-radius,19px)]" onClick={clearWallpaper}>
                     Clear
                   </Button>
                 )}
                 <span className="text-xs" style={{ color: "var(--muted)" }}>{fileLabel}</span>
               </div>
-            </div>
+            </fieldset>
 
-            <div className="space-y-[calc(var(--radius-micro)/2)]">
+            <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>System Accent</div>
               <p className="text-xs" style={{ color: "var(--muted)" }}>
                 Primary interface accent and base scene color when no wallpaper is active.
@@ -1191,7 +1134,7 @@ export function SettingsView({
                 aria-label="System Accent"
                 className="color-swatch"
               />
-            </div>
+            </fieldset>
 
             </div>
             <div
@@ -1199,7 +1142,8 @@ export function SettingsView({
               data-layout-span="column"
               className="min-w-0 space-y-[var(--shell-gap)]"
             >
-            <div
+            <fieldset
+              disabled={!accountAppearance.ready || accountAppearance.saving}
               className="space-y-[calc(var(--radius-micro)/2)]"
               data-testid="material-controls-section"
             >
@@ -1379,7 +1323,7 @@ export function SettingsView({
                   in Light mode.
                 </p>
               </div>
-            </div>
+            </fieldset>
 
             <div className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>Feed Layout</div>
@@ -1387,7 +1331,7 @@ export function SettingsView({
                 <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
                   <div className="space-y-[calc(var(--radius-micro)/4)]">
                     <div className="text-sm font-medium" style={SETTINGS_DENSITY.sectionTitle}>Recent thread rows</div>
-                    <p className="text-xs" style={{ color: "var(--muted)" }}>Controls the 2 × N grid for Recent Threads.</p>
+                    <p className="text-xs" style={{ color: "var(--muted)" }}>Controls the 2 × N grid for Recent Threads. Saved for this interface.</p>
                   </div>
                   <span className="text-xs font-semibold" style={{ color: "var(--text)" }}>
                     {dashboardThreadRows} {dashboardThreadRows === 1 ? "row" : "rows"}
@@ -1478,7 +1422,8 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    <div
+                    <fieldset
+                      disabled={!accountAppearance.ready || accountAppearance.saving}
                       className="space-y-[calc(var(--radius-micro)/2)]"
                       data-testid="background-treatment-section"
                     >
@@ -1542,7 +1487,7 @@ export function SettingsView({
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </fieldset>
                   </>
                 )}
               </div>
@@ -1750,9 +1695,12 @@ export function SettingsView({
                   type="button"
                   variant="ghost"
                   onClick={handleDownloadExport}
+                  disabled={exportBusy}
                   className="rounded-[var(--tile-radius,19px)] w-full"
                 >
-                  Download Codexify ZIP export
+                  {exportBusy ? "Preparing export…" : privatePreview
+                    ? "Download full account export (ZIP)"
+                    : "Download Codexify ZIP export"}
                 </Button>
               </div>
 

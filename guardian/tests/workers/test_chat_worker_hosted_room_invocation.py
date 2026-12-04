@@ -445,7 +445,23 @@ def test_worker_emits_bounded_failure_code_for_invalid_invocation(monkeypatch):
     )
     monkeypatch.setattr(chat_worker, "dependencies", SimpleNamespace(chatlog_db=None))
 
-    chat_worker._run_chat_task(_task())
+    # This unit test exercises failure projection. Supply its accepted attempt
+    # explicitly; the database-backed worker tests cover durable arbitration.
+    task = _task()
+    monkeypatch.setattr(
+        chat_worker,
+        "_read_attempt_for_worker",
+        lambda _: {
+            "request_id": task.request_id,
+            "backend_task_id": task.task_id,
+            "thread_id": task.thread_id,
+            "turn_id": task.turn_id,
+        },
+    )
+    monkeypatch.setattr(
+        chat_worker, "_record_chat_completion_attempt_terminal", lambda *_: True
+    )
+    chat_worker._run_chat_task(task)
 
     failed = next(payload for event, payload in published if event == "task.failed")
     assert failed["failure_code"] == "hosted_room_actor_inactive"

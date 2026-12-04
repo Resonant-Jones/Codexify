@@ -1,0 +1,20 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scout-list-threads"
+        android:shortcutShortLabel="@string/shortcut_short_list"
+        android:shortcutLongLabel="@string/shortcut_list">
+        <intent
+            android:action="ai.resonantconstructs.codexify.scout.LIST_THREADS"
+            android:targetPackage="ai.resonantconstructs.codexify.scout"
+            android:targetClass="ai.resonantconstructs.codexify.scout.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scout-create-thread"
+        android:shortcutShortLabel="@string/shortcut_short_create"
+        android:shortcutLongLabel="@string/shortcut_create">
+        <intent
+            android:action="ai.resonantconstructs.codexify.scout.CREATE_THREAD"
+            android:targetPackage="ai.resonantconstructs.codexify.scout"
+            android:targetClass="ai.resonantconstructs.codexify.scout.MainActivity" />
+    </shortcut>
+</shortcuts>

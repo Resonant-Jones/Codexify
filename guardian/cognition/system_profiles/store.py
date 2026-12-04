@@ -12,11 +12,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from guardian.cognition.system_profiles.manifest import (
-    PersonaProfileManifest,
+    ManifestRevision,
+    ManifestWrite,
     PersonaProfileManifestWrite,
+    PersonaProfileManifestWriteV2,
     assign_manifest_revision,
     authored_manifest_dict,
     build_legacy_manifest,
+    manifest_revisions,
+    manifest_writes,
+    model_projection,
     persisted_manifest_dict,
 )
 from guardian.core.dependencies import get_database_dsn
@@ -37,11 +42,11 @@ class StoredPersonaProfile:
     id: str
     name: str
     system_prompt: str
-    model_provider: str
-    model_id: str
-    temperature: float
+    model_provider: str | None
+    model_id: str | None
+    temperature: float | None
     current_revision: int
-    manifest: PersonaProfileManifest
+    manifest: ManifestRevision
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -98,13 +103,11 @@ def _normalize_temperature(value: Any) -> float:
 
 
 def _validate_manifest_write(
-    manifest: PersonaProfileManifestWrite | dict[str, Any],
-) -> PersonaProfileManifestWrite:
+    manifest: ManifestWrite | dict[str, Any],
+) -> ManifestWrite:
     if isinstance(manifest, PersonaProfileManifestWrite):
-        return PersonaProfileManifestWrite.model_validate(
-            manifest.model_dump(mode="python", by_alias=True, exclude_none=True)
-        )
-    return PersonaProfileManifestWrite.model_validate(manifest)
+        manifest = manifest.model_dump(mode="python", by_alias=True, exclude_none=True)
+    return manifest_writes.validate_python(manifest)
 
 
 def _legacy_manifest(
@@ -158,7 +161,7 @@ def _snapshot(
     profile: PersonaProfile,
     revision: PersonaProfileRevision,
 ) -> StoredPersonaProfile:
-    manifest = PersonaProfileManifest.model_validate(revision.manifest_json)
+    manifest = manifest_revisions.validate_python(revision.manifest_json)
     if (
         manifest.profile_identity != profile.id
         or manifest.revision != profile.current_revision
@@ -171,7 +174,7 @@ def _snapshot(
         system_prompt=profile.system_prompt,
         model_provider=profile.model_provider,
         model_id=profile.model_id,
-        temperature=float(profile.temperature),
+        temperature=profile.temperature,
         current_revision=profile.current_revision,
         manifest=manifest,
         created_at=profile.created_at,
@@ -179,15 +182,37 @@ def _snapshot(
     )
 
 
+def _commit_revision(
+    session: Session,
+    profile: PersonaProfile,
+    revision: PersonaProfileRevision,
+    conflict: str,
+) -> StoredPersonaProfile:
+    try:
+        session.flush()
+        # Capture this writer's acknowledgement before releasing its profile lock.
+        result = _snapshot(profile, revision)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if (
+            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            == "lens_recovery_v1_writes"
+        ):
+            raise ValueError("persona_profile_writes_suspended") from exc
+        raise ValueError(conflict) from exc
+    return result
+
+
 def _apply_projection(
     profile: PersonaProfile,
-    manifest: PersonaProfileManifestWrite,
+    manifest: ManifestWrite,
 ) -> None:
     profile.name = manifest.identity.name
     profile.system_prompt = manifest.prompt.system_prompt
-    profile.model_provider = manifest.model.provider
-    profile.model_id = manifest.model.model
-    profile.temperature = manifest.model.temperature
+    profile.model_provider, profile.model_id, profile.temperature = model_projection(
+        manifest
+    )
 
 
 def _current_profile_statement(account_id: str, profile_id: str | None = None):
@@ -278,7 +303,7 @@ def get_current_persona_profile_manifest(
     profile_id: str,
     *,
     account_id: str,
-) -> PersonaProfileManifest | None:
+) -> ManifestRevision | None:
     """Read the account-scoped current immutable manifest."""
     profile = get_persona_profile_by_id(profile_id, account_id=account_id)
     return profile.manifest if profile is not None else None
@@ -289,7 +314,7 @@ def get_persona_profile_revision_manifest(
     *,
     account_id: str,
     revision: int,
-) -> PersonaProfileManifest | None:
+) -> ManifestRevision | None:
     """Read one validated immutable revision through its account binding.
 
     The current pointer and its compatibility projection are deliberately not
@@ -315,7 +340,7 @@ def get_persona_profile_revision_manifest(
         )
         if row is None:
             return None
-        manifest = PersonaProfileManifest.model_validate(row.manifest_json)
+        manifest = manifest_revisions.validate_python(row.manifest_json)
         if (
             manifest.profile_identity != cleaned_profile_id
             or manifest.revision != revision
@@ -328,7 +353,7 @@ def get_persona_profile_revision_manifest(
 def create_persona_profile(
     *,
     account_id: str,
-    manifest: PersonaProfileManifestWrite | dict[str, Any] | None = None,
+    manifest: ManifestWrite | dict[str, Any] | None = None,
     profile_id: str | None = None,
     name: str | None = None,
     system_prompt: str | None = None,
@@ -375,15 +400,11 @@ def create_persona_profile(
 
         profile = PersonaProfile(
             id=cleaned_profile_id,
-            name=write_manifest.identity.name,
-            system_prompt=write_manifest.prompt.system_prompt,
-            model_provider=write_manifest.model.provider,
-            model_id=write_manifest.model.model,
-            temperature=write_manifest.model.temperature,
             current_revision=1,
             created_at=now,
             updated_at=now,
         )
+        _apply_projection(profile, write_manifest)
         binding = PersonaProfileBinding(
             profile_id=cleaned_profile_id,
             owner_account_id=cleaned_account_id,
@@ -398,17 +419,11 @@ def create_persona_profile(
             created_at=now,
         )
         session.add_all([profile, binding, revision])
-        try:
-            session.commit()
-        except IntegrityError as exc:
-            session.rollback()
-            raise ValueError("persona_profile_conflict") from exc
-        session.refresh(profile)
-        return _snapshot(profile, revision)
+        return _commit_revision(session, profile, revision, "persona_profile_conflict")
 
 
 def _apply_legacy_patch(
-    current: PersonaProfileManifest,
+    current: ManifestRevision,
     *,
     name: str | None,
     system_prompt: str | None,
@@ -446,7 +461,8 @@ def update_persona_profile(
     profile_id: str,
     *,
     account_id: str,
-    manifest: PersonaProfileManifestWrite | dict[str, Any] | None = None,
+    expected_revision: int | None = None,
+    manifest: ManifestWrite | dict[str, Any] | None = None,
     name: str | None = None,
     system_prompt: str | None = None,
     model_provider: str | None = None,
@@ -489,14 +505,26 @@ def update_persona_profile(
             raise ValueError(f"persona_profile_not_found:{cleaned_profile_id}")
 
         current_revision_row = _revision_row(session, profile)
-        current_manifest = PersonaProfileManifest.model_validate(
+        current_manifest = manifest_revisions.validate_python(
             current_revision_row.manifest_json
         )
+        if expected_revision is not None and (
+            type(expected_revision) is not int
+            or expected_revision != profile.current_revision
+        ):
+            raise ValueError("persona_profile_revision_conflict")
         if manifest is not None:
             write_manifest = _validate_manifest_write(manifest)
+            if isinstance(write_manifest, PersonaProfileManifestWriteV2):
+                if expected_revision is None:
+                    raise ValueError("persona_profile_expected_revision_required")
+            elif isinstance(current_manifest, PersonaProfileManifestWriteV2):
+                raise ValueError("persona_profile_v2_manifest_required")
             if write_manifest.profile_identity != cleaned_profile_id:
                 raise ValueError("persona_profile_identity_mismatch")
         else:
+            if isinstance(current_manifest, PersonaProfileManifestWriteV2):
+                raise ValueError("persona_profile_v2_manifest_required")
             write_manifest = _apply_legacy_patch(
                 current_manifest,
                 name=name,
@@ -528,13 +556,9 @@ def update_persona_profile(
         profile.current_revision = next_revision
         profile.updated_at = now
         session.add_all([profile, revision])
-        try:
-            session.commit()
-        except IntegrityError as exc:
-            session.rollback()
-            raise ValueError("persona_profile_revision_conflict") from exc
-        session.refresh(profile)
-        return _snapshot(profile, revision)
+        return _commit_revision(
+            session, profile, revision, "persona_profile_revision_conflict"
+        )
 
 
 __all__ = [

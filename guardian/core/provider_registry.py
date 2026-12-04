@@ -329,6 +329,14 @@ _MODEL_INDEX_TEXT_INPUT_HINTS = (
 )
 _DEFAULT_GROQ_MODEL_INDEX_BASE = "https://api.groq.com/openai/v1"
 
+_OPENAI_GPT6_LABELS = {
+    "gpt-6-luna": "GPT-6 Luna",
+    "gpt-6.1-terra": "GPT-6.1 Terra",
+    "gpt-6-sol": "GPT-6 Sol",
+    "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+}
+
 _STATIC_PROVIDER_MODELS: dict[str, tuple[dict[str, Any], ...]] = {
     "openai": (
         {
@@ -560,6 +568,17 @@ def normalize_model_id(model_id: str | None) -> str:
     return normalized
 
 
+def is_openai_gpt6_model(model_id: str) -> bool:
+    normalized = normalize_model_id(model_id).lower()
+    return normalized == "gpt-6" or normalized.startswith(("gpt-6-", "gpt-6."))
+
+
+def configured_openai_gpt6_models(settings: Settings) -> tuple[str, ...]:
+    raw = getattr(settings, "OPENAI_GPT6_MODELS", "") or ""
+    configured = {model.strip().lower() for model in raw.split(",")}
+    return tuple(model for model in _OPENAI_GPT6_LABELS if model in configured)
+
+
 def _provider_governance_rule(
     provider_id: str | None,
 ) -> ProviderGovernanceRule | None:
@@ -655,6 +674,10 @@ def default_model_for_provider(provider_id: str, settings: Settings) -> str:
 
     for candidate in candidates:
         normalized = normalize_model_id(candidate)
+        if provider == "openai" and is_openai_gpt6_model(normalized):
+            if normalized.lower() in configured_openai_gpt6_models(settings):
+                return normalized.lower()
+            continue
         if normalized:
             return normalized
     return ""
@@ -1537,6 +1560,19 @@ def _static_provider_models(
         _normalize_model_descriptor(dict(item))
         for item in _STATIC_PROVIDER_MODELS.get(provider, ())
     ]
+    if provider == "openai":
+        static_models.extend(
+            _normalize_model_descriptor(
+                {
+                    "id": model,
+                    "displayName": _OPENAI_GPT6_LABELS[model],
+                    "supports_chat": True,
+                    "supports_text_input": True,
+                    "model_kind": "chat",
+                }
+            )
+            for model in configured_openai_gpt6_models(settings)
+        )
     default_model = default_model_for_provider(provider, settings)
     existing_ids = {
         str(item.get("id") or "").strip()
@@ -1852,6 +1888,7 @@ def validate_provider_model_selection(
     model_id: str | None,
     settings: Settings,
     local_model_ids: Iterable[str] | None = None,
+    require_available_inventory: bool = False,
 ) -> tuple[bool, str | None]:
     provider = normalize_provider(provider_id)
     capability = resolve_provider_capability(provider, settings)
@@ -1859,6 +1896,11 @@ def validate_provider_model_selection(
         return False, str(capability["disabled_reason"] or "Provider unavailable")
 
     model = normalize_model_id(model_id)
+    if require_available_inventory and (
+        not capability["authorized"]
+        or capability["model_index"]["state"] != "available"
+    ):
+        return False, "Provider requires an available discovered chat model"
     if not model:
         if capability["default_model"]:
             return True, None

@@ -12,7 +12,7 @@ import {
 } from "@/lib/assetActions";
 import { useRenderableMediaSrc } from "@/hooks/useRenderableMediaSrc";
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
-import { setWallpaperPreference } from "@/lib/wallpaperPreference";
+import { captureWallpaperSourceAction } from "@/features/settings/accountPresentation";
 import TileShell, { type TileShellSizeVariant } from "@/components/surface/TileShell";
 import "./media.css";
 
@@ -24,6 +24,7 @@ type MediaTileProps = {
   onOpen?: () => void;
   onDeleted?: () => void;
   sizeVariant?: TileShellSizeVariant;
+  fillCell?: boolean;
 };
 
 export function MediaTile({
@@ -34,6 +35,7 @@ export function MediaTile({
   onOpen,
   onDeleted,
   sizeVariant = "gallery-image",
+  fillCell = false,
 }: MediaTileProps) {
   const resolvedSrc = React.useMemo(() => normalizeMediaUrl(src), [src]);
   const renderableSrc = useRenderableMediaSrc(src);
@@ -43,6 +45,11 @@ export function MediaTile({
   React.useEffect(() => {
     setHasLoadError(false);
   }, [renderableSrc.src]);
+
+  const wallpaperAction = React.useRef<() => void>(() => {});
+  const captureWallpaperAction = React.useCallback(() => {
+    wallpaperAction.current = captureWallpaperSourceAction(resolvedSrc);
+  }, [resolvedSrc]);
 
   const canDownload = !!resolvedSrc;
   const canDelete = typeof assetId === "string" && assetId.trim().length > 0;
@@ -76,7 +83,7 @@ export function MediaTile({
       {
         label: "Set as wallpaper",
         onSelect: () => {
-          setWallpaperPreference(resolvedSrc);
+          wallpaperAction.current();
         },
       },
       ...(canDownload
@@ -86,7 +93,7 @@ export function MediaTile({
         ? [{ label: "Delete", onSelect: handleDelete, destructive: true }]
         : []),
     ],
-    [canDelete, canDownload, handleDelete, handleDownload, resolvedSrc]
+    [canDelete, canDownload, handleDelete, handleDownload]
   );
 
   if (isDeleted) return null;
@@ -101,6 +108,7 @@ export function MediaTile({
       src={renderableSrc.src}
       alt={alt ?? ""}
       loading="lazy"
+      decoding={fillCell ? "async" : undefined}
       onError={() => setHasLoadError(true)}
     />
   ) : (
@@ -111,6 +119,10 @@ export function MediaTile({
     </div>
   );
 
+  const tileStyle: React.CSSProperties = fillCell
+    ? { padding: 0, width: "100%", height: "100%", minWidth: 0, minHeight: 0 }
+    : { padding: 0 };
+
   if (onOpen) {
     return (
       <TileShell
@@ -118,11 +130,12 @@ export function MediaTile({
         type="button"
         sizeVariant={sizeVariant}
         className="codexifyMediaTile"
+        onContextMenu={captureWallpaperAction}
         contextMenuItems={contextMenuItems}
         contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
         onClick={onOpen}
         aria-label={alt ?? `Open media ${id}`}
-        style={{ padding: 0 }}
+        style={tileStyle}
       >
         {content}
       </TileShell>
@@ -133,10 +146,11 @@ export function MediaTile({
     <TileShell
       sizeVariant={sizeVariant}
       className="codexifyMediaTile"
+      onContextMenu={captureWallpaperAction}
       contextMenuItems={contextMenuItems}
       contextMenuLabel={`${alt ?? `Media ${id}`} actions`}
       aria-label={alt ?? `Open media ${id}`}
-      style={{ padding: 0 }}
+      style={tileStyle}
     >
       {content}
     </TileShell>

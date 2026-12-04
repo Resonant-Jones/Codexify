@@ -2,6 +2,8 @@ import api from "@/lib/api";
 
 export const PERSONA_PROFILE_API_VERSION = "codexify.persona/v1" as const;
 
+export const PERSONA_PROFILE_API_V2 = "codexify.persona/v2" as const;
+
 export type PersonaProfileIdentity = {
   name: string;
   description?: string | null;
@@ -13,13 +15,24 @@ export type PersonaProfilePrompt = {
   directives?: string | null;
 };
 
-export type PersonaProfileModel = {
+export type ExplicitProfileModel = {
+  intent?: "EXPLICIT";
   provider: string;
   model: string;
   temperature: number;
   topK?: number | null;
   topP?: number | null;
   maxTokens?: number | null;
+};
+
+export type PersonaProfileModel = ExplicitProfileModel | {
+  intent: "INHERIT";
+  provider?: never;
+  model?: never;
+  temperature?: never;
+  topK?: never;
+  topP?: never;
+  maxTokens?: never;
 };
 
 export type PersonaProfileVoice = {
@@ -54,7 +67,7 @@ export type PersonaProfileRetrieval = {
 };
 
 export type PersonaProfileManifestWrite = {
-  apiVersion: typeof PERSONA_PROFILE_API_VERSION;
+  apiVersion: typeof PERSONA_PROFILE_API_VERSION | typeof PERSONA_PROFILE_API_V2;
   profileIdentity: string;
   identity: PersonaProfileIdentity;
   prompt: PersonaProfilePrompt;
@@ -72,9 +85,9 @@ export type PersonaStudioBackendProfile = {
   id: string;
   name: string;
   system_prompt: string;
-  model_provider: string;
-  model_id: string;
-  temperature: number;
+  model_provider: string | null;
+  model_id: string | null;
+  temperature: number | null;
   api_version: string;
   current_revision: number;
   manifest: PersonaProfileManifest;
@@ -108,7 +121,7 @@ export type PersonaStudioProfileCreateBody =
 
 export type PersonaStudioProfileUpdateBody =
   | PersonaStudioLegacyProfilePatchBody
-  | PersonaStudioManifestWriteBody;
+  | (PersonaStudioManifestWriteBody & { expected_revision?: number });
 
 type PersonaStudioProfileListResponse = {
   ok?: boolean;
@@ -137,6 +150,34 @@ function requireNonEmptyString(value: unknown, errorCode: string): string {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+export function parseProfileModel(version: unknown, value: unknown, allowIncompleteDraft = false): PersonaProfileModel {
+  if (version !== PERSONA_PROFILE_API_VERSION && version !== PERSONA_PROFILE_API_V2) {
+    throw new Error("persona_profile_manifest_api_version_unsupported");
+  }
+  if (!isRecord(value)) throw new Error("persona_profile_model_invalid");
+  const keys = Object.keys(value);
+  if (version === PERSONA_PROFILE_API_V2 && value.intent === "INHERIT" && keys.length === 1) {
+    return { intent: "INHERIT" };
+  }
+  const allowed = ["provider", "model", "temperature", "topK", "topP", "maxTokens"];
+  if (version === PERSONA_PROFILE_API_V2) {
+    if (value.intent !== "EXPLICIT") throw new Error("persona_profile_model_intent_invalid");
+    allowed.push("intent");
+  }
+  if (keys.some(key => !allowed.includes(key)) ||
+      typeof value.provider !== "string" || (!allowIncompleteDraft && !value.provider.trim()) ||
+      typeof value.model !== "string" || (!allowIncompleteDraft && !value.model.trim()) ||
+      typeof value.temperature !== "number" || !Number.isFinite(value.temperature) ||
+      value.temperature < 0 || value.temperature > 2 ||
+      (value.topK != null && !isPositiveInteger(value.topK)) ||
+      (value.maxTokens != null && !isPositiveInteger(value.maxTokens)) ||
+      (value.topP != null && (typeof value.topP !== "number" || !Number.isFinite(value.topP) ||
+        value.topP < 0 || value.topP > 1))) {
+    throw new Error("persona_profile_model_invalid");
+  }
+  return { ...value } as ExplicitProfileModel;
 }
 
 function validateManifestCoherence(
@@ -172,17 +213,24 @@ function validateManifestCoherence(
   if (manifest.apiVersion !== profileApiVersion) {
     throw new Error("persona_profile_api_version_mismatch");
   }
-  if (manifest.apiVersion !== PERSONA_PROFILE_API_VERSION) {
+  if (manifest.apiVersion !== PERSONA_PROFILE_API_VERSION && manifest.apiVersion !== PERSONA_PROFILE_API_V2) {
     throw new Error("persona_profile_manifest_api_version_unsupported");
   }
   if (
     !isRecord(manifest.identity) ||
     !isRecord(manifest.prompt) ||
-    !isRecord(manifest.model)
+    !isRecord(manifest.model) ||
+    typeof manifest.prompt.systemPrompt !== "string" ||
+    typeof manifest.identity.name !== "string"
   ) {
     throw new Error("persona_profile_manifest_invalid");
   }
 
+  const model = parseProfileModel(manifest.apiVersion, manifest.model);
+  if (model.intent === "INHERIT" &&
+      [profile.model_provider, profile.model_id, profile.temperature].some(value => value != null)) {
+    throw new Error("persona_profile_model_projection_mismatch");
+  }
   return manifest as unknown as PersonaProfileManifest;
 }
 
@@ -200,11 +248,9 @@ function normalizeBackendProfile(
     id: id.trim(),
     name: String(profile.name ?? "").trim(),
     system_prompt: String(profile.system_prompt ?? ""),
-    model_provider: String(profile.model_provider ?? "")
-      .trim()
-      .toLowerCase(),
-    model_id: String(profile.model_id ?? "").trim(),
-    temperature: Number(profile.temperature ?? 0),
+    model_provider: manifest.model.provider ?? null,
+    model_id: manifest.model.model ?? null,
+    temperature: manifest.model.temperature ?? null,
     api_version: String(profile.api_version),
     current_revision: profile.current_revision as number,
     manifest,
@@ -240,14 +286,7 @@ function serializeManifestWrite(
   copyOptionalProperty(prompt, manifest.prompt, "styleNotes");
   copyOptionalProperty(prompt, manifest.prompt, "directives");
 
-  const model: PersonaProfileModel = {
-    provider: manifest.model.provider,
-    model: manifest.model.model,
-    temperature: manifest.model.temperature,
-  };
-  copyOptionalProperty(model, manifest.model, "topK");
-  copyOptionalProperty(model, manifest.model, "topP");
-  copyOptionalProperty(model, manifest.model, "maxTokens");
+  const model = parseProfileModel(manifest.apiVersion, manifest.model);
 
   const payload: PersonaProfileManifestWrite = {
     apiVersion: manifest.apiVersion,
@@ -351,7 +390,13 @@ function serializeUpdateBody(
   body: PersonaStudioProfileUpdateBody
 ): PersonaStudioProfileUpdateBody {
   if (isRecord(body) && hasOwn(body, "manifest")) {
-    return serializeManifestBody(body, UPDATE_LEGACY_KEYS);
+    const payload = serializeManifestBody(body, UPDATE_LEGACY_KEYS);
+    const base = "expected_revision" in body ? body.expected_revision : undefined;
+    if (base !== undefined || payload.manifest.apiVersion === PERSONA_PROFILE_API_V2) {
+      if (!isPositiveInteger(base)) throw new Error("persona_profile_expected_revision_required");
+      return { ...payload, expected_revision: base };
+    }
+    return payload;
   }
   return body;
 }
@@ -363,9 +408,6 @@ export async function fetchPersonaProfiles(): Promise<
     "/api/persona-profiles"
   );
   const profiles = response.data?.profiles;
-  if (profiles == null) {
-    return [];
-  }
   if (!Array.isArray(profiles)) {
     throw new Error("persona_profile_list_invalid");
   }
@@ -400,4 +442,40 @@ export async function updatePersonaProfile(
     serializeUpdateBody(body)
   );
   return normalizeBackendProfile(response.data?.profile ?? null);
+}
+
+/** Read only the resolved pin metadata needed by Settings. */
+export async function fetchConversationLens(threadId: number) {
+  const { data } = await api.get(`/api/chat/${threadId}/profile`);
+  const profile = data?.profile;
+  if (data?.ok !== true || data.thread_id !== threadId || !isRecord(profile)) {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  const selectable = data.lens_selection_available === true;
+  if (profile.source === "persona_profile_revision") {
+    if (!isPositiveInteger(profile.active_profile_revision)) throw new Error("Missing selected Lens revision");
+    return {
+      selectable,
+      canonical: true,
+      id: requireNonEmptyString(profile.active_profile_id, "Missing selected Lens ID"),
+      revision: profile.active_profile_revision,
+    };
+  }
+  if (!["default", "catalog", "flow_override", "catalog+flow_override"].includes(String(profile.source))) {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  return { selectable, canonical: false, id: null, revision: null };
+}
+
+export async function selectConversationLens(threadId: number, profileId: string, attemptId: string) {
+  const { data } = await api.post(`/api/chat/${threadId}/lens-selection`, {
+    profile_id: profileId,
+    attempt_id: attemptId,
+  });
+  if (data?.status === "queued" || data?.status === "running") return null;
+  if (data?.status !== "completed" || !data.run_id || data.profile_id !== profileId ||
+      !isPositiveInteger(data.revision) || typeof data.applied !== "boolean") {
+    throw new Error("Conversation selection could not be verified.");
+  }
+  return { applied: data.applied, revision: data.revision };
 }

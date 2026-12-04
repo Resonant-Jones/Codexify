@@ -1,0 +1,4 @@
+<resources>
+    <!-- The dominant background color of the supplied Codexify app icon. -->
+    <color name="scout_launcher_background">#0D0D0D</color>
+</resources>

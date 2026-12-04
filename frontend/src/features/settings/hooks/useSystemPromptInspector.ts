@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   fetchSystemPromptInspectorSnapshot,
+  settingsRequestError,
   type SystemPromptInspectorContext,
   type SystemPromptInspectorLayerState,
   type SystemPromptInspectorSnapshot,
@@ -28,30 +29,8 @@ export type UseSystemPromptInspectorResult = {
   snapshot: SystemPromptInspectorSnapshot | null;
 };
 
-function getErrorMessage(error: unknown): string {
-  if (
-    error &&
-    typeof error === "object" &&
-    "response" in error &&
-    error.response &&
-    typeof error.response === "object" &&
-    "data" in error.response
-  ) {
-    const response = error.response as { data?: { detail?: unknown; error?: unknown } };
-    if (typeof response.data?.detail === "string" && response.data.detail.trim()) {
-      return response.data.detail;
-    }
-    if (typeof response.data?.error === "string" && response.data.error.trim()) {
-      return response.data.error;
-    }
-  }
-
-  if (error instanceof Error && error.message.trim()) {
-    return error.message;
-  }
-
-  return "Failed to load system prompt inspector.";
-}
+// Settings can replace the entire optional surface when its initial read fails.
+export const DiagnosticLoadFailure = createContext<((message: string) => void) | null>(null);
 
 function findSegment(
   snapshot: SystemPromptInspectorSnapshot | null,
@@ -164,7 +143,7 @@ function buildLayers(
       key: "base",
       metadata: baseMetadata,
       presence: resolveLayerPresence(snapshot, "base"),
-      title: "Base system layer",
+      title: "Guardian role",
     },
     {
       description:
@@ -173,16 +152,16 @@ function buildLayers(
       key: "depthMode",
       metadata: [],
       presence: "unavailable",
-      title: "Depth / mode layer",
+      title: "Request-time configuration",
     },
     {
       description:
-        "Persona contributes user-facing voice and style when it is resolved into the prompt preview. This inspector shows the persisted record and resolved preview, not the raw request payload.",
+        "The selected Lens supplies authored character guidance. This preview cannot verify what reached a provider.",
       editableHere: false,
       key: "persona",
       metadata: personaMetadata,
       presence: resolveLayerPresence(snapshot, "persona"),
-      title: "Persona layer",
+      title: "Authored character configuration",
     },
     {
       description:
@@ -191,7 +170,7 @@ function buildLayers(
       key: "imprint",
       metadata: imprintMetadata,
       presence: resolveLayerPresence(snapshot, "imprint"),
-      title: "Imprint layer",
+      title: "Derived Imprint guidance",
     },
     {
       description:
@@ -200,7 +179,7 @@ function buildLayers(
       key: "systemDocs",
       metadata: docsMetadata,
       presence: resolveLayerPresence(snapshot, "systemDocs"),
-      title: "System docs layer",
+      title: "Supporting system documents",
     },
   ];
 }
@@ -209,6 +188,7 @@ export function useSystemPromptInspector(
   context: SystemPromptInspectorContext = {}
 ): UseSystemPromptInspectorResult {
   const { projectId, threadId } = context;
+  const reportFailure = useContext(DiagnosticLoadFailure);
   const [snapshot, setSnapshot] =
     useState<SystemPromptInspectorSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -227,12 +207,17 @@ export function useSystemPromptInspector(
       setSnapshot(next);
       setHasLoaded(true);
     } catch (nextError) {
-      setError(getErrorMessage(nextError));
+      setSnapshot(null);
+      const message = reportFailure || !(nextError instanceof Error)
+        ? settingsRequestError(nextError, "System Prompt Inspector")
+        : nextError.message;
+      setError(message);
+      reportFailure?.(message);
       setHasLoaded(true);
     } finally {
       setLoading(false);
     }
-  }, [projectId, threadId]);
+  }, [projectId, threadId, reportFailure]);
 
   useEffect(() => {
     void reload();
