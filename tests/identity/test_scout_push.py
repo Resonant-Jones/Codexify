@@ -159,3 +159,104 @@ def test_chunk_progress_requires_the_authorized_task_and_thread(monkeypatch):
     assert scout_push._phase(None, redis, watch) == "waiting"
     redis.xadd(scout_push._stream_key("task"), {"type": "task.chunk", "data": '{"task_id":"task","thread_id":5,"delta":"x"}'})
     assert scout_push._phase(None, redis, watch) == "working"
+
+
+def test_poll_drains_a_bounded_batch_larger_than_eight(monkeypatch):
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    for i in range(20):
+        redis.zadd(scout_push._DUE, {str(i): now})
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    monkeypatch.setattr(scout_push, "_poll_watch", lambda client, sender, http, db, watch_id, current: client.zadd(scout_push._DUE, {watch_id: current + 12}))
+    scout_push._poll(Mock(), None)
+    assert redis.zcount(scout_push._DUE, "-inf", now) == 4
+
+
+def test_concurrent_admission_never_exceeds_capacity(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    redis = fakeredis.FakeRedis()
+    locks = {}
+    gate = threading.Lock()
+
+    def named_lock(name, **kwargs):
+        with gate:
+            return locks.setdefault(name, threading.Lock())
+
+    monkeypatch.setattr(redis, "lock", named_lock)
+    monkeypatch.setattr(scout_push, "_MAX_WATCHES", 1)
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    monkeypatch.setattr(scout_push, "redis_operation_scope", nullcontext)
+    monkeypatch.setattr(scout_push, "postgres_operation_scope", lambda _: nullcontext())
+    monkeypatch.setattr(scout_push, "authorize_task_event_read", lambda *a, **kw: SimpleNamespace(thread_id=5, thread={"user_id": "account-a"}))
+    monkeypatch.setattr(scout_push, "get_session_store", lambda: SimpleNamespace(lease_delivery=lambda *a: "session"))
+    principal = scout_push.RequestUserScope(account_id="account-a", subject_id=SUBJECT, multi_user_enabled=True)
+    start = threading.Barrier(2)
+
+    def register(_):
+        watch = scout_push.PushWatchInput(generation=uuid4(), watch_id=uuid4(), task_id="task", thread_id=5, alert_token="ab" * 32)
+        start.wait(timeout=5)
+        try:
+            scout_push.register_watch(watch, token="fixture", expires_at=int(time.time()) + 120, principal=principal, chatlog_db=None)
+            return 204
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(register, range(2)))
+    assert sorted(results) == [204, 503]
+    assert redis.zcard(scout_push._DUE) == 1
+
+
+def test_poll_processes_watches_concurrently_and_bounds_each_batch(monkeypatch):
+    import threading
+
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    for i in range(20):
+        redis.zadd(scout_push._DUE, {str(i): now})
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    barrier = threading.Barrier(16)
+
+    def delivery(client, sender, http, db, watch_id, current):
+        barrier.wait(timeout=5)
+        client.zadd(scout_push._DUE, {watch_id: current + 12})
+
+    monkeypatch.setattr(scout_push, "_poll_watch", delivery)
+    scout_push._poll(Mock(), None)
+    assert redis.zcount(scout_push._DUE, "-inf", now) == 4
+
+
+def test_poll_retries_failed_delivery_without_leaking_credentials(monkeypatch, caplog):
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    redis.zadd(scout_push._DUE, {"fixture-watch": now})
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    def failed(*args):
+        raise RuntimeError("fixture-secret")
+    monkeypatch.setattr(scout_push, "_poll_watch", failed)
+    scout_push._poll(Mock(), None)
+    assert redis.zscore(scout_push._DUE, "fixture-watch") >= now + 30
+    assert "fixture-secret" not in caplog.text
+
+
+def test_capacity_backlog_is_served_within_refresh_margin(monkeypatch):
+    redis = fakeredis.FakeRedis()
+    clock = [1_000]
+    visited = []
+    for i in range(scout_push._MAX_WATCHES):
+        redis.zadd(scout_push._DUE, {str(i): clock[0]})
+    monkeypatch.setattr(scout_push.time, "time", lambda: clock[0])
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    def delivery(client, sender, http, db, watch_id, now):
+        visited.append((watch_id, now))
+        client.zadd(scout_push._DUE, {watch_id: now + 120})
+    monkeypatch.setattr(scout_push, "_poll_watch", delivery)
+    for _ in range(4):
+        scout_push._poll(Mock(), None)
+        clock[0] += 4
+        # Simulate expiry of the four-second cross-replica polling lease.
+        redis.delete(scout_push._LOCK)
+    assert len({watch_id for watch_id, _ in visited}) == scout_push._MAX_WATCHES
+    assert max(visited_at for _, visited_at in visited) - 1_000 < 60

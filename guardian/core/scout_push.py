@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from typing import Any
 from uuid import UUID
@@ -38,8 +39,9 @@ _TOPIC = "ai.resonantconstructs.codexify.scout"
 _DUE = "scout:push:due"
 _LOCK = "scout:push:poll"
 _TTL = 8 * 60 * 60
-_BATCH = 8
-_MAX_WATCHES = 2000
+_BATCH = 16
+_MAX_WATCHES = 64
+_ADMISSION_LOCK = "scout:push:admission"
 _MAX_WATCHES_PER_ACCOUNT_HOUR = 60
 _TOKEN = r"^(?:[0-9a-f]{2}){16,128}$"
 _TASK = r"^[A-Za-z0-9_-]{1,128}$"
@@ -229,17 +231,23 @@ def register_watch(
                     watch.activity_phase = previous.activity_phase
                     watch.activity_updated_at = previous.activity_updated_at
                 watch.expires_at = min(previous.expires_at, watch.expires_at)
-            elif client.zcard(_DUE) >= _MAX_WATCHES:
-                raise HTTPException(503, "Scout delivery capacity reached")
-            else:
-                quota_key = f"scout:push:rate:{owner}:{now // 3600}"
-                with client.pipeline() as transaction:
-                    transaction.incr(quota_key)
-                    transaction.expire(quota_key, 3600)
-                    count, _ = transaction.execute()
-                if count > _MAX_WATCHES_PER_ACCOUNT_HOUR:
-                    raise HTTPException(429, "Scout delivery limit reached")
-            _save(client, watch, now)
+            # The capacity check and insertion share one cross-replica lock.
+            # Existing receipts can re-enter the due set after completion.
+            try:
+                with client.lock(_ADMISSION_LOCK, timeout=15, blocking_timeout=2):
+                    if client.zscore(_DUE, watch.watch_id) is None and client.zcard(_DUE) >= _MAX_WATCHES:
+                        raise HTTPException(503, "Scout delivery capacity reached")
+                    if not existing:
+                        quota_key = f"scout:push:rate:{owner}:{now // 3600}"
+                        with client.pipeline() as transaction:
+                            transaction.incr(quota_key)
+                            transaction.expire(quota_key, 3600)
+                            count, _ = transaction.execute()
+                        if count > _MAX_WATCHES_PER_ACCOUNT_HOUR:
+                            raise HTTPException(429, "Scout delivery limit reached")
+                    _save(client, watch, now)
+            except LockError:
+                raise HTTPException(503, "Scout delivery capacity unavailable") from None
 
 
 def _save(client, watch: Watch, due: int | None) -> None:
@@ -423,7 +431,7 @@ def _poll(sender: APNs, chatlog_db) -> None:
     now = int(time.time())
     ids = client.zrangebyscore(_DUE, "-inf", now, start=0, num=_BATCH)
     with httpx.Client(http2=True, timeout=3, trust_env=False) as http:
-        for raw in ids:
+        def deliver(raw) -> None:
             watch_id = raw.decode("ascii") if isinstance(raw, bytes) else raw
             try:
                 _poll_watch(client, sender, http, chatlog_db, watch_id, now)
@@ -431,6 +439,11 @@ def _poll(sender: APNs, chatlog_db) -> None:
                 # APNs errors contain routing tokens in their request URLs.
                 logger.warning("Scout push watch could not be delivered")
                 client.zadd(_DUE, {watch_id: now + 30}, xx=True)
+
+        # A bounded pool drains multiple watches concurrently. Existing
+        # per-watch leases still serialize registration and delivery.
+        with ThreadPoolExecutor(max_workers=_BATCH) as workers:
+            list(workers.map(deliver, ids))
 
 
 class _OmitAPNsRequestURLs(logging.Filter):
