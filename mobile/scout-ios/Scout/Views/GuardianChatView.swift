@@ -247,12 +247,10 @@ struct GuardianChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: ScoutVisualStyle.inset / 2) {
                     if isNavigationExpanded { sidebarNavigation }
-                    if !airReadOnly {
-                        sidebarTabs
-                            .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 220)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, ScoutVisualStyle.inset / 2)
-                    }
+                    sidebarTabs
+                        .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 220)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, ScoutVisualStyle.inset / 2)
                     let searchShape = RoundedRectangle(
                         cornerRadius: CGFloat(CodexifyDesignTokens.Semantic.microRadius.logicalUnits),
                         style: .continuous
@@ -280,7 +278,7 @@ struct GuardianChatView: View {
                                 .disabled(projects == nil || isLoading)
                             }
 
-                            if sidebarTab == 0 && !airReadOnly {
+                            if sidebarTab == 0 {
                                 sidebarProjectMenu
                             } else {
                                 Spacer(minLength: 0)
@@ -311,7 +309,7 @@ struct GuardianChatView: View {
                             ScoutSidebarThreadFilter.inProject(threads, projectID: projectSelection.sidebarProjectID,
                                 projects: $0, source: source, searchText: searchText)
                         } ?? ScoutSidebarThreadFilter.withoutProjects(threads, source: source, searchText: searchText)
-                        if projects == nil && !airReadOnly {
+                        if projects == nil {
                             Text("Showing threads without project grouping because projects could not be loaded.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -337,18 +335,20 @@ struct GuardianChatView: View {
                                 sidebarProjectTile(project)
                             }
                         }
-                        Button {
-                            closeSidebar()
-                            showNewProject = true
-                        } label: {
-                            Label("New Project", systemImage: "plus.circle")
-                                .font(.body.weight(.semibold))
-                                .padding(.horizontal, ScoutVisualStyle.inset)
-                                .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum + ScoutVisualStyle.inset,
-                                       alignment: .leading)
-                                .contentShape(Rectangle())
-                        }.disabled(isLoading || (selectedThread == nil && composer.isWorking))
-                            .buttonStyle(.plain)
+                        if !airReadOnly {
+                            Button {
+                                closeSidebar()
+                                showNewProject = true
+                            } label: {
+                                Label("New Project", systemImage: "plus.circle")
+                                    .font(.body.weight(.semibold))
+                                    .padding(.horizontal, ScoutVisualStyle.inset)
+                                    .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum + ScoutVisualStyle.inset,
+                                           alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }.disabled(isLoading || (selectedThread == nil && composer.isWorking))
+                                .buttonStyle(.plain)
+                        }
                     }
                 }
                 .padding(.vertical, ScoutVisualStyle.inset)
@@ -394,7 +394,7 @@ struct GuardianChatView: View {
         VStack(alignment: .leading, spacing: ScoutVisualStyle.inset / 2) {
             ForEach(ScoutAppRoute.allCases) { route in
                 Button {
-                    if route == .guardian {
+                    if route == .guardian && !airReadOnly {
                         requestGuardianHome()
                     } else {
                         visitedRoutes.insert(route)
@@ -420,7 +420,7 @@ struct GuardianChatView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(route == .guardian && composer.isWorking)
-                .accessibilityHint(route == .guardian ? "Home. Starts a new thread in General." : "")
+                .accessibilityHint(route == .guardian && !airReadOnly ? "Home. Starts a new thread in General." : "")
                 .accessibilityAddTraits(selectedRoute == route ? .isSelected : [])
             }
             Divider()
@@ -488,6 +488,7 @@ struct GuardianChatView: View {
         .disabled(projects == nil)
     }
 
+    @ViewBuilder
     private func sidebarProjectTile(_ project: ScoutProject) -> some View {
         let selected = project.id == projectSelection.sidebarProjectID
         let select = {
@@ -495,32 +496,45 @@ struct GuardianChatView: View {
             searchText = ""
             sidebarTab = 0
         }
-        let edit = { openProjectEditor(project) }
-
-        return projectTile(project, selected: selected)
-            .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { gesture in
-                switch gesture {
-                case .first(true): edit()
-                case .second: select()
-                case .first(false): break
-                }
-            })
-            .focusable(interactions: .activate)
-            .onKeyPress(keys: [.return, .space], phases: .down) { press in
-                if press.key == .return, press.modifiers == .shift {
-                    edit()
-                } else if press.modifiers.isEmpty {
+        if airReadOnly {
+            projectTile(project, selected: selected)
+                .onTapGesture(perform: select)
+                .focusable(interactions: .activate)
+                .onKeyPress(keys: [.return, .space], phases: .down) { _ in
                     select()
-                } else {
-                    return .ignored
+                    return .handled
                 }
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: project.name))
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { select() }
-            .accessibilityAction(named: Text("Edit Project")) { edit() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: project.name))
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { select() }
+        } else {
+            let edit = { openProjectEditor(project) }
+            projectTile(project, selected: selected)
+                .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { gesture in
+                    switch gesture {
+                    case .first(true): edit()
+                    case .second: select()
+                    case .first(false): break
+                    }
+                })
+                .focusable(interactions: .activate)
+                .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                    if press.key == .return, press.modifiers == .shift {
+                        edit()
+                    } else if press.modifiers.isEmpty {
+                        select()
+                    } else {
+                        return .ignored
+                    }
+                    return .handled
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: project.name))
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { select() }
+                .accessibilityAction(named: Text("Edit Project")) { edit() }
+        }
     }
 
     private func projectTile(_ project: ScoutProject, selected: Bool) -> some View {
@@ -800,7 +814,7 @@ struct GuardianChatView: View {
         let apiKey: String?
         do { apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil }
         catch { keychainError = "Could not load API key from Keychain."; return }
-        let projectResult = airReadOnly ? nil : await ScoutProjectsService.request(endpoint: profile, apiKey: apiKey)
+        let projectResult = await ScoutProjectsService.request(endpoint: profile, apiKey: apiKey)
         var allThreads: [ScoutChatThreadSummary] = []
         var offset = 0
         var threadError: String?
@@ -812,7 +826,7 @@ struct GuardianChatView: View {
             offset += page.count
         }
         guard !Task.isCancelled, storedProfileData == profileData, accountGeneration == generation else { return }
-        if writeRevision == projectWriteRevision, let projectResult {
+        if writeRevision == projectWriteRevision {
             if let loaded = projectResult.projects {
                 projects = loaded
                 projectSelection.reconcileSidebar(in: loaded)
@@ -828,7 +842,7 @@ struct GuardianChatView: View {
         let icon = input.isEmpty ? nil : input
         let profileData = storedProfileData
         let generation = accountGeneration
-        guard !isCreatingProject, projectEditor == nil, !name.isEmpty,
+        guard !airReadOnly, !isCreatingProject, projectEditor == nil, !name.isEmpty,
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: profileData) else { return }
         isCreatingProject = true
         defer { isCreatingProject = false }
@@ -857,7 +871,7 @@ struct GuardianChatView: View {
     }
 
     private func openProjectEditor(_ project: ScoutProject) {
-        guard isSidebarOpen, sidebarTab == 1, !showNewProject, !isCreatingProject,
+        guard !airReadOnly, isSidebarOpen, sidebarTab == 1, !showNewProject, !isCreatingProject,
               projectEditor == nil, let current = ScoutProject.active(project.id, in: projects) else { return }
         projectEditor = ScoutProjectEditorSession(project: current,
             canEditIcon: current.system_role == nil && current.id != generalProject?.id,
@@ -865,6 +879,7 @@ struct GuardianChatView: View {
     }
 
     private func saveProjectEdit(_ edit: ScoutProjectEdit, in editor: ScoutProjectEditorSession) async -> String? {
+        guard !airReadOnly else { return "Project changes are unavailable for this Air account." }
         let writeRevision = projectWriteRevision
         let isCurrent: @MainActor () -> Bool = {
             projectEditor?.id == editor.id && projectWriteRevision == writeRevision
