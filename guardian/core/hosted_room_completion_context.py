@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Iterator
 
 from sqlalchemy import func, select
@@ -115,13 +116,13 @@ def _invite_is_current(
 
 
 def _validate_source_message(
-    session: Any,
+    get_row: Any,
     *,
     room: HostedRoom,
     source_message_id: int,
     actor_participant_id: str,
-) -> ChatMessage:
-    source = session.get(ChatMessage, source_message_id)
+) -> tuple[ChatMessage, HostedRoomInvite | None]:
+    source = get_row(ChatMessage, source_message_id)
     if source is None:
         raise HostedRoomCompletionValidationError(
             "hosted_room_source_message_invalid"
@@ -144,7 +145,7 @@ def _validate_source_message(
         "hosted_room_source_message_invalid",
     )
 
-    participant = session.get(HostedRoomParticipant, participant_id)
+    participant = get_row(HostedRoomParticipant, participant_id)
     _require(
         participant is not None
         and _clean(participant.room_id) == _clean(room.id)
@@ -153,26 +154,29 @@ def _validate_source_message(
         and _clean(participant.state) == "active",
         "hosted_room_source_message_invalid",
     )
+    invite = None
     if _clean(participant.role) == "member":
+        invite = get_row(HostedRoomInvite, participant.invitation_id)
         _require(
             _invite_is_current(
-                session.get(HostedRoomInvite, participant.invitation_id),
+                invite,
                 room_id=_clean(room.id),
             ),
             "hosted_room_source_message_invalid",
         )
-    return source
+    return source, invite
 
 
 def _validate_actor(
     session: Any,
+    get_row: Any,
     *,
     room: HostedRoom,
     actor_participant_id: str,
     actor_source: str,
     actor_ref: str,
 ) -> HostedRoomParticipant:
-    actor = session.get(HostedRoomParticipant, actor_participant_id)
+    actor = get_row(HostedRoomParticipant, actor_participant_id)
     _require(
         actor is not None
         and _clean(actor.room_id) == _clean(room.id)
@@ -211,7 +215,7 @@ def _validate_actor(
 
 
 def _validate_requester(
-    session: Any,
+    get_row: Any,
     *,
     room: HostedRoom,
     requester_authority: str,
@@ -233,7 +237,7 @@ def _validate_requester(
         requester_participant_id != actor_participant_id,
         "hosted_room_requester_invalid",
     )
-    requester = session.get(
+    requester = get_row(
         HostedRoomParticipant,
         requester_participant_id,
     )
@@ -246,7 +250,7 @@ def _validate_requester(
         "hosted_room_requester_invalid",
     )
     if not _invite_is_current(
-        session.get(HostedRoomInvite, requester.invitation_id),
+        get_row(HostedRoomInvite, requester.invitation_id),
         room_id=_clean(room.id),
     ):
         raise HostedRoomCompletionValidationError(
@@ -257,6 +261,8 @@ def _validate_requester(
 def validate_hosted_room_completion_context(
     chatlog_db: Any,
     task: Any,
+    *,
+    persistence_session: Any = None,
 ) -> ValidatedHostedRoomCompletionContext:
     """Validate current room, message, actor, and requester state.
 
@@ -280,8 +286,22 @@ def validate_hosted_room_completion_context(
         or None
     )
 
-    with _session_scope(chatlog_db) as session:
-        room = session.get(HostedRoom, room_id)
+    scope = (
+        nullcontext(persistence_session)
+        if persistence_session is not None
+        else _session_scope(chatlog_db)
+    )
+    with scope as session:
+        # Shared row locks protect every positive authority witness through
+        # the assistant insert and commit. Pre-generation reads stay unlocked.
+        get_row = (
+            session.get
+            if persistence_session is None
+            else partial(
+                session.get, with_for_update={"read": True}, populate_existing=True
+            )
+        )
+        room = get_row(HostedRoom, room_id)
         if room is None:
             raise HostedRoomCompletionValidationError(
                 "hosted_room_not_found"
@@ -294,32 +314,40 @@ def validate_hosted_room_completion_context(
             raise HostedRoomCompletionValidationError(
                 "hosted_room_thread_mismatch"
             )
-        if session.get(ChatThread, room.backing_thread_id) is None:
+        if get_row(ChatThread, room.backing_thread_id) is None:
             raise HostedRoomCompletionValidationError(
                 "hosted_room_thread_mismatch"
             )
 
-        source = _validate_source_message(
-            session,
+        source, source_invite = _validate_source_message(
+            get_row,
             room=room,
             source_message_id=source_message_id,
             actor_participant_id=actor_participant_id,
         )
         _validate_actor(
             session,
+            get_row,
             room=room,
             actor_participant_id=actor_participant_id,
             actor_source=actor_source,
             actor_ref=actor_ref,
         )
         _validate_requester(
-            session,
+            get_row,
             room=room,
             requester_authority=requester_authority,
             requester_participant_id=requester_participant_id,
             actor_participant_id=actor_participant_id,
         )
 
+        # Time may advance while acquiring the actor and requester locks,
+        # even though the locked source invitation itself cannot change.
+        if source_invite is not None:
+            _require(
+                _invite_is_current(source_invite, room_id=room_id),
+                "hosted_room_source_message_invalid",
+            )
         return ValidatedHostedRoomCompletionContext(
             room_id=room_id,
             thread_id=task.thread_id,

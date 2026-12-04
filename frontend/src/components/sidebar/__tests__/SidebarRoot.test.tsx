@@ -75,10 +75,11 @@ vi.mock("../useProjectsCache", () => ({
 
 vi.mock("../ProjectList", () => ({
   default: (props: any) => (
-    <div data-testid="project-list">
+    <div ref={props.scrollRef} data-testid="project-list">
       {props.projects.map((project: any) => (
         <div key={project.id}>
-          <button onClick={() => props.onRenameProject(project.id, "Renamed")}>rename-{project.id}</button>
+          <button onClick={() => props.onPick(project.id)}>pick-{project.id}</button>
+          <button onClick={() => props.onRequestRename(project)}>rename-{project.id}</button>
           <button onClick={() => props.onArchiveProject(project.id)}>archive-{project.id}</button>
           <button onClick={() => props.onRestoreProject(project.id)}>restore-{project.id}</button>
           <button onClick={() => props.onDeleteProject(project.id)}>delete-{project.id}</button>
@@ -86,10 +87,6 @@ vi.mock("../ProjectList", () => ({
       ))}
     </div>
   ),
-}));
-
-vi.mock("../CreateProjectModal", () => ({
-  default: () => null,
 }));
 
 describe("SidebarRoot canonical origin filter wiring", () => {
@@ -103,6 +100,41 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     apiSpies.delete.mockResolvedValue({ data: { ok: true } });
     apiSpies.post.mockResolvedValue({ data: { ok: true } });
     sidebarSpies.refreshProjectsFromServer.mockResolvedValue(undefined);
+  });
+
+  it("restores each sidebar list on tab return and starts a new Project's Threads at the top", () => {
+    mockSidebarState.currentProjectId = "one";
+    mockSidebarState.projectList = [
+      { id: "one", name: "First Project" },
+      { id: "two", name: "Second Project" },
+    ];
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
+    const projectTab = screen.getByRole("tab", { name: "Projects" });
+    const threadsTab = screen.getByRole("tab", { name: "Threads" });
+    const threadRail = () => screen.getByTestId("thread-rail-guide").parentElement!;
+    const projectRail = () => screen.getByTestId("project-list");
+    threadRail().scrollTop = 280;
+
+    fireEvent.click(projectTab);
+    expect(projectRail().scrollTop).toBe(0);
+    projectRail().scrollTop = 950;
+
+    fireEvent.click(screen.getByRole("button", { name: "pick-one" }));
+    expect(sidebarSpies.setScope).toHaveBeenLastCalledWith("one");
+    expect(threadRail().scrollTop).toBe(280);
+
+    fireEvent.keyDown(threadsTab, { key: "ArrowRight" });
+    expect(projectRail().scrollTop).toBe(950);
+
+    mockSidebarState.currentProjectId = "two";
+    fireEvent.click(screen.getByRole("button", { name: "pick-two" }));
+    rerender(<SidebarRoot {...props} />);
+    expect(sidebarSpies.setScope).toHaveBeenLastCalledWith("two");
+    expect(threadRail().scrollTop).toBe(0);
+
+    fireEvent.click(projectTab);
+    expect(projectRail().scrollTop).toBe(950);
   });
 
   it("forwards the controlled canonical origin between the toolbar and parent loader seam", () => {
@@ -251,6 +283,24 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled();
   });
 
+  it("keeps the attempted name in the dialog when Guardian rejects a rename", async () => {
+    mockSidebarState.projectList = [{ id: "project-9", name: "Original" }];
+    apiSpies.patch.mockRejectedValueOnce({ response: { data: { message: "Name already used" } } });
+
+    render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-project-9" }));
+    const form = within(screen.getByRole("dialog", { name: "Rename Project" }));
+    fireEvent.change(form.getByLabelText("Name"), { target: { value: "Duplicate" } });
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+
+    expect(await form.findByRole("alert")).toHaveTextContent("Name already used");
+    expect(form.getByLabelText("Name")).toHaveValue("Duplicate");
+    expect(sidebarSpies.setProjectList).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("preserves lifecycle payloads for rename, restore, and archived deletion", async () => {
     mockSidebarState.projectList = [
       {
@@ -264,6 +314,14 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
     fireEvent.click(screen.getByRole("button", { name: "rename-project-9" }));
+    const renameForm = within(screen.getByRole("dialog", { name: "Rename Project" }));
+    expect(renameForm.getByLabelText("Name")).toHaveValue("Old Project");
+    expect(renameForm.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(renameForm.getByLabelText("Name"), { target: { value: "  Renamed  " } });
+    fireEvent.click(renameForm.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sidebarSpies.setScope).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole("button", { name: "restore-project-9" }));
     fireEvent.click(screen.getByRole("button", { name: "delete-project-9" }));
 

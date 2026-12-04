@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 
 import {
   acceptImprintProposal,
@@ -11,6 +11,9 @@ import {
   type ImprintReviewStatus,
   type RejectedImprintReview,
 } from "@/features/settings/api/imprint";
+
+import { DiagnosticLoadFailure } from "./useSystemPromptInspector";
+import { settingsRequestError } from "../api/systemPrompt";
 
 export type ImprintReviewOutcome =
   | {
@@ -67,6 +70,7 @@ export function useImprintReview(
   context: ImprintReviewContext = {}
 ): UseImprintReviewResult {
   const { projectId, threadId } = context;
+  const reportFailure = useContext(DiagnosticLoadFailure);
   const [reviewStatus, setReviewStatus] = useState<ImprintReviewStatus | null>(
     null
   );
@@ -81,34 +85,20 @@ export function useImprintReview(
     setLoading(true);
     setError(null);
 
-    const [statusResult, proposalResult] = await Promise.allSettled([
-      fetchImprintReviewStatus({ projectId, threadId }),
-      requestImprintProposalForReview({ projectId, threadId }),
-    ]);
-
-    if (statusResult.status === "fulfilled") {
-      setReviewStatus(statusResult.value);
-    } else {
+    try {
+      const status = await fetchImprintReviewStatus({ projectId, threadId });
+      setReviewStatus(status);
+      setProposal(await requestImprintProposalForReview({ projectId, threadId }));
+    } catch (reason) {
       setReviewStatus(null);
-      setError(
-        getErrorMessage(statusResult.reason, "Failed to load imprint status.")
-      );
-    }
-
-    if (proposalResult.status === "fulfilled") {
-      setProposal(proposalResult.value);
-    } else if (statusResult.status === "fulfilled") {
       setProposal(null);
-      setError(
-        getErrorMessage(
-          proposalResult.reason,
-          "Failed to load imprint proposal."
-        )
-      );
+      const message = settingsRequestError(reason, "Imprint Review");
+      setError(message);
+      reportFailure?.(message);
+    } finally {
+      setLoading(false);
     }
-
-    setLoading(false);
-  }, [projectId, threadId]);
+  }, [projectId, threadId, reportFailure]);
 
   useEffect(() => {
     void refresh();

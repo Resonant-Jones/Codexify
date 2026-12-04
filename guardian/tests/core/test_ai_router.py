@@ -132,6 +132,58 @@ def test_chat_with_ai_openai_default(monkeypatch):
     assert reply == "ok"
 
 
+@pytest.mark.parametrize(
+    "model,expected_options",
+    [
+        ("gpt-6-luna", {"max_completion_tokens": 128}),
+        ("gpt-6.1-terra", {"max_completion_tokens": 128}),
+        ("gpt-6-sol", {"max_completion_tokens": 128}),
+        ("gpt-6.1-sol", {"max_completion_tokens": 128}),
+        ("gpt-6.2-sol", {"max_completion_tokens": 128}),
+        ("gpt-4o", {"temperature": 0.4, "max_tokens": 128}),
+    ],
+)
+def test_openai_model_specific_chat_payload(monkeypatch, model, expected_options):
+    calls = []
+
+    def fake_post(url, json, headers, timeout):
+        calls.append((url, json))
+        return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr("guardian.core.ai_router.requests.post", fake_post)
+    settings = _fake_settings("openai")
+    settings.OPENAI_GPT6_MODELS = model
+    messages = [{"role": "user", "content": "hi"}]
+    reply = chat_with_ai(
+        messages, settings=settings, model=model, temperature=0.4, max_tokens=128
+    )
+
+    assert reply == "ok"
+    assert calls == [
+        (
+            "https://api.openai.com/v1/chat/completions",
+            {"model": model, "messages": messages, **expected_options},
+        )
+    ]
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])
+def test_openai_denies_unavailable_gpt6_before_dispatch(monkeypatch, model):
+    def unexpected_post(*args, **kwargs):
+        pytest.fail("Unavailable GPT-6 model reached the provider")
+
+    monkeypatch.setattr("guardian.core.ai_router.requests.post", unexpected_post)
+    settings = _fake_settings("openai")
+    settings.OPENAI_GPT6_MODELS = "gpt-6-luna,gpt-6.2-astra"
+    with pytest.raises(HTTPException) as error:
+        chat_with_ai(
+            [{"role": "user", "content": "hi"}], model=model, settings=settings
+        )
+
+    assert error.value.status_code == 400
+    assert model in error.value.detail
+
+
 def test_chat_with_ai_minimax_default(monkeypatch):
     calls = {}
 

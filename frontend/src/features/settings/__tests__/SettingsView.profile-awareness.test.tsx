@@ -180,18 +180,19 @@ describe("SettingsView restricted profile behavior", () => {
   });
 
   it.each(["unavailable", "unknown", "available"] as const)(
-    "offers no Persona prompt editing when Imprint is %s",
+    "preserves recoverable device Notes when Imprint is %s",
     async (capability) => {
       const user = userEvent.setup();
       routeCapabilityState.states[SUPPORTED_PROFILE_ROUTE_LABELS.IMPRINT] = capability;
       const props = renderSettingsView();
-      await user.click(screen.getByRole("tab", { name: "Imprint" }));
+      await user.click(screen.getByRole("tab", { name: "My Guardian" }));
       expect(screen.queryByText("Preview Prompt")).not.toBeInTheDocument();
       expect(screen.queryByDisplayValue("Current system prompt.")).not.toBeInTheDocument();
+      await user.click(screen.getByText("Local Notes"));
       const notes = screen.getByDisplayValue("Existing notes");
       await user.clear(notes);
       await user.type(notes, "Updated notes");
-      await user.click(screen.getByRole("button", { name: "Save" }));
+      await user.click(screen.getByRole("button", { name: "Save device preferences" }));
       expect(props.setNotes).toHaveBeenCalledWith("Updated notes");
       expect(props.setSystemPrompt).not.toHaveBeenCalled();
       expect(await screen.findByText("Saved locally.")).toBeInTheDocument();

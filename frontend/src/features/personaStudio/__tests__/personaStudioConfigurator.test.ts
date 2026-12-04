@@ -48,3 +48,12 @@ describe("Persona Studio deterministic configurator", () => {
     expect(result.draft).toEqual(profile);
   });
 });
+
+it("keeps inference fields absent while configuring the character of an inherited Lens", () => {
+  const profile = createPersonaStudioSeedState().profiles[0];
+  profile.config.model = { intent: "INHERIT" };
+  const result = applyPersonaStudioConfiguratorIntent(profile, "Use GPT with lower temperature and be more analytical.");
+  expect(result.draft.config.model).toEqual({ intent: "INHERIT" });
+  expect(result.changedFieldPaths).toContain("prompt.styleNotes");
+  expect(result.changedFieldPaths.some(path => path.startsWith("model."))).toBe(false);
+});

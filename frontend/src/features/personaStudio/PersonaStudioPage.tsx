@@ -22,7 +22,7 @@ import {
   type PersonaStudioConfiguratorChange,
   type PersonaStudioConfiguratorSection,
 } from "./lib/personaStudioConfigurator";
-import { PERSONA_PROFILE_API_VERSION } from "./personaStudioApi";
+import { PERSONA_PROFILE_API_VERSION, PERSONA_PROFILE_API_V2, parseProfileModel, type ExplicitProfileModel } from "./personaStudioApi";
 import {
   type PersonaConfig,
   type PersonaProfileDraft,
@@ -141,7 +141,7 @@ function requireStringArray(value: unknown, label: string): string[] {
 function manifestFromDraft(profile: PersonaProfileDraft) {
   const { config } = profile;
   return {
-    apiVersion: PERSONA_PROFILE_API_VERSION,
+    apiVersion: config.model.intent ? PERSONA_PROFILE_API_V2 : PERSONA_PROFILE_API_VERSION,
     profileIdentity: profile.id,
     identity: { ...config.identity },
     prompt: { ...config.prompt },
@@ -168,8 +168,8 @@ function draftFromManifest(
 ): PersonaProfileDraft {
   const manifest = requireRecord(value, "Manifest");
   assertExactKeys(manifest, WRITABLE_MANIFEST_KEYS, "Manifest");
-  if (manifest.apiVersion !== PERSONA_PROFILE_API_VERSION) {
-    throw new Error(`apiVersion must be ${PERSONA_PROFILE_API_VERSION}`);
+  if (manifest.apiVersion !== PERSONA_PROFILE_API_VERSION && manifest.apiVersion !== PERSONA_PROFILE_API_V2) {
+    throw new Error("Unsupported Persona manifest version");
   }
   if (manifest.profileIdentity !== current.id) {
     throw new Error("profileIdentity must match the selected profile");
@@ -179,35 +179,30 @@ function draftFromManifest(
   assertExactKeys(identity, ["name", "description"], "identity");
   const prompt = requireRecord(manifest.prompt, "prompt");
   assertExactKeys(prompt, ["systemPrompt", "styleNotes", "directives"], "prompt");
-  const model = requireRecord(manifest.model, "model");
-  assertExactKeys(model, ["provider", "model", "temperature", "topK", "topP", "maxTokens"], "model");
-  const voice = requireRecord(manifest.voice, "voice");
+  const model = parseProfileModel(manifest.apiVersion, manifest.model);
+  if (current.config.model.intent && !model.intent) {
+    throw new Error("A v2 Lens requires an explicit model intent");
+  }
+  const voice = requireRecord(manifest.voice ?? current.config.voice, "voice");
   assertExactKeys(voice, ["enabled", "provider", "voicePreset", "speed", "wakeWord", "interruptible"], "voice");
-  const capabilities = requireRecord(manifest.capabilities, "capabilities");
+  const capabilities = requireRecord(manifest.capabilities ?? current.config.tools, "capabilities");
   assertExactKeys(capabilities, ["pinnedTools", "allowedTools", "skills", "permissions"], "capabilities");
   const permissions = requireRecord(capabilities.permissions, "capabilities.permissions");
   assertExactKeys(permissions, ["web", "email", "calendar", "cli", "filesystem"], "capabilities.permissions");
-  const retrieval = requireRecord(manifest.retrieval, "retrieval");
+  const retrieval = requireRecord(manifest.retrieval ?? current.config.retrieval, "retrieval");
   assertExactKeys(retrieval, ["enabled", "mode", "topK", "rerank"], "retrieval");
 
   const config: PersonaConfig = {
     identity: {
       name: requireString(identity.name, "identity.name"),
-      description: requireString(identity.description, "identity.description"),
+      description: requireString(identity.description ?? "", "identity.description"),
     },
     prompt: {
       systemPrompt: requireString(prompt.systemPrompt, "prompt.systemPrompt"),
-      styleNotes: requireString(prompt.styleNotes, "prompt.styleNotes"),
-      directives: requireString(prompt.directives, "prompt.directives"),
+      styleNotes: requireString(prompt.styleNotes ?? "", "prompt.styleNotes"),
+      directives: requireString(prompt.directives ?? "", "prompt.directives"),
     },
-    model: {
-      provider: requireString(model.provider, "model.provider"),
-      model: requireString(model.model, "model.model"),
-      temperature: requireNumber(model.temperature, "model.temperature"),
-      topK: requireNumber(model.topK, "model.topK"),
-      topP: requireNumber(model.topP, "model.topP"),
-      maxTokens: requireNumber(model.maxTokens, "model.maxTokens"),
-    },
+    model,
     voice: {
       enabled: requireBoolean(voice.enabled, "voice.enabled"),
       provider: requireString(voice.provider, "voice.provider"),
@@ -333,6 +328,8 @@ export default function PersonaStudioPage() {
     profiles,
     selectedProfile,
     savedRevision,
+    saveFailure,
+    reloadCatalog,
     isDirty,
     hasSavedVersion,
     setSelectedProfileId,
@@ -385,6 +382,12 @@ export default function PersonaStudioPage() {
       };
     });
   }, [updateSelectedProfile]);
+
+  const updateModel = (patch: Partial<ExplicitProfileModel>) => {
+    updateConfig(current => current.model.intent === "INHERIT" ? current : {
+      ...current, model: { ...current.model, ...patch },
+    });
+  };
 
   const fieldIsHighlighted = React.useCallback(
     (field: string) => highlightedFields.includes(field),
@@ -649,6 +652,7 @@ export default function PersonaStudioPage() {
               <div className="ps-save-row flex flex-wrap items-center justify-between gap-[var(--card-pad)]">
                 <span className="text-xs font-medium text-[var(--muted)]" data-testid="persona-studio-save-status" data-saved-revision={savedRevision ?? ""}>{status}</span>
                 <div className="flex flex-wrap items-center gap-2">
+                  {saveFailure && <div role="alert">{saveFailure} <button type="button" onClick={reloadCatalog}>Reload saved Lens</button></div>}
                   <Button {...personaStudioActionChip("reset")} type="button" variant="ghost" size="sm" onClick={resetSelectedProfile} disabled={!hasSavedVersion || !isDirty} data-testid="persona-studio-action-reset">Revert</Button>
                   <Button {...personaStudioActionChip("primary")} type="button" variant="ghost" size="sm" onClick={saveSelectedProfile} disabled={!isDirty} data-testid="persona-studio-action-save">Save</Button>
                 </div>
@@ -697,18 +701,33 @@ export default function PersonaStudioPage() {
                 <>
                 <div id="persona-studio-advanced-region" data-testid="persona-studio-advanced-region" className="space-y-[var(--card-pad)]">
                   <FormSection id="model" title="Model" summary="Requested provider and model values; availability is not resolved here." open={openSections.model} highlighted={sectionIsHighlighted("model")} onToggle={() => toggleSection("model")}>
+                    <FieldLabel htmlFor="persona-model-intent">
+                      <span>Model intent</span>
+                      <select id="persona-model-intent" value={config.model.intent ?? "EXPLICIT"}
+                        onChange={event => {
+                          const inherit = event.target.value === "INHERIT";
+                          updateConfig(current => ({ ...current, model: inherit
+                            ? { intent: "INHERIT" }
+                            : { intent: "EXPLICIT", provider: "local", model: "", temperature: 0.7 } }));
+                        }}>
+                        <option value="INHERIT">Inherit conversation and turn settings</option>
+                        <option value="EXPLICIT">Request specific model settings</option>
+                      </select>
+                    </FieldLabel>
+                    {config.model.intent !== "INHERIT" && <>
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <FieldLabel htmlFor="persona-studio-model-provider" highlighted={fieldIsHighlighted("model.provider")}><span>Provider</span><select id="persona-studio-model-provider" aria-label="Model provider" className="h-9 w-full rounded-md border px-3 text-sm" style={{ background: "transparent", borderColor: "var(--panel-border)", color: "var(--text)" }} value={config.model.provider} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, provider: event.target.value } }))}><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google</option><option value="local">Local</option></select></FieldLabel>
-                      <FieldLabel htmlFor="persona-studio-model-name" highlighted={fieldIsHighlighted("model.model")}><span>Model</span><Input id="persona-studio-model-name" aria-label="Model" value={config.model.model} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, model: event.target.value } }))} /></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-model-provider" highlighted={fieldIsHighlighted("model.provider")}><span>Provider</span><select id="persona-studio-model-provider" aria-label="Model provider" className="h-9 w-full rounded-md border px-3 text-sm" style={{ background: "transparent", borderColor: "var(--panel-border)", color: "var(--text)" }} value={config.model.provider} onChange={(event) => updateModel({ provider: event.target.value })}>{!["openai", "anthropic", "google", "local", "deepseek"].includes(config.model.provider) && <option value={config.model.provider}>{config.model.provider}</option>}<option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google</option><option value="local">Local</option></select></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-model-name" highlighted={fieldIsHighlighted("model.model")}><span>Model</span><Input id="persona-studio-model-name" aria-label="Model" value={config.model.model} onChange={(event) => updateModel({ model: event.target.value })} /></FieldLabel>
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <FieldLabel htmlFor="persona-studio-temperature" highlighted={fieldIsHighlighted("model.temperature")}><span>Temperature · {config.model.temperature.toFixed(2)}</span><input id="persona-studio-temperature" className="material-slider w-full" type="range" min="0" max="2" step="0.1" value={config.model.temperature} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, temperature: Number(event.target.value) } }))} /></FieldLabel>
-                      <FieldLabel htmlFor="persona-studio-max-tokens"><span>Max tokens</span><Input id="persona-studio-max-tokens" type="number" value={config.model.maxTokens} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, maxTokens: Number(event.target.value) || 0 } }))} /></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-temperature" highlighted={fieldIsHighlighted("model.temperature")}><span>Temperature · {config.model.temperature.toFixed(2)}</span><input id="persona-studio-temperature" className="material-slider w-full" type="range" min="0" max="2" step="0.1" value={config.model.temperature} onChange={(event) => updateModel({ temperature: Number(event.target.value) })} /></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-max-tokens"><span>Max tokens</span><Input id="persona-studio-max-tokens" type="number" value={config.model.maxTokens ?? ""} onChange={(event) => updateModel({ maxTokens: event.target.value === "" ? undefined : Number(event.target.value) })} /></FieldLabel>
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <FieldLabel htmlFor="persona-studio-top-k"><span>Top K</span><Input id="persona-studio-top-k" type="number" value={config.model.topK} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, topK: Number(event.target.value) || 0 } }))} /></FieldLabel>
-                      <FieldLabel htmlFor="persona-studio-top-p"><span>Top P</span><Input id="persona-studio-top-p" type="number" step="0.01" value={config.model.topP} onChange={(event) => updateConfig((current) => ({ ...current, model: { ...current.model, topP: Number(event.target.value) || 0 } }))} /></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-top-k"><span>Top K</span><Input id="persona-studio-top-k" type="number" value={config.model.topK ?? ""} onChange={(event) => updateModel({ topK: event.target.value === "" ? undefined : Number(event.target.value) })} /></FieldLabel>
+                      <FieldLabel htmlFor="persona-studio-top-p"><span>Top P</span><Input id="persona-studio-top-p" type="number" step="0.01" value={config.model.topP ?? ""} onChange={(event) => updateModel({ topP: event.target.value === "" ? undefined : Number(event.target.value) })} /></FieldLabel>
                     </div>
+                    </>}
                   </FormSection>
                   <FormSection id="capabilities" title="Capabilities" summary="Requested permissions are not proof of an available or granted capability." open={openSections.capabilities} highlighted={sectionIsHighlighted("capabilities")} onToggle={() => toggleSection("capabilities")}>
                     <div className="grid gap-2 sm:grid-cols-2">
@@ -736,7 +755,7 @@ export default function PersonaStudioPage() {
                     {(["manifest", "effective"] as const).map((mode) => <button key={mode} type="button" role="tab" aria-selected={inspectionMode === mode} onClick={() => setInspectionMode(mode)} className="pill-tab min-w-0 flex-1 px-3 py-2 text-sm capitalize" data-state={inspectionMode === mode ? "active" : "inactive"}>{mode}</button>)}
                   </div>
                   {inspectionMode === "manifest" ? <section data-testid="persona-studio-manifest" className="space-y-3 py-3"><div><h3 className="text-sm font-semibold">Writable authored manifest</h3><p className="mt-1 text-xs leading-5 text-[var(--muted)]">This JSON is the same local draft as the Lens form. Revision, bindings, credentials, and runtime grants are rejected.</p></div><Textarea aria-label="Lens manifest JSON" value={manifestBuffer} onChange={(event) => handleManifestChange(event.target.value)} spellCheck={false} className="min-h-[28rem] font-mono text-xs leading-5" />{manifestError ? <p role="alert" className="text-xs leading-5 text-[var(--accent)]" data-testid="persona-studio-manifest-error">Manifest not applied: {manifestError}</p> : <p className="text-xs text-[var(--muted)]">Valid JSON updates the local draft; Save remains explicit.</p>}</section> : null}
-                  {inspectionMode === "effective" ? <section data-testid="persona-studio-effective" className="space-y-4 py-3"><div><h3 className="text-sm font-semibold">Effective inspection</h3><p className="mt-1 text-xs leading-5 text-[var(--muted)]">This route has no authoritative effective-configuration resolver. Requested values below are not runtime truth.</p></div><dl className="space-y-2 text-sm">{[["Requested model", `${config.model.provider} / ${config.model.model}`], ["Requested web capability", config.tools.permissions.web ? "Requested" : "Not requested"], ["Requested retrieval", config.retrieval.enabled ? "Requested" : "Not requested"]].map(([label, value]) => <div key={label} className="grid gap-1 rounded-[var(--radius-micro)] border px-3 py-3 sm:grid-cols-[minmax(10rem,0.7fr)_1fr]" style={{ borderColor: "var(--panel-border)" }}><dt className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">{label}</dt><dd>{value}</dd></div>)}</dl><div className="rounded-[var(--tile-radius)] border px-3 py-3 text-sm leading-6" style={{ borderColor: "var(--panel-border)", background: "color-mix(in srgb, var(--panel-bg) 95%, transparent)" }}><p className="font-medium">Unavailable to resolve here</p><p className="mt-1 text-xs text-[var(--muted)]">Provider availability, model availability, connector authorization and health, Project bindings, capability grants, and runtime effectiveness are Not resolved.</p></div></section> : null}
+                  {inspectionMode === "effective" ? <section data-testid="persona-studio-effective" className="space-y-4 py-3"><div><h3 className="text-sm font-semibold">Effective inspection</h3><p className="mt-1 text-xs leading-5 text-[var(--muted)]">This route has no authoritative effective-configuration resolver. Requested values below are not runtime truth.</p></div><dl className="space-y-2 text-sm">{[["Requested model", config.model.intent === "INHERIT" ? "Inherited" : `${config.model.provider} / ${config.model.model}`], ["Requested web capability", config.tools.permissions.web ? "Requested" : "Not requested"], ["Requested retrieval", config.retrieval.enabled ? "Requested" : "Not requested"]].map(([label, value]) => <div key={label} className="grid gap-1 rounded-[var(--radius-micro)] border px-3 py-3 sm:grid-cols-[minmax(10rem,0.7fr)_1fr]" style={{ borderColor: "var(--panel-border)" }}><dt className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">{label}</dt><dd>{value}</dd></div>)}</dl><div className="rounded-[var(--tile-radius)] border px-3 py-3 text-sm leading-6" style={{ borderColor: "var(--panel-border)", background: "color-mix(in srgb, var(--panel-bg) 95%, transparent)" }}><p className="font-medium">Unavailable to resolve here</p><p className="mt-1 text-xs text-[var(--muted)]">Provider availability, model availability, connector authorization and health, Project bindings, capability grants, and runtime effectiveness are Not resolved.</p></div></section> : null}
                 </div>
                 </>
               ) : null}

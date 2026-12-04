@@ -234,3 +234,34 @@ def test_native_socket_replacement_reusing_descriptor_is_observed(monkeypatch):
     finally:
         for peer in [first_reader, first_writer, second_reader, second_writer]:
             peer.close()
+
+
+@pytest.mark.parametrize("surface", ["raw", "orm"])
+def test_assistant_retry_bounds_physical_handshake(surface):
+    with stalled_peer() as (peer, started, ended):
+        repo = PgDB(
+            f"postgresql://inert@127.0.0.1:{peer['port']}/inert?sslmode=disable"
+        )
+        try:
+            with bounds.accepted_postgres_query_scope(snapshot(seconds=8)):
+                budget = bounds._budget.get()
+                start = time.monotonic()
+                with (
+                    pytest.raises(
+                        bounds.PostgresOperationTimeout, match="retry cutoff"
+                    ),
+                    bounds.postgres_assistant_retry_cutoff(start + 0.25),
+                    bounds.postgres_assistant_retry_cutoff(start + 3),
+                ):
+                    if surface == "raw":
+                        repo._connect()
+                    else:
+                        with repo._sa_session() as session:
+                            session.connection()
+                elapsed = time.monotonic() - start
+                assert 0.20 < elapsed < 0.65
+                assert started.is_set() and ended.wait(0.25) and peer["eof"]
+                assert budget.remaining() > 5
+                print(surface, "retry handshake seconds", elapsed)
+        finally:
+            repo._sa_engine.dispose()

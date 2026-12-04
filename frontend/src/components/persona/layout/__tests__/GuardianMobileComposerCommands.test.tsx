@@ -200,8 +200,8 @@ describe("Guardian mobile composer inline commands", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });
 
-  it("opens canonical command and value suggestions for supported controls", () => {
-    renderComposer();
+  it.each([false, true])("opens canonical commands on bare slash, compact=%s", (compactMobile) => {
+    renderComposer({ compactMobile });
     focusAndType("/");
 
     expect(

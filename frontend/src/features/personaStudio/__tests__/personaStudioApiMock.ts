@@ -73,9 +73,9 @@ export function normalizeProfile(profile: PersonaStudioProfileSeed): PersonaStud
     id: profile.id,
     name: manifest.identity.name,
     system_prompt: manifest.prompt.systemPrompt,
-    model_provider: manifest.model.provider,
-    model_id: manifest.model.model,
-    temperature: manifest.model.temperature,
+    model_provider: manifest.model.provider ?? null,
+    model_id: manifest.model.model ?? null,
+    temperature: manifest.model.temperature ?? null,
     api_version: manifest.apiVersion,
     current_revision: manifest.revision,
     manifest,
@@ -156,6 +156,7 @@ function mergeLegacyUpdateIntoManifest(
 }
 
 export const personaStudioApiMock = {
+  ...await vi.importActual<typeof import("../personaStudioApi")>("../personaStudioApi"),
   PERSONA_PROFILE_API_VERSION,
   fetchPersonaProfiles: vi.fn(async () => clone(backendProfiles)),
   fetchPersonaProfile: vi.fn(async (profileId: string) => {

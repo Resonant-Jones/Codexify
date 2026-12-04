@@ -19,3 +19,9 @@ docs/knowledge-graph/**/*.json !filter diff !merge text
 docs/qualification/*.json -filter -diff -merge text
 docs/qualification/**/*.json -filter -diff -merge text
 mobile/scout-ios/Scout/Resources/ScoutMermaid.zlib filter=lfs diff=lfs merge=lfs -text
+# Guardian conformance findings are a small deterministic source artifact that a
+# downstream remediation agent must read directly, not an LFS binary payload.
+mobile/scout-android/design/reference/scout-ios-2026-11-19/*.json -filter -diff -merge text
+
+# Keep small Android app resources available to Gradle without Git LFS.
+mobile/scout-android/app/src/main/res/drawable-nodpi/scout_origin_*.png !filter !diff !merge -text

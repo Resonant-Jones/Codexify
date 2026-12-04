@@ -9,8 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import GuardianChat from "@/features/chat/GuardianChat";
-import type { SlashCommandLibrary } from "@/features/chat/useSlashCommandLibrary";
-import api, { fetchSlashCommandManifest } from "@/lib/api";
+import api from "@/lib/api";
 
 const apiSpies = vi.hoisted(() => ({
   get: vi.fn(),
@@ -77,9 +76,6 @@ vi.mock("@/lib/api", async () => {
     getAuthToken: vi.fn(() => null),
     getBackendOutageRemainingMs: vi.fn(() => 0),
     getDevApiKey: vi.fn(() => null),
-    fetchSlashCommandManifest: vi.fn(async () => ({
-      schemaVersion: 1, manifestRevision: "manifest-fixture", commands: [],
-    })),
     getInFlightCompletionTurnId: vi.fn(() => null),
     hasRequestAuthCredential: vi.fn(() => true),
     readRuntimeApiKey: vi.fn(() => null),
@@ -308,13 +304,11 @@ vi.mock("@/features/guardian/components/Composer", () => ({
   Composer: ({
     onSend,
     onProviderChange,
-    slashCommandLibrary,
   }: {
     onSend: (text: string, options?: { slashIntent?: Record<string, unknown> }) => Promise<void>;
     onProviderChange?: (providerId: string) => void;
-    slashCommandLibrary?: SlashCommandLibrary;
   }) => (
-    <div data-testid="composer-stub" data-manifest-revision={slashCommandLibrary?.manifest?.manifestRevision}>
+    <div data-testid="composer-stub">
       <button
         type="button"
         data-testid="composer-send"
@@ -563,6 +557,11 @@ describe("GuardianChat inference rail", () => {
     return eventSources.instances[0];
   }
 
+  it.each(["User", "You", "Assistant"])("renders the explicitly chosen greeting name %s", (name) => {
+    renderChat("draft-thread", { userName: name });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(name);
+  });
+
   it("keeps the rail visible while delayed and clears it at terminal proof", async () => {
     renderChat("1");
     const source = await startTrackedRequest();
@@ -692,31 +691,6 @@ describe("GuardianChat inference rail", () => {
         })
       );
     });
-  });
-
-  it("passes the authenticated catalog revision to the Composer", async () => {
-    renderChat();
-    await waitFor(() => expect(screen.getByTestId("composer-stub"))
-      .toHaveAttribute("data-manifest-revision", "manifest-fixture"));
-    expect(fetchSlashCommandManifest).toHaveBeenCalledWith(expect.any(AbortSignal));
-    expect(apiMock.post).not.toHaveBeenCalled();
-  });
-
-  it("creates a Codex Entry draft through the existing send path", async () => {
-    composerState.slashIntent = {
-      commandId: "codex_entry",
-      rawToken: "/codex",
-      queryText: "",
-      intentKind: "codex",
-      retrievalHint: "none",
-      rawInput: "/codex",
-    };
-    renderChat("1");
-    await startTrackedRequest();
-    await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith(
-      "/codex/entries/draft", expect.objectContaining({ thread_id: 1 })
-    ));
-    expect(apiMock.post).not.toHaveBeenCalledWith("/codex/entries", expect.anything());
   });
 
   it("routes /obsidian turns through Obsidian-only retrieval", async () => {
