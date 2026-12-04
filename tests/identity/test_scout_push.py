@@ -164,12 +164,12 @@ def test_chunk_progress_requires_the_authorized_task_and_thread(monkeypatch):
 def test_poll_drains_a_bounded_batch_larger_than_eight(monkeypatch):
     now = int(time.time())
     redis = fakeredis.FakeRedis()
-    for i in range(20):
+    for i in range(80):
         redis.zadd(scout_push._DUE, {str(i): now})
     monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
     monkeypatch.setattr(scout_push, "_poll_watch", lambda client, sender, http, db, watch_id, current: client.zadd(scout_push._DUE, {watch_id: current + 12}))
     scout_push._poll(Mock(), None)
-    assert redis.zcount(scout_push._DUE, "-inf", now) == 4
+    assert redis.zcount(scout_push._DUE, "-inf", now) == 16
 
 
 def test_concurrent_admission_never_exceeds_capacity(monkeypatch):
@@ -214,7 +214,7 @@ def test_poll_processes_watches_concurrently_and_bounds_each_batch(monkeypatch):
 
     now = int(time.time())
     redis = fakeredis.FakeRedis()
-    for i in range(20):
+    for i in range(80):
         redis.zadd(scout_push._DUE, {str(i): now})
     monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
     barrier = threading.Barrier(16)
@@ -225,7 +225,7 @@ def test_poll_processes_watches_concurrently_and_bounds_each_batch(monkeypatch):
 
     monkeypatch.setattr(scout_push, "_poll_watch", delivery)
     scout_push._poll(Mock(), None)
-    assert redis.zcount(scout_push._DUE, "-inf", now) == 4
+    assert redis.zcount(scout_push._DUE, "-inf", now) == 16
 
 
 def test_poll_retries_failed_delivery_without_leaking_credentials(monkeypatch, caplog):
@@ -260,3 +260,64 @@ def test_capacity_backlog_is_served_within_refresh_margin(monkeypatch):
         redis.delete(scout_push._LOCK)
     assert len({watch_id for watch_id, _ in visited}) == scout_push._MAX_WATCHES
     assert max(visited_at for _, visited_at in visited) - 1_000 < 60
+
+
+def test_busy_first_batch_does_not_starve_other_due_watches(monkeypatch):
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    for index in range(scout_push._MAX_WATCHES):
+        redis.zadd(scout_push._DUE, {f"{index:03}": now})
+    monkeypatch.setattr(scout_push, "get_redis_client", lambda: redis)
+    def delivery(client, sender, http, db, watch_id, current):
+        if int(watch_id) >= 16:
+            client.zadd(scout_push._DUE, {watch_id: current + 120})
+    monkeypatch.setattr(scout_push, "_poll_watch", delivery)
+    scout_push._poll(Mock(), None)
+    assert redis.zcount(scout_push._DUE, "-inf", now) == 16
+
+
+def test_overlapping_pollers_do_not_duplicate_terminal_delivery(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+
+    now = int(time.time())
+    redis = fakeredis.FakeRedis()
+    mutex = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+
+    @contextmanager
+    def watch_lock(*args, **kwargs):
+        if not mutex.acquire(blocking=False):
+            raise scout_push.LockError("busy")
+        try:
+            yield
+        finally:
+            mutex.release()
+
+    monkeypatch.setattr(redis, "lock", watch_lock)
+    monkeypatch.setattr(scout_push, "role_for_preview_email", lambda _: "guest")
+    monkeypatch.setattr(scout_push, "_phase", lambda *args: "ready")
+    watch = scout_push.Watch(
+        str(uuid4()), str(uuid4()), "account-a", SUBJECT, "scoped-session", "task", 5,
+        now + 100, "ab" * 32,
+    )
+    redis.set(SessionStore.delivery_key(watch.session_id), SUBJECT)
+    scout_push._save(redis, watch, now)
+    sender = Mock()
+    def send(*args):
+        entered.set()
+        assert release.wait(timeout=5)
+        return "accepted"
+    sender.send.side_effect = send
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(scout_push._poll_watch, redis, sender, Mock(), None, watch.watch_id, now)
+        assert entered.wait(timeout=5)
+        second = workers.submit(scout_push._poll_watch, redis, sender, Mock(), None, watch.watch_id, now)
+        second.result(timeout=5)
+        release.set()
+        first.result(timeout=5)
+    sender.send.assert_called_once()
+    assert redis.zscore(scout_push._DUE, watch.watch_id) is None

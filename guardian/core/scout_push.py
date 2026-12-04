@@ -429,7 +429,7 @@ def _poll(sender: APNs, chatlog_db) -> None:
     if not client.set(_LOCK, secrets.token_hex(8), nx=True, ex=4):
         return
     now = int(time.time())
-    ids = client.zrangebyscore(_DUE, "-inf", now, start=0, num=_BATCH)
+    ids = client.zrangebyscore(_DUE, "-inf", now, start=0, num=_MAX_WATCHES)
     with httpx.Client(http2=True, timeout=3, trust_env=False) as http:
         def deliver(raw) -> None:
             watch_id = raw.decode("ascii") if isinstance(raw, bytes) else raw
@@ -440,8 +440,9 @@ def _poll(sender: APNs, chatlog_db) -> None:
                 logger.warning("Scout push watch could not be delivered")
                 client.zadd(_DUE, {watch_id: now + 30}, xx=True)
 
-        # A bounded pool drains multiple watches concurrently. Existing
-        # per-watch leases still serialize registration and delivery.
+        # Scan the bounded admitted set so busy earlier watches cannot
+        # prevent later due watches from reaching a worker. Per-watch leases
+        # serialize registration and delivery across overlapping pollers.
         with ThreadPoolExecutor(max_workers=_BATCH) as workers:
             list(workers.map(deliver, ids))
 
