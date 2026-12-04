@@ -20,6 +20,7 @@ private let ScoutThreadRenamedNotification = Notification.Name("ScoutThreadRenam
 struct GuardianChatView: View {
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
     @AppStorage("scout.accountSessionGeneration") private var accountGeneration = 0
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scoutAccentTheme) private var accentTheme
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
@@ -342,8 +343,9 @@ struct GuardianChatView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 28, height: 28)
-                    .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+                    .frame(width: 36, height: 36)
+                    .foregroundStyle(colorScheme == .dark ? Color.white : Color(white: 0.06))
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(isNavigationExpanded ? "Collapse application navigation" : "Expand application navigation")
