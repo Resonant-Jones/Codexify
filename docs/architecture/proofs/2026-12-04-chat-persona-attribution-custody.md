@@ -76,3 +76,38 @@ G01A has no unresolved blocker or file-boundary adjustment.
 attribution need their own proof. Delegation, provider execution, a live
 installation, and portable history remain outside this receipt. The release
 gate remains HOLD.
+
+## Independent integration reconciliation
+
+The implementation commit was `6d1821ee3a30b5f74156b5253b610585657ab868`.
+GitHub main matched its parent at review. The original implementation reran
+at **120 focused passes and 7 migrated PostgreSQL passes**, with zero failures
+or skips.
+
+Two existing historical migration tests then exposed an integration regression.
+The ORM selected or inserted `accepted_persona_attribution` while those tests
+were exercising the schema at `e4b7c2d9a601` or `a9d7c2e4b601`. Both failed
+with PostgreSQL `UndefinedColumn` on the implementation commit, and both passed
+on its parent in a detached worktree on the same disposable server.
+
+The reconciliation commit leaves the mapped attribute unset on snapshot-less
+inserts and defers it on general attempt loads. Both canonical G01A readers
+explicitly load it in their attempt query. Admission with a captured selection
+still requires a successful database write. The migration and its downgrade
+guard are identical to the original implementation.
+
+On the corrected branch, the two G01A commands above passed **120/120** and
+**7/7** again. The following additional command passed **7/7** using the
+historical fixtures' required private, Unix-socket-only PostgreSQL 15.19 server.
+All three suites finished with zero failures and zero skips.
+
+```sh
+python -m pytest -o addopts='' -v \
+  tests/migration/test_accepted_chat_source_custody_postgres.py \
+  tests/migration/test_accepted_chat_intent_revision_postgres.py
+```
+
+The Alembic head remained `f2a6b1c9d704`. The patch whitespace check passed.
+Code inspection also confirmed that the existing thread task-list route
+authorizes the thread before listing attempts. Its receipt projection includes
+the new field. The scope of the proof remains admission and canonical readback.

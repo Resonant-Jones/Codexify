@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import cast, create_engine, func, inspect, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB, array
-from sqlalchemy.orm import Session, aliased, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker, undefer
 from sqlalchemy.pool import NullPool
 
 from guardian.conversation_origin import ConversationOriginSystem
@@ -697,10 +697,13 @@ def create_chat_completion_attempt(
             turn_lock_token=turn_lock_token,
             accepted_account_id=accepted_account_id,
             accepted_user_message_id=source_id,
-            accepted_persona_attribution=capture_accepted_persona_attribution(
-                session, persona_selection_snapshot, accepted_account_id
-            ),
         )
+        # Historical callers can write attempts on pre-attribution schemas.
+        # A captured selection always requires successful custody persistence.
+        if persona_selection_snapshot is not None:
+            attempt.accepted_persona_attribution = capture_accepted_persona_attribution(
+                session, persona_selection_snapshot, accepted_account_id
+            )
         if (
             source_id is not None
             and turn is not None
@@ -994,6 +997,7 @@ def get_chat_completion_attempt_by_task_id(
     with chatlog_db._sa_session() as session:
         attempt = (
             session.query(ChatCompletionAttempt)
+            .options(undefer(ChatCompletionAttempt.accepted_persona_attribution))
             .filter_by(backend_task_id=backend_task_id)
             .one_or_none()
         )
@@ -1021,6 +1025,7 @@ def list_chat_completion_attempts_for_thread(
     with chatlog_db._sa_session() as session:
         attempts = (
             session.query(ChatCompletionAttempt)
+            .options(undefer(ChatCompletionAttempt.accepted_persona_attribution))
             .filter_by(thread_id=thread_id)
             .order_by(
                 ChatCompletionAttempt.created_at.desc(),

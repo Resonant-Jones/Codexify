@@ -29,6 +29,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
     event,
     false,
@@ -1628,6 +1629,14 @@ def _compile_sqlite_intent_revision_check(_expr, _compiler, **_kwargs):
     return intent_schema.REVISION_CHECK_SQL.format(version_byte="X'01'")
 
 
+class _AcceptedPersonaJSON(TypeDecorator):
+    """Omit an unset attribute from INSERT and bind explicit None as SQL NULL."""
+
+    impl = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+    should_evaluate_none = True
+    cache_ok = True
+
+
 class ChatCompletionAttempt(Base):
     """Durable identity and thread binding for one queued chat completion."""
 
@@ -1662,7 +1671,7 @@ class ChatCompletionAttempt(Base):
     # Original authenticated ordinary-chat custody; NULL legacy rows confer none.
     accepted_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     accepted_persona_attribution: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+        _AcceptedPersonaJSON(), deferred=True
     )
     # A historical identity snapshot. Source deletion leaves it unresolved.
     accepted_user_message_id: Mapped[int | None] = mapped_column(
