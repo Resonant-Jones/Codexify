@@ -28,6 +28,7 @@ from guardian.core.dependencies import (
 from guardian.queue.redis_queue import get_redis_client
 from guardian.services.account_restore import (
     AccountRestoreError,
+    AccountRestoreLimits,
     AccountRestoreService,
 )
 from guardian.services.openai_account_import import (
@@ -877,15 +878,41 @@ async def import_account_metadata(
         return JSONResponse(status_code=error.status_code, content=error.to_payload())
 
     try:
+        limits = AccountRestoreLimits.from_env()
+        if file.size is not None and file.size > limits.max_archive_bytes:
+            raise AccountRestoreError(
+                "Account restore archive exceeds the compressed byte limit",
+                code="archive_size_limit_exceeded",
+                status_code=413,
+                validated=False,
+                notes=["No database writes were performed."],
+                details={
+                    "actual_bytes": file.size,
+                    "max_archive_bytes": limits.max_archive_bytes,
+                },
+            )
+
         chunks = bytearray()
         while True:
-            chunk = await file.read(1024 * 1024)
+            remaining_bytes = limits.max_archive_bytes - len(chunks)
+            chunk = await file.read(min(1024 * 1024, remaining_bytes + 1))
             if not chunk:
                 break
+            if len(chunks) + len(chunk) > limits.max_archive_bytes:
+                raise AccountRestoreError(
+                    "Account restore archive exceeds the compressed byte limit",
+                    code="archive_size_limit_exceeded",
+                    status_code=413,
+                    validated=False,
+                    notes=["No database writes were performed."],
+                    details={
+                        "max_archive_bytes": limits.max_archive_bytes,
+                    },
+                )
             chunks.extend(chunk)
 
-        service = AccountRestoreService(chatlog_db)
-        report = service.restore_from_zip(bytes(chunks), user_id=user_id)
+        service = AccountRestoreService(chatlog_db, limits=limits)
+        report = service.restore_from_zip(chunks, user_id=user_id)
         return report
     except AccountRestoreError as exc:
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())

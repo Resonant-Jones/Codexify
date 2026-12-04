@@ -345,3 +345,47 @@ def test_accepted_selection_requires_exact_owned_revision(
             chatlog_db=db,
             accepted_selection=PersonaSelectionSnapshot("axis", revision),
         )
+
+
+def test_inherited_revision_contributes_only_character_and_preserves_independent_config(
+    persona_profiles,
+):
+    from guardian.tasks.types import PersonaSelectionSnapshot
+
+    db = _FakeChatDB()
+    independent = {"providerId": "openai", "modelId": "original-model"}
+    db.thread.update(user_id="account-a", thread_config=independent.copy())
+    first = switch_thread_profile(1, "axis", chatlog_db=db)
+    current = persona_profiles.get_persona_profile_by_id("axis", account_id="account-a")
+    authored = persona_profiles.authored_manifest_dict(current.manifest)
+    authored.update(apiVersion="codexify.persona/v2", model={"intent": "INHERIT"})
+    persona_profiles.update_persona_profile(
+        "axis", account_id="account-a", manifest=authored, expected_revision=1
+    )
+    assert resolve_thread_system_profile(1, chatlog_db=db) == first
+
+    inherited = switch_thread_profile(1, "axis", chatlog_db=db)
+    assert inherited.model_intent == "INHERIT"
+    assert inherited.active_profile_revision == 2
+    assert inherited.system_prompt == first.system_prompt
+    assert db.thread["thread_config"] == independent
+    catalog = next(
+        item
+        for item in list_available_system_profiles(thread_id=1, chatlog_db=db)
+        if item["id"] == "axis"
+    )
+    assert catalog["model_intent"] == "INHERIT"
+    for field in (
+        "mode",
+        "provider_override",
+        "model_override",
+        "temperature_override",
+    ):
+        assert getattr(inherited, field) is None
+        assert catalog[field] is None
+    assert (
+        resolve_thread_system_profile(
+            1, chatlog_db=db, accepted_selection=PersonaSelectionSnapshot("axis", 1)
+        )
+        == first
+    )

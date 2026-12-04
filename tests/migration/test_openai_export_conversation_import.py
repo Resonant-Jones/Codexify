@@ -20,10 +20,10 @@ from sqlalchemy.engine import make_url
 
 from backend.rag.openai_export_conversation_import import (
     ImportDiagnostics,
-    _count_messages_in_conversation,
-    _matches_title_filter,
-    _extract_messages_from_conversation,
     _compute_latest_timestamp,
+    _count_messages_in_conversation,
+    _extract_messages_from_conversation,
+    _matches_title_filter,
     import_openai_export_conversations,
 )
 
@@ -53,9 +53,9 @@ def transaction_postgres_url(
     if not base_url:
         pytest.skip("TEST_DATABASE_URL is required for the PostgreSQL transaction test")
     psycopg = pytest.importorskip("psycopg")
-    from psycopg import sql
     from alembic import command
     from alembic.config import Config
+    from psycopg import sql
 
     database_name = f"codexify_import_tx_{uuid.uuid4().hex[:12]}"
     parsed_url = make_url(base_url)
@@ -66,7 +66,9 @@ def transaction_postgres_url(
         hide_password=False
     )
     with psycopg.connect(admin_url, autocommit=True) as conn:
-        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database_name)))
+        conn.execute(
+            sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database_name))
+        )
     try:
         monkeypatch.setenv("DATABASE_URL", database_url)
         repo_root = Path(__file__).resolve().parents[2]
@@ -183,9 +185,7 @@ def _snapshot_modules(
         parent_name, _, child_name = name.rpartition(".")
         parent = sys.modules.get(parent_name)
         parent_attr = (
-            getattr(parent, child_name, _MISSING)
-            if parent is not None
-            else _MISSING
+            getattr(parent, child_name, _MISSING) if parent is not None else _MISSING
         )
         state[name] = (sys.modules.get(name, _MISSING), parent, parent_attr)
     return state
@@ -194,9 +194,7 @@ def _snapshot_modules(
 def _restore_modules(
     state: dict[str, tuple[Any, types.ModuleType | None, Any]],
 ) -> None:
-    for name, (module, original_parent, parent_attr) in reversed(
-        list(state.items())
-    ):
+    for name, (module, original_parent, parent_attr) in reversed(list(state.items())):
         if module is _MISSING:
             sys.modules.pop(name, None)
         else:
@@ -214,7 +212,7 @@ def _restore_modules(
 
 
 @pytest.fixture(autouse=True)
-def _assert_fake_psycopg_does_not_leak() -> Generator[None]:
+def _assert_fake_psycopg_does_not_leak() -> Generator[None, None, None]:
     yield
     leaked = [
         name
@@ -227,13 +225,11 @@ def _assert_fake_psycopg_does_not_leak() -> Generator[None]:
 @pytest.fixture
 def import_modules(
     monkeypatch: pytest.MonkeyPatch,
-) -> Generator[ImportModules]:
+) -> Generator[ImportModules, None, None]:
     module_state = _snapshot_modules(_SCOPED_IMPORT_MODULE_NAMES)
     _install_fake_psycopg(monkeypatch)
     modules = ImportModules(
-        chatgpt_migration=importlib.import_module(
-            "backend.rag.chatgpt_migration"
-        ),
+        chatgpt_migration=importlib.import_module("backend.rag.chatgpt_migration"),
         dependencies=importlib.import_module("guardian.core.dependencies"),
     )
     try:
@@ -291,9 +287,7 @@ class ImportStore:
         t = self.threads.get(thread_id)
         return dict(t) if t else None
 
-    def update_thread_metadata(
-        self, thread_id: int, metadata: dict[str, Any]
-    ) -> bool:
+    def update_thread_metadata(self, thread_id: int, metadata: dict[str, Any]) -> bool:
         if thread_id not in self.threads:
             return False
         self.threads[thread_id]["metadata"] = dict(metadata)
@@ -314,15 +308,12 @@ class ImportStore:
                 "thread_id": thread_id,
                 "role": role,
                 "content": content,
-                "created_at": created_at
-                or datetime.now(timezone.utc).isoformat(),
+                "created_at": created_at or datetime.now(timezone.utc).isoformat(),
             }
         )
         return mid
 
-    def set_message_meta(
-        self, message_id: int, meta: dict[str, Any]
-    ) -> None:
+    def set_message_meta(self, message_id: int, meta: dict[str, Any]) -> None:
         self._message_meta[message_id] = dict(meta)
 
     def get_message_meta(self, message_id: int) -> dict[str, Any]:
@@ -336,9 +327,7 @@ def import_store(
 ) -> ImportStore:
     store = ImportStore()
     monkeypatch.setattr(import_modules.dependencies, "chatlog_db", store)
-    monkeypatch.setattr(
-        import_modules.dependencies, "init_database", lambda: store
-    )
+    monkeypatch.setattr(import_modules.dependencies, "init_database", lambda: store)
     monkeypatch.setattr(
         import_modules.chatgpt_migration,
         "_persist_temporal_metadata",
@@ -491,7 +480,8 @@ def _write_sharded_conversations(
     )
     for i, conv in enumerate(conversations[1:], start=2):
         (part / f"file_{i:025d}.dat").write_text(
-            json.dumps(conv), encoding="utf-8",
+            json.dumps(conv),
+            encoding="utf-8",
         )
 
 
@@ -639,9 +629,7 @@ def test_workspace_and_unassigned_dat_shards_import(
     assert diag.conversations_discovered == 2
     assert diag.conversations_imported == 2
     assert diag.messages_imported == 2
-    assert {thread["user_id"] for thread in import_store.threads.values()} == {
-        "tester"
-    }
+    assert {thread["user_id"] for thread in import_store.threads.values()} == {"tester"}
 
 
 def test_same_source_archive_is_idempotent_per_owner(
@@ -669,8 +657,7 @@ def test_same_source_archive_is_idempotent_per_owner(
         for thread_id, thread in store.threads.items():
             if (
                 thread["user_id"] == user_id
-                and thread["metadata"].get("source_thread_id")
-                == source_thread_id
+                and thread["metadata"].get("source_thread_id") == source_thread_id
             ):
                 return thread_id
         return None
@@ -755,9 +742,7 @@ def test_idempotent_reimport_does_not_duplicate(
     """Second import of same conversations produces 0 new records."""
     store = ImportStore()
     monkeypatch.setattr(import_modules.dependencies, "chatlog_db", store)
-    monkeypatch.setattr(
-        import_modules.dependencies, "init_database", lambda: store
-    )
+    monkeypatch.setattr(import_modules.dependencies, "init_database", lambda: store)
     monkeypatch.setattr(
         import_modules.chatgpt_migration,
         "_persist_temporal_metadata",
@@ -1191,8 +1176,10 @@ def test_order_flags_work_with_embedding_deferral(
     ],
 )
 def test_spooled_order_keeps_global_stable_ties_and_batches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    order: str, expected: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    expected: list[str],
 ) -> None:
     import backend.rag.openai_export_conversation_import as module
 
@@ -1214,18 +1201,26 @@ def test_spooled_order_keeps_global_stable_ties_and_batches(
 
     def fake_batch(*, conversations, **_kwargs):
         seen.extend(str(item["id"]) for item in conversations)
-        return {"threads_imported": len(conversations), "messages_imported": len(conversations)}
+        return {
+            "threads_imported": len(conversations),
+            "messages_imported": len(conversations),
+        }
 
     monkeypatch.setattr(module, "_import_conversation_batch", fake_batch)
-    monkeypatch.setattr(module, "_confirmed_conversation_counts", lambda conversations, **_kwargs: {
-        str(item["id"]): 1 for item in conversations
-    })
+    monkeypatch.setattr(
+        module,
+        "_confirmed_conversation_counts",
+        lambda conversations, **_kwargs: {str(item["id"]): 1 for item in conversations},
+    )
     diag = import_openai_export_conversations(
-        root, user_id="tester", order=order,
-        diagnostic_dir=tmp_path / "diagnostics", batch_conversations=2,
-        on_batch_committed=lambda batch: callbacks.append((
-            batch["batch_number"], batch["batch_total"], batch["conversation_ids"]
-        )),
+        root,
+        user_id="tester",
+        order=order,
+        diagnostic_dir=tmp_path / "diagnostics",
+        batch_conversations=2,
+        on_batch_committed=lambda batch: callbacks.append(
+            (batch["batch_number"], batch["batch_total"], batch["conversation_ids"])
+        ),
     )
     assert diag.errors == []
     assert seen == expected
@@ -1236,29 +1231,43 @@ def test_spooled_order_keeps_global_stable_ties_and_batches(
 
 
 def test_spooled_resume_uses_source_ids_across_batch_boundaries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import backend.rag.openai_export_conversation_import as module
 
     root = tmp_path / "export"
-    _write_conversations_json(root, [
-        _build_mapping_conversation([("user", str(index), float(index))],
-                                    conversation_id=f"source-{index}")
-        for index in range(5)
-    ])
+    _write_conversations_json(
+        root,
+        [
+            _build_mapping_conversation(
+                [("user", str(index), float(index))], conversation_id=f"source-{index}"
+            )
+            for index in range(5)
+        ],
+    )
     calls: list[list[str]] = []
 
     def fake_batch(*, conversations, **_kwargs):
         calls.append([str(item["id"]) for item in conversations])
-        return {"threads_imported": len(conversations), "messages_imported": len(conversations)}
+        return {
+            "threads_imported": len(conversations),
+            "messages_imported": len(conversations),
+        }
 
     monkeypatch.setattr(module, "_import_conversation_batch", fake_batch)
-    monkeypatch.setattr(module, "_confirmed_conversation_counts", lambda conversations, **_kwargs: {
-        str(item["id"]): 1 for item in conversations
-    })
-    kwargs = dict(user_id="tester", diagnostic_dir=tmp_path / "diagnostics",
-                  checkpoint_path=str(tmp_path / "checkpoint"),
-                  batch_conversations=2, resume=True)
+    monkeypatch.setattr(
+        module,
+        "_confirmed_conversation_counts",
+        lambda conversations, **_kwargs: {str(item["id"]): 1 for item in conversations},
+    )
+    kwargs = dict(
+        user_id="tester",
+        diagnostic_dir=tmp_path / "diagnostics",
+        checkpoint_path=str(tmp_path / "checkpoint"),
+        batch_conversations=2,
+        resume=True,
+    )
     first = import_openai_export_conversations(root, **kwargs)
     assert first.errors == []
     assert calls == [["source-0", "source-1"], ["source-2", "source-3"], ["source-4"]]
@@ -1278,9 +1287,7 @@ def test_idempotent_rerun_with_deferred_embeddings(
     """Idempotent re-run works with deferred embedding mode."""
     store = ImportStore()
     monkeypatch.setattr(import_modules.dependencies, "chatlog_db", store)
-    monkeypatch.setattr(
-        import_modules.dependencies, "init_database", lambda: store
-    )
+    monkeypatch.setattr(import_modules.dependencies, "init_database", lambda: store)
     monkeypatch.setattr(
         import_modules.chatgpt_migration,
         "_persist_temporal_metadata",
@@ -1319,20 +1326,24 @@ def test_idempotent_rerun_with_deferred_embeddings(
     export_root = tmp_path / "export"
     _write_conversations_json(
         export_root,
-        [_build_mapping_conversation(
-            [("user", "A", 1.0)],
-            conversation_id="stable",
-            title="Stable",
-        )],
+        [
+            _build_mapping_conversation(
+                [("user", "A", 1.0)],
+                conversation_id="stable",
+                title="Stable",
+            )
+        ],
     )
 
     first = import_openai_export_conversations(
-        export_root, user_id="tester",
+        export_root,
+        user_id="tester",
         embedding_mode="defer",
         diagnostic_dir=tmp_path / "diag1",
     )
     second = import_openai_export_conversations(
-        export_root, user_id="tester",
+        export_root,
+        user_id="tester",
         embedding_mode="defer",
         diagnostic_dir=tmp_path / "diag2",
     )
@@ -1358,11 +1369,14 @@ def test_postgres_source_identity_replay_keeps_canonical_ids() -> None:
         def _connect(self):
             conn = psycopg.connect(database_url, row_factory=dict_row)
             with conn.cursor() as cur:
-                cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                cur.execute(
+                    sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+                )
             return conn
 
-        def create_chat_thread(self, *, user_id, title, summary, project_id,
-                               metadata, origin_system):
+        def create_chat_thread(
+            self, *, user_id, title, summary, project_id, metadata, origin_system
+        ):
             with self._connect() as conn, conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO chat_threads (user_id, origin_system, metadata) "
@@ -1373,7 +1387,9 @@ def test_postgres_source_identity_replay_keeps_canonical_ids() -> None:
 
         def get_chat_thread(self, thread_id):
             with self._connect() as conn, conn.cursor() as cur:
-                cur.execute("SELECT metadata FROM chat_threads WHERE id = %s", (thread_id,))
+                cur.execute(
+                    "SELECT metadata FROM chat_threads WHERE id = %s", (thread_id,)
+                )
                 return cur.fetchone()
 
         def update_thread_metadata(self, thread_id, metadata):
@@ -1421,18 +1437,31 @@ def test_postgres_source_identity_replay_keeps_canonical_ids() -> None:
 
         def ingest(source_thread_id: str, source_message_id: str):
             return migration._ingest_canonical_messages(
-                chatlog_db=store, user_id="account-a", title="Imported",
-                thread_summary="Imported from Claude", import_source="claude",
-                import_profile="claude_import", source_thread_id=source_thread_id,
-                messages=[{
-                    "source_thread_id": source_thread_id,
-                    "source_message_id": source_message_id,
-                    "turn_index": 0, "source_created_at": timestamp,
-                    "imported_at": timestamp, "role": "user", "content": "Hello",
-                }],
-                imports_project_id=1, import_grouping_metadata={},
-                pending_embed_items=[], pending_embed_message_ids=[],
-                filtered_count=0, filtered_reasons={}, embedding_mode="off",
+                chatlog_db=store,
+                user_id="account-a",
+                title="Imported",
+                thread_summary="Imported from Claude",
+                import_source="claude",
+                import_profile="claude_import",
+                source_thread_id=source_thread_id,
+                messages=[
+                    {
+                        "source_thread_id": source_thread_id,
+                        "source_message_id": source_message_id,
+                        "turn_index": 0,
+                        "source_created_at": timestamp,
+                        "imported_at": timestamp,
+                        "role": "user",
+                        "content": "Hello",
+                    }
+                ],
+                imports_project_id=1,
+                import_grouping_metadata={},
+                pending_embed_items=[],
+                pending_embed_message_ids=[],
+                filtered_count=0,
+                filtered_reasons={},
+                embedding_mode="off",
                 disable_personal_facts=True,
             )
 
@@ -1443,12 +1472,18 @@ def test_postgres_source_identity_replay_keeps_canonical_ids() -> None:
             cur.execute("SELECT id, extra_meta FROM chat_messages")
             original = cur.fetchone()
 
-        assert migration._find_existing_thread_for_source(
-            store, "account-a", "claude-conversation", origin_system=None
-        ) == thread_id
-        assert migration._find_existing_thread_for_source(
-            store, "account-a", "claude-conversation", origin_system="openai"
-        ) is None
+        assert (
+            migration._find_existing_thread_for_source(
+                store, "account-a", "claude-conversation", origin_system=None
+            )
+            == thread_id
+        )
+        assert (
+            migration._find_existing_thread_for_source(
+                store, "account-a", "claude-conversation", origin_system="openai"
+            )
+            is None
+        )
         assert ingest("claude-conversation", "claude-message") == (0, 0)
         with store._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) AS n FROM chat_threads")
@@ -1483,8 +1518,13 @@ def test_postgres_source_identity_replay_keeps_canonical_ids() -> None:
                 store, thread_id, "claude-message"
             )
     finally:
-        with psycopg.connect(database_url, autocommit=True) as conn, conn.cursor() as cur:
-            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+        with (
+            psycopg.connect(database_url, autocommit=True) as conn,
+            conn.cursor() as cur,
+        ):
+            cur.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
 
 
 def test_postgres_conversation_transaction_rolls_back_and_replays(
@@ -1506,10 +1546,15 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
     )
     original_persist = migration._persist_temporal_metadata
 
-    def readback(source_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    def readback(
+        source_id: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
         from psycopg.rows import dict_row
 
-        with psycopg.connect(database_url, row_factory=dict_row) as conn, conn.cursor() as cur:
+        with (
+            psycopg.connect(database_url, row_factory=dict_row) as conn,
+            conn.cursor() as cur,
+        ):
             cur.execute(
                 "SELECT ct.id, ct.user_id, ct.project_id, p.user_id AS project_user_id, "
                 "ct.origin_system, ct.metadata FROM chat_threads ct "
@@ -1534,7 +1579,9 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
 
     def import_one(source_id: str) -> dict[str, Any]:
         return migration.ingest_chatgpt_conversation_records(
-            [conversation(source_id)], user_id="local", embedding_mode="defer",
+            [conversation(source_id)],
+            user_id="local",
+            embedding_mode="defer",
             disable_personal_facts=True,
         )
 
@@ -1548,7 +1595,9 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
             if calls == 2:
                 raise RuntimeError("synthetic failure after second provenance write")
 
-        monkeypatch.setattr(migration, "_persist_temporal_metadata", fail_after_second_write)
+        monkeypatch.setattr(
+            migration, "_persist_temporal_metadata", fail_after_second_write
+        )
         with pytest.raises(RuntimeError, match="synthetic failure"):
             import_one(source_ids[0])
         assert calls == 2
@@ -1566,10 +1615,16 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
         assert threads[0]["project_id"] is not None
         assert threads[0]["metadata"]["source_thread_id"] == source_ids[0]
         assert all(message["user_id"] == "local" for message in messages)
-        assert [message["extra_meta"]["source_message_id"] for message in messages] == ["m1", "m2"]
+        assert [message["extra_meta"]["source_message_id"] for message in messages] == [
+            "m1",
+            "m2",
+        ]
         identity_before = (
             threads[0]["id"],
-            [(message["id"], message["thread_id"], message["extra_meta"]) for message in messages],
+            [
+                (message["id"], message["thread_id"], message["extra_meta"])
+                for message in messages
+            ],
         )
         replay = import_one(source_ids[0])
         assert (replay["threads_imported"], replay["messages_imported"]) == (0, 0)
@@ -1577,7 +1632,10 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
         assert replay_evidence_count == evidence_count
         assert (
             replay_threads[0]["id"],
-            [(message["id"], message["thread_id"], message["extra_meta"]) for message in replay_messages],
+            [
+                (message["id"], message["thread_id"], message["extra_meta"])
+                for message in replay_messages
+            ],
         ) == identity_before
 
         calls = 0
@@ -1589,7 +1647,9 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
             if calls == 2:
                 raise psycopg.OperationalError("synthetic database connection failure")
 
-        monkeypatch.setattr(migration, "_persist_temporal_metadata", fail_with_database_error)
+        monkeypatch.setattr(
+            migration, "_persist_temporal_metadata", fail_with_database_error
+        )
         with pytest.raises(psycopg.OperationalError, match="synthetic database"):
             import_one(source_ids[1])
         assert calls == 2
@@ -1606,9 +1666,12 @@ def test_postgres_conversation_transaction_rolls_back_and_replays(
 def _synthetic_modern_recall_export(root: Path, prefix: str) -> dict[str, bytes]:
     """Readable shards, repeated source identity, referenced image, opaque orphan."""
     workspace = _build_mapping_conversation(
-        [("user", "What is the Helix observatory calibration code?", 1000),
-         ("assistant", "Helix observatory calibration code is HELIX-481726.", 1001)],
-        conversation_id=f"{prefix}-workspace", title="Helix calibration",
+        [
+            ("user", "What is the Helix observatory calibration code?", 1000),
+            ("assistant", "Helix observatory calibration code is HELIX-481726.", 1001),
+        ],
+        conversation_id=f"{prefix}-workspace",
+        title="Helix calibration",
     )
     workspace["workspace_id"] = "external-workspace-provenance"
     workspace["user_id"] = "untrusted-export-owner"
@@ -1616,23 +1679,30 @@ def _synthetic_modern_recall_export(root: Path, prefix: str) -> dict[str, bytes]
         "file_path": "assets/calibration.png",
     }
     unassigned = _build_mapping_conversation(
-        [("user", "Record the spare sensor designation.", 2000),
-         ("assistant", "The spare sensor is AURORA-92.", 2001)],
-        conversation_id=f"{prefix}-unassigned", title="Spare sensor",
+        [
+            ("user", "Record the spare sensor designation.", 2000),
+            ("assistant", "The spare sensor is AURORA-92.", 2001),
+        ],
+        conversation_id=f"{prefix}-unassigned",
+        title="Spare sensor",
     )
     files = {
-        "workspace-helix/conversations__a.part-0001/readable.dat":
-            json.dumps(workspace).encode(),
-        "Unassigned/conversations__b.part-0002/messages.dat":
-            ((json.dumps(unassigned) + "\n") * 2).encode(),
-        "workspace-helix/conversations__a.part-0001/repeated.dat":
-            json.dumps(workspace).encode(),
+        "workspace-helix/conversations__a.part-0001/readable.dat": json.dumps(
+            workspace
+        ).encode(),
+        "Unassigned/conversations__b.part-0002/messages.dat": (
+            (json.dumps(unassigned) + "\n") * 2
+        ).encode(),
+        "workspace-helix/conversations__a.part-0001/repeated.dat": json.dumps(
+            workspace
+        ).encode(),
         "assets/calibration.png": base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         ),
         "assets/unlinked.dat": b"\x00\xff\x01SYNTHETIC-OPAQUE-ORPHAN",
-        "__export_file_manifests__/conversations.json":
-            json.dumps({"file_name": "readable.dat", "file_size": 100}).encode(),
+        "__export_file_manifests__/conversations.json": json.dumps(
+            {"file_name": "readable.dat", "file_size": 100}
+        ).encode(),
     }
     for relative, content in files.items():
         target = root / relative
@@ -1655,18 +1725,37 @@ def test_synthetic_modern_recall_fixture_has_explicit_inventory(tmp_path: Path):
     assert not report.inventory.legacy_detected
     records = {record.path: record for record in report.inventory.files}
     assert set(records) == set(files)
-    assert records["Unassigned/conversations__b.part-0002/messages.dat"].detected_kind == "jsonl"
-    assert records["workspace-helix/conversations__a.part-0001/readable.dat"].detected_kind == "json_object"
+    assert (
+        records["Unassigned/conversations__b.part-0002/messages.dat"].detected_kind
+        == "jsonl"
+    )
+    assert (
+        records["workspace-helix/conversations__a.part-0001/readable.dat"].detected_kind
+        == "json_object"
+    )
     assert records["assets/unlinked.dat"].conversation_candidate is False
-    assert records["__export_file_manifests__/conversations.json"].conversation_candidate is False
+    assert (
+        records["__export_file_manifests__/conversations.json"].conversation_candidate
+        is False
+    )
     evidence = build_openai_export_image_evidence_index(report.inventory)
     linked = resolve_openai_export_image_evidence("assets/calibration.png", evidence)
     assert (linked.source_tag, linked.source_thread_id, linked.source_message_id) == (
-        "uploaded", "inventory-workspace", "m1",
+        "uploaded",
+        "inventory-workspace",
+        "m1",
     )
-    assert resolve_openai_export_image_evidence("assets/unlinked.dat", evidence).evidence_kind == "unlinked"
+    assert (
+        resolve_openai_export_image_evidence(
+            "assets/unlinked.dat", evidence
+        ).evidence_kind
+        == "unlinked"
+    )
     dry = import_openai_export_conversations(
-        root, user_id="account-a", dry_run=True, diagnostic_dir=tmp_path / "diagnostics",
+        root,
+        user_id="account-a",
+        dry_run=True,
+        diagnostic_dir=tmp_path / "diagnostics",
     )
     assert dry.errors == []
     assert (dry.conversations_discovered, dry.messages_discovered) == (2, 4)
@@ -1674,14 +1763,18 @@ def test_synthetic_modern_recall_fixture_has_explicit_inventory(tmp_path: Path):
     opaque.mkdir()
     (opaque / "blob.dat").write_bytes(files["assets/unlinked.dat"])
     rejected = import_openai_export_conversations(
-        opaque, user_id="account-a", dry_run=True, diagnostic_dir=tmp_path / "opaque-diag",
+        opaque,
+        user_id="account-a",
+        dry_run=True,
+        diagnostic_dir=tmp_path / "opaque-diag",
     )
     assert rejected.errors == ["Unrecognized export format: unknown"]
 
 
 @pytest.mark.integration
 def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real staged service/worker/PG writes; queue ports are controlled test doubles.
 
@@ -1690,20 +1783,27 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
     """
     database_url = os.getenv("TEST_DATABASE_URL")
     if not database_url:
-        pytest.skip("TEST_DATABASE_URL is required for synthetic PostgreSQL qualification")
+        pytest.skip(
+            "TEST_DATABASE_URL is required for synthetic PostgreSQL qualification"
+        )
     psycopg = pytest.importorskip("psycopg")
     from psycopg.rows import dict_row
+
+    from guardian.core import dependencies
     from guardian.core.db import GuardianDB
     from guardian.core.pgdb import PgDB
     from guardian.core.storage import StorageManager
+    from guardian.queue.account_import_queue import TASK_TYPE
     from guardian.services.openai_account_import import (
-        AccountImportError, AccountImportLimits, OpenAIAccountImportService, StagedImportFile,
+        AccountImportError,
+        AccountImportLimits,
+        OpenAIAccountImportService,
+        StagedImportFile,
     )
     from guardian.workers.account_import_worker import (
-        AccountImportEmbeddingHandoffRetryable, process_account_import_task,
+        AccountImportEmbeddingHandoffRetryable,
+        process_account_import_task,
     )
-    from guardian.queue.account_import_queue import TASK_TYPE
-    from guardian.core import dependencies
 
     prefix = f"qualification-{uuid.uuid4().hex[:12]}"
     accounts = [f"{prefix}-a", f"{prefix}-b"]
@@ -1716,14 +1816,20 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
 
     def enqueue_embedding(payload):
         if interrupt_handoff:
-            raise RuntimeError("synthetic interruption after durable conversation batch")
+            raise RuntimeError(
+                "synthetic interruption after durable conversation batch"
+            )
         embedding_payloads.append(payload)
         return f"test-queue-{len(embedding_payloads)}"
 
     service = OpenAIAccountImportService(
         db=guardian_db,
-        staging_storage=StorageManager("local", base_path=tmp_path / "staging", url_prefix="/internal"),
-        media_storage=StorageManager("local", base_path=tmp_path / "media", url_prefix="/media"),
+        staging_storage=StorageManager(
+            "local", base_path=tmp_path / "staging", url_prefix="/internal"
+        ),
+        media_storage=StorageManager(
+            "local", base_path=tmp_path / "media", url_prefix="/media"
+        ),
         enqueue_task=lambda job_id, *, user_id: queued.append((job_id, user_id)),
         enqueue_import_embedding_task=enqueue_embedding,
         emit_event=lambda *_args, **_kwargs: None,
@@ -1731,25 +1837,35 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
     )
 
     def readback(account):
-        with psycopg.connect(database_url, row_factory=dict_row) as conn, conn.cursor() as cur:
+        with (
+            psycopg.connect(database_url, row_factory=dict_row) as conn,
+            conn.cursor() as cur,
+        ):
             cur.execute(
                 "SELECT ct.*, p.user_id AS project_user_id "
                 "FROM chat_threads ct JOIN projects p ON p.id=ct.project_id "
-                "WHERE ct.user_id=%s ORDER BY ct.id", (account,),
+                "WHERE ct.user_id=%s ORDER BY ct.id",
+                (account,),
             )
             threads = cur.fetchall()
             cur.execute(
-                "SELECT * FROM chat_messages "
-                "WHERE user_id=%s ORDER BY id", (account,),
+                "SELECT * FROM chat_messages " "WHERE user_id=%s ORDER BY id",
+                (account,),
             )
             return threads, cur.fetchall()
 
     def submit(account, files):
-        created = service.create_job(user_id=account, total_file_count=len(files),
-                                     total_byte_count=sum(map(len, files.values())))
+        created = service.create_job(
+            user_id=account,
+            total_file_count=len(files),
+            total_byte_count=sum(map(len, files.values())),
+        )
         job_id = created["job_id"]
-        service.stage_files(job_id=job_id, user_id=account,
-                            files=[StagedImportFile(path, data) for path, data in files.items()])
+        service.stage_files(
+            job_id=job_id,
+            user_id=account,
+            files=[StagedImportFile(path, data) for path, data in files.items()],
+        )
         service.finalize_job(job_id=job_id, user_id=account)
         assert queued[-1] == (job_id, account)
         return job_id, {"type": TASK_TYPE, "job_id": job_id, "user_id": account}
@@ -1757,15 +1873,25 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
     try:
         with psycopg.connect(database_url) as conn, conn.cursor() as cur:
             for account in accounts:
-                cur.execute("INSERT INTO users(id,username,password_hash) VALUES(%s,%s,'synthetic')",
-                            (account, account))
+                cur.execute(
+                    "INSERT INTO users(id,username,password_hash) VALUES(%s,%s,'synthetic')",
+                    (account, account),
+                )
         baseline = tmp_path / "baseline"
-        _write_conversations_json(baseline, [_build_mapping_conversation(
-            [("user", "Existing synthetic import must remain unchanged.", 10)],
-            conversation_id=f"{prefix}-baseline",
-        )])
+        _write_conversations_json(
+            baseline,
+            [
+                _build_mapping_conversation(
+                    [("user", "Existing synthetic import must remain unchanged.", 10)],
+                    conversation_id=f"{prefix}-baseline",
+                )
+            ],
+        )
         baseline_diag = import_openai_export_conversations(
-            baseline, user_id=accounts[0], messages_only=True, diagnostic_dir=tmp_path / "baseline-diag",
+            baseline,
+            user_id=accounts[0],
+            messages_only=True,
+            diagnostic_dir=tmp_path / "baseline-diag",
         )
         assert baseline_diag.errors == []
         before_threads, before_messages = readback(accounts[0])
@@ -1784,10 +1910,19 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
         assert process_account_import_task(payload, service=service) is True
         completed = service.get_worker_job(job_id=job_id, user_id=accounts[0])
         assert completed["status"] == "completed_with_warnings"
-        assert (completed["imported_thread_count"], completed["imported_message_count"]) == (2, 4)
-        assert set(completed["checkpoint"]["conversation_ids"]) == {f"{prefix}-workspace", f"{prefix}-unassigned"}
-        assert any(detail["code"] == "unsupported_attachment_family" and detail["path"] == "assets/unlinked.dat"
-                   for detail in completed["warning_details"])
+        assert (
+            completed["imported_thread_count"],
+            completed["imported_message_count"],
+        ) == (2, 4)
+        assert set(completed["checkpoint"]["conversation_ids"]) == {
+            f"{prefix}-workspace",
+            f"{prefix}-unassigned",
+        }
+        assert any(
+            detail["code"] == "unsupported_attachment_family"
+            and detail["path"] == "assets/unlinked.dat"
+            for detail in completed["warning_details"]
+        )
         threads, messages = readback(accounts[0])
         assert threads[:1] == before_threads
         assert messages[:1] == before_messages
@@ -1796,13 +1931,17 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
         assert all(t["user_id"] == t["project_user_id"] == accounts[0] for t in threads)
         assert all(t["origin_system"] == "openai" for t in threads)
         for source_id in (f"{prefix}-workspace", f"{prefix}-unassigned"):
-            turns = [m for m in imported if m["extra_meta"]["source_thread_id"] == source_id]
+            turns = [
+                m for m in imported if m["extra_meta"]["source_thread_id"] == source_id
+            ]
             assert [m["extra_meta"]["source_message_id"] for m in turns] == ["m1", "m2"]
             assert [m["extra_meta"]["turn_index"] for m in turns] == [0, 1]
             assert [m["role"] for m in turns] == ["user", "assistant"]
             assert all(m["extra_meta"]["embedding_status"] == "pending" for m in turns)
             assert all(m["extra_meta"]["openai_export_source_path"] for m in turns)
-        assert {p["message_id"] for p in embedding_payloads} == {m["id"] for m in imported}
+        assert {p["message_id"] for p in embedding_payloads} == {
+            m["id"] for m in imported
+        }
         assert all(p["meta"]["user_id"] == accounts[0] for p in embedding_payloads)
         with pytest.raises(AccountImportError) as denied:
             service.get_job(job_id=job_id, user_id=accounts[1])
@@ -1815,55 +1954,117 @@ def test_postgres_synthetic_modern_account_import_recovery_and_lineage(
         assert replay_messages == messages
         # Existing behavior touches replayed threads' updated_at even when no
         # source entity is added. Every other canonical thread field is stable.
-        stable_thread = lambda row: {key: value for key, value in row.items() if key != "updated_at"}
-        assert list(map(stable_thread, replay_threads)) == list(map(stable_thread, threads))
-        assert all(after["updated_at"] >= before["updated_at"]
-                   for before, after in zip(threads, replay_threads))
+        stable_thread = lambda row: {
+            key: value for key, value in row.items() if key != "updated_at"
+        }
+        assert list(map(stable_thread, replay_threads)) == list(
+            map(stable_thread, threads)
+        )
+        assert all(
+            after["updated_at"] >= before["updated_at"]
+            for before, after in zip(threads, replay_threads)
+        )
         threads = replay_threads
-        assert service.get_job(job_id=replay_id, user_id=accounts[0])["status"] == "completed_with_warnings"
+        assert (
+            service.get_job(job_id=replay_id, user_id=accounts[0])["status"]
+            == "completed_with_warnings"
+        )
         second = _build_mapping_conversation(
-            [("user", "Record the unrelated account's calibration.", 3000),
-             ("assistant", "Other observatory code is OTHER-739105.", 3001)],
+            [
+                ("user", "Record the unrelated account's calibration.", 3000),
+                ("assistant", "Other observatory code is OTHER-739105.", 3001),
+            ],
             conversation_id=f"{prefix}-other-account",
         )
-        second_id, second_payload = submit(accounts[1], {"conversations.json": json.dumps([second]).encode()})
+        second_id, second_payload = submit(
+            accounts[1], {"conversations.json": json.dumps([second]).encode()}
+        )
         assert process_account_import_task(second_payload, service=service) is True
         second_threads, second_messages = readback(accounts[1])
         assert (len(second_threads), len(second_messages)) == (1, 2)
-        assert second_threads[0]["user_id"] == second_threads[0]["project_user_id"] == accounts[1]
+        assert (
+            second_threads[0]["user_id"]
+            == second_threads[0]["project_user_id"]
+            == accounts[1]
+        )
         assert "HELIX-481726" not in json.dumps(second_messages, default=str)
         assert "OTHER-739105" not in json.dumps(messages, default=str)
         assert readback(accounts[0]) == (threads, messages)
-        with psycopg.connect(database_url, row_factory=dict_row) as conn, conn.cursor() as cur:
-            cur.execute("SELECT thread_id,source_message_id,source_tag,source_relative_path FROM media_assets WHERE user_id=%s", (accounts[0],))
+        with (
+            psycopg.connect(database_url, row_factory=dict_row) as conn,
+            conn.cursor() as cur,
+        ):
+            cur.execute(
+                "SELECT thread_id,source_message_id,source_tag,source_relative_path FROM media_assets WHERE user_id=%s",
+                (accounts[0],),
+            )
             assets = cur.fetchall()
             assert len(assets) == 1
-            linked_thread = next(t["id"] for t in threads if t["metadata"]["source_thread_id"] == f"{prefix}-workspace")
-            assert assets[0] == {"thread_id": linked_thread, "source_message_id": "m1",
-                                 "source_tag": "uploaded", "source_relative_path": "assets/calibration.png"}
-            cur.execute("SELECT count(*) AS n FROM personal_facts WHERE user_id=ANY(%s)", (accounts,))
+            linked_thread = next(
+                t["id"]
+                for t in threads
+                if t["metadata"]["source_thread_id"] == f"{prefix}-workspace"
+            )
+            assert assets[0] == {
+                "thread_id": linked_thread,
+                "source_message_id": "m1",
+                "source_tag": "uploaded",
+                "source_relative_path": "assets/calibration.png",
+            }
+            cur.execute(
+                "SELECT count(*) AS n FROM personal_facts WHERE user_id=ANY(%s)",
+                (accounts,),
+            )
             assert cur.fetchone()["n"] == 0
-        print(json.dumps({"evidence": "synthetic-modern-import", "job_id": job_id,
-                          "replay_job_id": replay_id, "second_account_job_id": second_id,
-                          "accounts": accounts, "interrupted_messages": 2, "recovered_messages": 4,
-                          "interrupted_checkpoint": interrupted["checkpoint"]["conversation_ids"],
-                          "completed_checkpoint": completed["checkpoint"]["conversation_ids"],
-                          "status": completed["status"], "warnings": completed["warning_details"],
-                          "second_account_owner": second_threads[0]["user_id"],
-                          "second_account_messages": len(second_messages),
-                          "thread_ids": [t["id"] for t in threads],
-                          "source_lineage": [{"id": m["id"], "owner": m["user_id"],
-                                              "thread": m["extra_meta"]["source_thread_id"],
-                                              "message": m["extra_meta"]["source_message_id"],
-                                              "path": m["extra_meta"]["openai_export_source_path"]} for m in imported],
-                          "embedding_status": "pending", "personal_facts": 0}))
+        print(
+            json.dumps(
+                {
+                    "evidence": "synthetic-modern-import",
+                    "job_id": job_id,
+                    "replay_job_id": replay_id,
+                    "second_account_job_id": second_id,
+                    "accounts": accounts,
+                    "interrupted_messages": 2,
+                    "recovered_messages": 4,
+                    "interrupted_checkpoint": interrupted["checkpoint"][
+                        "conversation_ids"
+                    ],
+                    "completed_checkpoint": completed["checkpoint"]["conversation_ids"],
+                    "status": completed["status"],
+                    "warnings": completed["warning_details"],
+                    "second_account_owner": second_threads[0]["user_id"],
+                    "second_account_messages": len(second_messages),
+                    "thread_ids": [t["id"] for t in threads],
+                    "source_lineage": [
+                        {
+                            "id": m["id"],
+                            "owner": m["user_id"],
+                            "thread": m["extra_meta"]["source_thread_id"],
+                            "message": m["extra_meta"]["source_message_id"],
+                            "path": m["extra_meta"]["openai_export_source_path"],
+                        }
+                        for m in imported
+                    ],
+                    "embedding_status": "pending",
+                    "personal_facts": 0,
+                }
+            )
+        )
     finally:
         # Only the test's uniquely named accounts and their dependent rows.
         with psycopg.connect(database_url) as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM media_aliases WHERE asset_id IN (SELECT id FROM media_assets WHERE user_id=ANY(%s))", (accounts,))
-            cur.execute("DELETE FROM uploaded_images WHERE user_id=ANY(%s)", (accounts,))
+            cur.execute(
+                "DELETE FROM media_aliases WHERE asset_id IN (SELECT id FROM media_assets WHERE user_id=ANY(%s))",
+                (accounts,),
+            )
+            cur.execute(
+                "DELETE FROM uploaded_images WHERE user_id=ANY(%s)", (accounts,)
+            )
             cur.execute("DELETE FROM media_assets WHERE user_id=ANY(%s)", (accounts,))
-            cur.execute("DELETE FROM openai_account_import_jobs WHERE user_id=ANY(%s)", (accounts,))
+            cur.execute(
+                "DELETE FROM openai_account_import_jobs WHERE user_id=ANY(%s)",
+                (accounts,),
+            )
             cur.execute("DELETE FROM chat_threads WHERE user_id=ANY(%s)", (accounts,))
             cur.execute("DELETE FROM projects WHERE user_id=ANY(%s)", (accounts,))
             cur.execute("DELETE FROM users WHERE id=ANY(%s)", (accounts,))
@@ -1878,6 +2079,7 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     from threading import Barrier
 
     import psycopg
+
     from backend.rag.chatgpt_migration import ingest_chatgpt_conversation_records
     from guardian.core import dependencies
     from guardian.core.db import GuardianDB
@@ -1886,7 +2088,9 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     from guardian.core.storage import StorageManager
     from guardian.queue.account_import_queue import TASK_TYPE
     from guardian.services.openai_account_import import (
-        AccountImportError, OpenAIAccountImportService, StagedImportFile,
+        AccountImportError,
+        OpenAIAccountImportService,
+        StagedImportFile,
     )
     from guardian.workers.account_import_worker import process_account_import_task
 
@@ -1899,8 +2103,12 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
         )
     service = OpenAIAccountImportService(
         db=GuardianDB(db._sa_url),
-        staging_storage=StorageManager("local", base_path=tmp_path / "stage", url_prefix="/internal"),
-        media_storage=StorageManager("local", base_path=tmp_path / "media", url_prefix="/media"),
+        staging_storage=StorageManager(
+            "local", base_path=tmp_path / "stage", url_prefix="/internal"
+        ),
+        media_storage=StorageManager(
+            "local", base_path=tmp_path / "media", url_prefix="/media"
+        ),
         emit_event=lambda *args, **kwargs: None,
         enqueue_task=lambda *args, **kwargs: None,
         enqueue_import_embedding_task=lambda *args, **kwargs: "synthetic-queue",
@@ -1908,18 +2116,25 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     journey = "g-p-" + "a1" * 16
     second_group = "g-p-" + "b2" * 16
     business = service.create_openai_source(user_id="owner-a", label="Business")["id"]
-    assert service.list_openai_sources(user_id="owner-a") == [{"id": business, "label": "Business"}]
+    assert service.list_openai_sources(user_id="owner-a") == [
+        {"id": business, "label": "Business"}
+    ]
     assert service.list_openai_sources(user_id="owner-b") == []
     with pytest.raises(AccountImportError, match="not found"):
-        service.create_job(user_id="owner-b", total_file_count=1,
-                           total_byte_count=1, openai_import_source_id=business)
+        service.create_job(
+            user_id="owner-b",
+            total_file_count=1,
+            total_byte_count=1,
+            openai_import_source_id=business,
+        )
     personal = service.create_openai_source(user_id="owner-a", label="Pro")["id"]
     other = service.create_openai_source(user_id="owner-b", label="Other")["id"]
 
     def conversation(source_id, group=journey, *, missing=False):
         result = _build_mapping_conversation(
             [("user", "Synthetic conversation", 1000)],
-            conversation_id=source_id, title="Potentially identical title",
+            conversation_id=source_id,
+            title="Potentially identical title",
         )
         if not missing:
             result["conversation_template_id"] = group
@@ -1927,22 +2142,32 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
 
     first = conversation("business-grouped")
     first["mapping"]["m1"]["message"]["metadata"] = {
-        "attachments": [{"file_path": "assets/pixel.png"}, {"file_path": "assets/proof.pdf"}]
+        "attachments": [
+            {"file_path": "assets/pixel.png"},
+            {"file_path": "assets/proof.pdf"},
+        ]
     }
 
     def run_job(source, records, *, media_bytes=None, extra_files=()):
-        files = [StagedImportFile(
-            "workspaces/conversations__a.part-0001/messages.dat",
-            ("\n".join(json.dumps(record) for record in records) + "\n").encode(),
-        )]
+        files = [
+            StagedImportFile(
+                "workspaces/conversations__a.part-0001/messages.dat",
+                ("\n".join(json.dumps(record) for record in records) + "\n").encode(),
+            )
+        ]
         if media_bytes:
-            files.extend([
-                StagedImportFile("assets/pixel.png", media_bytes),
-                StagedImportFile("assets/proof.pdf", b"%PDF-1.4\nsynthetic test PDF"),
-            ])
+            files.extend(
+                [
+                    StagedImportFile("assets/pixel.png", media_bytes),
+                    StagedImportFile(
+                        "assets/proof.pdf", b"%PDF-1.4\nsynthetic test PDF"
+                    ),
+                ]
+            )
         files.extend(extra_files)
         data = service.create_job(
-            user_id="owner-a", total_file_count=len(files),
+            user_id="owner-a",
+            total_file_count=len(files),
             total_byte_count=sum(len(row.data) for row in files),
             openai_import_source_id=source,
         )
@@ -1975,18 +2200,29 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     assert initial["imported_media_count"] == 2
     assert initial["imported_document_count"] == 1
     unresolved_ids = {
-        x["source_thread_id"] for x in initial["warning_details"]
+        x["source_thread_id"]
+        for x in initial["warning_details"]
         if x["code"] == "openai_project_membership_unresolved"
     }
     assert {"business-unknown", "business-ambiguous"}.issubset(unresolved_ids)
     assert len(unresolved_ids) == 3
-    assert any(value.startswith("codexify-openai-unresolved-") for value in unresolved_ids)
+    assert any(
+        value.startswith("codexify-openai-unresolved-") for value in unresolved_ids
+    )
     with db._connect() as conn:
         query = """SELECT t.id, t.project_id, p.system_role
                    FROM chat_threads t JOIN projects p ON p.id=t.project_id
                    WHERE t.metadata->>'source_thread_id'=%s"""
         initial_thread = conn.execute(query, ("business-grouped",)).fetchone()
         business_project = initial_thread["project_id"]
+        custody = conn.execute(
+            "SELECT imported_origin_custody, extra_meta->'imported_message_origin' AS assertion "
+            "FROM chat_messages WHERE thread_id=%s",
+            (initial_thread["id"],),
+        ).fetchone()
+        assert custody["imported_origin_custody"] == "openai_saved_source_v1"
+        assert custody["assertion"]["source_id"] == business
+        assert custody["assertion"]["conversation_id"] == "business-grouped"
         general = conn.execute(query, ("business-other",)).fetchone()
         assert general["system_role"] == "general"
         assert {
@@ -1998,13 +2234,22 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
             ("image", business_project, initial_thread["id"]),
             ("document", business_project, initial_thread["id"]),
         }
-        assert conn.execute(
-            "SELECT count(*) AS n FROM thread_documents WHERE thread_id=%s", (initial_thread["id"],)
-        ).fetchone()["n"] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM thread_documents WHERE thread_id=%s",
+                (initial_thread["id"],),
+            ).fetchone()["n"]
+            == 1
+        )
         assert conn.execute(query, ("business-unknown",)).fetchone() is None
         assert conn.execute(query, ("business-ambiguous",)).fetchone() is None
-        conn.execute("UPDATE projects SET name='Human rename' WHERE id=%s", (business_project,))
-        conn.execute("UPDATE openai_import_sources SET label='Business renamed' WHERE id=%s", (business,))
+        conn.execute(
+            "UPDATE projects SET name='Human rename' WHERE id=%s", (business_project,)
+        )
+        conn.execute(
+            "UPDATE openai_import_sources SET label='Business renamed' WHERE id=%s",
+            (business,),
+        )
         conn.execute(
             "UPDATE chat_threads SET project_id=%s WHERE id=%s",
             (general["project_id"], initial_thread["id"]),
@@ -2014,10 +2259,13 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     replay = run_job(business, rows, media_bytes=png)
     assert replay["canonical_duplicate_count"] >= 2
     assert replay["imported_thread_count"] == 2
-    assert sum(
-        item["code"] == "openai_attachment_placement_conflict"
-        for item in replay["warning_details"]
-    ) == 2
+    assert (
+        sum(
+            item["code"] == "openai_attachment_placement_conflict"
+            for item in replay["warning_details"]
+        )
+        == 2
+    )
     run_job(personal, [conversation("pro-grouped")])
     run_job(business, [conversation("business-new")])
 
@@ -2026,29 +2274,41 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
     # Neither genuine identity may become this rejection's accounting ID.
     conflict = conversation("valid-a")
     conflict["conversation_id"] = "business-grouped"
-    conflict["mapping"]["m1"]["message"]["metadata"] = {"file_path": "assets/conflicted.pdf"}
+    conflict["mapping"]["m1"]["message"]["metadata"] = {
+        "file_path": "assets/conflicted.pdf"
+    }
     conflict_result = run_job(business, [conflict, conversation("valid-a")])
     assert conflict_result["imported_thread_count"] == 1
     assert conflict_result["canonical_duplicate_count"] == 0
-    assert {
-        row["code"] for row in conflict_result["warning_details"]
-    } == {"openai_project_membership_unresolved"}
+    assert {row["code"] for row in conflict_result["warning_details"]} == {
+        "openai_project_membership_unresolved"
+    }
     with db._connect() as conn:
-        assert conn.execute(query, ("valid-a",)).fetchone()["project_id"] == business_project
+        assert (
+            conn.execute(query, ("valid-a",)).fetchone()["project_id"]
+            == business_project
+        )
     same_batch = run_job(
-        business, [conflict, conversation("valid-b"), first],
-        extra_files=[StagedImportFile("assets/conflicted.pdf", b"%PDF-1.4\nunsafe evidence")],
+        business,
+        [conflict, conversation("valid-b"), first],
+        extra_files=[
+            StagedImportFile("assets/conflicted.pdf", b"%PDF-1.4\nunsafe evidence")
+        ],
     )
     assert same_batch["imported_thread_count"] == 2
     assert same_batch["canonical_duplicate_count"] >= 1
-    assert {"openai_project_membership_unresolved", "unresolved_openai_attachment_source"} <= {
-        row["code"] for row in same_batch["warning_details"]
-    }
+    assert {
+        "openai_project_membership_unresolved",
+        "unresolved_openai_attachment_source",
+    } <= {row["code"] for row in same_batch["warning_details"]}
 
     def ingest(record, source, account="owner-a"):
         return ingest_chatgpt_conversation_records(
-            [record], user_id=account, openai_import_source_id=source,
-            disable_personal_facts=True, embedding_mode="off",
+            [record],
+            user_id=account,
+            openai_import_source_id=source,
+            disable_personal_facts=True,
+            embedding_mode="off",
         )
 
     with pytest.raises(OpenAIImportPlacementConflict, match="legacy"):
@@ -2059,35 +2319,72 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
         ingest(first, other, account="owner-b")
 
     gate = Barrier(2)
+
     def concurrent_ingest(i):
         gate.wait(timeout=5)
         return ingest(conversation(f"concurrent-{i}", second_group), business)
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(concurrent_ingest, (1, 2)))
     assert sum(row["projects_created"] for row in outcomes) == 1
 
     with db._connect() as conn:
-        assert conn.execute(query, ("business-grouped",)).fetchone()["project_id"] == general["project_id"]
-        assert conn.execute("SELECT count(*) AS n FROM media_assets WHERE user_id='owner-a'").fetchone()["n"] == 2
-        assert conn.execute(query, ("business-new",)).fetchone()["project_id"] == business_project
-        assert conn.execute(query, ("pro-grouped",)).fetchone()["project_id"] != business_project
-        assert conn.execute(
-            "SELECT count(*) AS n FROM openai_import_project_groups WHERE user_id='owner-b'"
-        ).fetchone()["n"] == 0
-        assert conn.execute(
-            "SELECT count(*) AS n FROM chat_threads WHERE user_id='owner-a' "
-            "AND metadata->>'source_thread_id' LIKE 'codexify-openai-unresolved-%'"
-        ).fetchone()["n"] == 0
-        assert conn.execute(
-            "SELECT count(*) AS n FROM projects WHERE name='Imports' AND user_id IN ('owner-a','owner-b')"
-        ).fetchone()["n"] == 0
-        assert conn.execute("SELECT name FROM projects WHERE id=%s", (business_project,)).fetchone()["name"] == "Human rename"
-        assert service.list_openai_sources(user_id="owner-a")[0]["label"] == "Business renamed"
+        assert (
+            conn.execute(query, ("business-grouped",)).fetchone()["project_id"]
+            == general["project_id"]
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM media_assets WHERE user_id='owner-a'"
+            ).fetchone()["n"]
+            == 2
+        )
+        assert (
+            conn.execute(query, ("business-new",)).fetchone()["project_id"]
+            == business_project
+        )
+        assert (
+            conn.execute(query, ("pro-grouped",)).fetchone()["project_id"]
+            != business_project
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM openai_import_project_groups WHERE user_id='owner-b'"
+            ).fetchone()["n"]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM chat_threads WHERE user_id='owner-a' "
+                "AND metadata->>'source_thread_id' LIKE 'codexify-openai-unresolved-%'"
+            ).fetchone()["n"]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM projects WHERE name='Imports' AND user_id IN ('owner-a','owner-b')"
+            ).fetchone()["n"]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT name FROM projects WHERE id=%s", (business_project,)
+            ).fetchone()["name"]
+            == "Human rename"
+        )
+        assert (
+            service.list_openai_sources(user_id="owner-a")[0]["label"]
+            == "Business renamed"
+        )
         with pytest.raises(psycopg.errors.CheckViolation):
             with conn.transaction():
-                conn.execute("UPDATE chat_threads SET openai_import_source_id=%s WHERE id=%s",
-                             (personal, initial_thread["id"]))
-        conn.execute("UPDATE projects SET archived_at=now() WHERE id=%s", (business_project,))
+                conn.execute(
+                    "UPDATE chat_threads SET openai_import_source_id=%s WHERE id=%s",
+                    (personal, initial_thread["id"]),
+                )
+        conn.execute(
+            "UPDATE projects SET archived_at=now() WHERE id=%s", (business_project,)
+        )
     with pytest.raises(OpenAIImportPlacementConflict, match="archived or deleted"):
         ingest(conversation("business-after-archive"), business)
     with db._connect() as conn:
@@ -2100,10 +2397,13 @@ def test_selected_openai_sources_route_fresh_groups_and_refuse_collisions(
         ).fetchone()["project_id"]
         conn.execute("DELETE FROM chat_threads WHERE project_id=%s", (p,))
         conn.execute("DELETE FROM projects WHERE id=%s", (p,))
-        assert conn.execute(
-            """SELECT project_id FROM openai_import_project_groups
+        assert (
+            conn.execute(
+                """SELECT project_id FROM openai_import_project_groups
                WHERE source_id=%s AND group_id=%s""",
-            (business, second_group),
-        ).fetchone() == {"project_id": None}
+                (business, second_group),
+            ).fetchone()
+            == {"project_id": None}
+        )
     with pytest.raises(OpenAIImportPlacementConflict, match="archived or deleted"):
         ingest(conversation("business-after-delete", second_group), business)

@@ -18,13 +18,16 @@ from fastapi import HTTPException
 from requests import exceptions as req_exc
 
 from guardian.core.accepted_deadline_transport import AcceptedDeadlineTransport
+from guardian.core.chat_thinking_effort import validate_effort
 from guardian.core.completion_terminal import CompletionTerminalEvidence
 from guardian.core.config import Settings, get_settings
 from guardian.core.egress import EgressDeniedError, assert_egress_allowed
 from guardian.core.event_contracts import _coerce_text
 from guardian.core.media_signing import verify_media_signature
 from guardian.core.provider_registry import (
+    configured_openai_gpt6_models,
     default_model_for_provider,
+    is_openai_gpt6_model,
     normalize_model_id,
 )
 from guardian.core.provider_registry import (
@@ -1996,6 +1999,7 @@ def chat_with_ai(
     strict_single_request: bool = False,
     requested_model_is_authoritative: bool = False,
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
+    thinking_effort: str | None = None,
 ):
     settings = _resolve_settings(settings)
     provider_name = _normalize_provider(provider or settings.LLM_PROVIDER)
@@ -2003,6 +2007,9 @@ def chat_with_ai(
 
     require_context(provider_name)
     target_model = model or _default_model_for_provider(provider_name, settings)
+    validate_effort(
+        thinking_effort, provider_name, target_model, reasoning_mode, settings
+    )
     local_model_resolution: LocalModelResolution | None = None
 
     if provider_name == "local":
@@ -2064,11 +2071,19 @@ def chat_with_ai(
                 ),
             )
 
-    if provider_routing_requires_discovered_inventory(provider_name):
+    if (
+        provider_routing_requires_discovered_inventory(provider_name)
+        or thinking_effort is not None
+    ):
         valid, reason = validate_provider_model_selection(
             provider_id=provider_name,
             model_id=target_model,
             settings=settings,
+            **(
+                {"require_available_inventory": True}
+                if thinking_effort is not None
+                else {}
+            ),
         )
         if not valid:
             raise HTTPException(
@@ -2120,6 +2135,11 @@ def chat_with_ai(
                 if strict_provider_model
                 else _normalize_openai_model(target_model, settings)
             ),
+            **(
+                {"thinking_effort": thinking_effort, "reasoning_mode": reasoning_mode}
+                if thinking_effort is not None
+                else {}
+            ),
             **_filter_callable_kwargs(
                 call_openai,
                 {
@@ -2134,6 +2154,11 @@ def chat_with_ai(
         return call_deepseek(
             messages,
             target_model,
+            **(
+                {"_validated_thinking_effort": thinking_effort}
+                if thinking_effort is not None
+                else {}
+            ),
             **_filter_callable_kwargs(
                 call_deepseek,
                 {
@@ -2164,6 +2189,11 @@ def chat_with_ai(
         return call_minimax(
             messages,
             target_model,
+            **(
+                {"thinking_effort": thinking_effort}
+                if thinking_effort is not None
+                else {}
+            ),
             **_filter_callable_kwargs(
                 call_minimax,
                 {
@@ -3884,6 +3914,7 @@ def _call_openai_compatible_chat(
     max_tokens: Optional[int],
     timeout: float,
     settings: Settings,
+    thinking_effort: str | None = None,
     typed_failure_kinds: bool = False,
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
 ):
@@ -3913,13 +3944,17 @@ def _call_openai_compatible_chat(
         "Authorization": f"Bearer {clean_api_key}",
         "Content-Type": "application/json",
     }
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.7 if temperature is None else float(temperature),
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = int(max_tokens)
+    payload: Dict[str, Any] = {"model": model, "messages": messages}
+    if thinking_effort is not None and thinking_effort != "default":
+        payload["reasoning_effort"] = thinking_effort
+    if provider_name == "openai" and is_openai_gpt6_model(model):
+        # These models require the upstream sampling default.
+        if max_tokens is not None:
+            payload["max_completion_tokens"] = int(max_tokens)
+    else:
+        payload["temperature"] = 0.7 if temperature is None else float(temperature)
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
     url = f"{resolved_base}{base_path}"
 
     try:
@@ -4018,14 +4053,25 @@ def call_openai(
     messages,
     model: str,
     *,
+    thinking_effort: str | None = None,
+    reasoning_mode: str | None = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     settings: Optional[Settings] = None,
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
 ):
     settings = _resolve_settings(settings)
+    if is_openai_gpt6_model(model):
+        model = normalize_model_id(model).lower()
+        if model not in configured_openai_gpt6_models(settings):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Requested model '{model}' is not available for provider 'openai'",
+            )
+    validate_effort(thinking_effort, "openai", model, reasoning_mode, settings)
     return _call_openai_compatible_chat(
         provider_name="openai",
+        thinking_effort=thinking_effort,
         provider_display_name="OpenAI",
         egress_target="openai",
         api_key=settings.OPENAI_API_KEY,
@@ -4048,6 +4094,7 @@ def call_deepseek(
     *,
     temperature: Optional[float] = None,
     reasoning_mode: Optional[str] = None,
+    _validated_thinking_effort: str | None = None,
     max_tokens: Optional[int] = None,
     tools: Optional[list[dict[str, Any]]] = None,
     settings: Optional[Settings] = None,
@@ -4069,12 +4116,21 @@ def call_deepseek(
         isinstance(item, dict) and item.get("command_id") for item in tools
     ):
         request_tools, _aliases = build_tool_definitions(tools)
+    # The router checked the roster for this attempt. Recheck current route and mode.
+    validate_effort(
+        _validated_thinking_effort,
+        "deepseek",
+        model,
+        reasoning_mode,
+        settings,
+    )
     payload = build_deepseek_payload(
         model=model,
         messages=messages,
         reasoning_mode=reasoning_mode,
         temperature=temperature,
         tools=request_tools,
+        thinking_effort=_validated_thinking_effort,
     )
     if max_tokens is not None:
         payload["max_tokens"] = int(max_tokens)
@@ -4452,6 +4508,7 @@ def call_minimax(
     messages,
     model: str,
     *,
+    thinking_effort: str | None = None,
     reasoning_mode: Optional[str] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
@@ -4506,6 +4563,7 @@ def call_minimax(
             detail="MINIMAX_API_FLAVOR must be one of: openai, anthropic",
         )
 
+    validate_effort(thinking_effort, "minimax", model, reasoning_mode, settings)
     if api_flavor == "anthropic":
         (
             anthropic_messages,
@@ -4532,10 +4590,14 @@ def call_minimax(
             "Content-Type": "application/json",
         }
         if str(reasoning_mode or "").strip().lower() in {"think", "/think"}:
-            payload["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": 1024,
-            }
+            payload["thinking"] = (
+                {"type": "adaptive"}
+                if model == "MiniMax-M3.1-Flash"
+                else {
+                    "type": "enabled",
+                    "budget_tokens": 1024,
+                }
+            )
         if base_url.endswith("/v1"):
             url = f"{base_url}/messages"
         else:
@@ -4554,6 +4616,12 @@ def call_minimax(
             "Content-Type": "application/json",
         }
         url = f"{base_url}/chat/completions"
+
+    if thinking_effort not in (None, "default"):
+        if api_flavor == "anthropic":
+            payload["output_config"] = {"effort": thinking_effort}
+        else:
+            payload["reasoning_effort"] = thinking_effort
 
     timeout = float(
         getattr(

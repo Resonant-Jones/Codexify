@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { SETTINGS_DENSITY } from "@/features/settings/settingsDensityContract";
 import type { ExtColors, ThemeMode } from "@/types/ui";
+import { resetAccountAppearanceFixture, setAccountAppearanceFixture } from "@/test/accountPresentationHarness";
+
+vi.mock("@/features/settings/accountPresentation", async () => import("@/test/accountPresentationHarness"));
+beforeEach(() => resetAccountAppearanceFixture());
 
 const useConnectorsMock = vi.fn();
 
@@ -121,6 +125,16 @@ describe("SettingsView", () => {
     });
   });
 
+  test("allows a newer wallpaper selection or clear while keeping other appearance controls locked", async () => {
+    const user = userEvent.setup();
+    setAccountAppearanceFixture({ saving: true, wallpaperPending: true });
+    render(<SettingsView {...createSettingsViewProps()} />);
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("button", { name: "Choose Image" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+  });
+
   test("provides a quiet Feedback workspace with an explicit Guardian handoff", async () => {
     const user = userEvent.setup();
     const onStartFeedbackConversation = vi.fn();
@@ -157,7 +171,7 @@ describe("SettingsView", () => {
     expect(onStartFeedbackConversation).toHaveBeenCalledOnce();
   });
 
-  test("renders the Personal Facts tab and panel without breaking the Imprint workspace", async () => {
+  test("renders the Personal Facts tab and panel alongside My Guardian", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
 
@@ -173,16 +187,16 @@ describe("SettingsView", () => {
     });
     expect(screen.getByRole("tab", { name: "Personal Facts" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
 
-    expect(screen.getByText("Imprint Workspace")).toBeInTheDocument();
-    expect(screen.getByTestId("imprint-workspace")).toBeInTheDocument();
-    expect(screen.getByTestId("mock-imprint-review")).toBeInTheDocument();
-    expect(screen.getByTestId("mock-system-prompt-inspector")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "My Guardian" })).toBeInTheDocument();
+    expect(screen.getByText("Imprint Review").closest("details")).not.toHaveAttribute("open");
+    expect(screen.queryByTestId("mock-imprint-review")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mock-system-prompt-inspector")).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("mock-persona-settings")
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Imprint" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "My Guardian" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
@@ -280,7 +294,7 @@ describe("SettingsView", () => {
       screen.getByRole("button", { name: "Import Conversation History" })
     ).toBeInTheDocument();
 
-    for (const tabName of ["Appearance", "Imprint", "Connectors", "Personal Facts"]) {
+    for (const tabName of ["Appearance", "My Guardian", "Connectors", "Personal Facts"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       expect(scrollBody).toBeInTheDocument();
       expect(
@@ -375,8 +389,8 @@ describe("SettingsView", () => {
       screen.getByTestId("settings-appearance-controls-column")
     ).toHaveAttribute("data-layout-span", "column");
 
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
-    expect(screen.getByTestId("imprint-workspace")).toHaveAttribute(
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
+    expect(screen.getByTestId("settings-system-surface")).toHaveAttribute(
       "data-layout-span",
       "full"
     );
@@ -516,22 +530,29 @@ describe("SettingsView", () => {
     expect(screen.getByText("Feed Layout")).toBeInTheDocument();
   });
 
-  test("retains card treatment on Imprint and other non-Appearance tabs", async () => {
+  test("keeps local appearance controls active without showing account sync controls", () => {
+    setAccountAppearanceFixture({ deviceLocal: true, ready: true, greetingReady: false });
+    render(<SettingsView {...createSettingsViewProps()} />);
+
+    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /choose image/i })).toBeEnabled();
+    expect(screen.getByTestId("material-controls-section")).toBeEnabled();
+    expect(screen.queryByLabelText("Greeting name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Keep this workspace/ })).not.toBeInTheDocument();
+  });
+
+  test("retains card treatment on My Guardian and other non-Appearance tabs", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
     render(<SettingsView {...props} />);
 
-    // Imprint tab
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
+    // My Guardian tab
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
 
     const imprintSurface = screen.getByTestId("settings-system-surface");
     expect(imprintSurface).toHaveAttribute("data-variant", "card");
     expect(imprintSurface).not.toHaveStyle({ borderColor: "transparent" });
     expect(imprintSurface).not.toHaveStyle({ background: "transparent" });
-
-    // Nested imprint workspace also retains card default
-    const imprintWorkspace = screen.getByTestId("imprint-workspace");
-    expect(imprintWorkspace).toHaveAttribute("data-variant", "card");
 
     // Data tab
     await user.click(screen.getByRole("tab", { name: "Data" }));
@@ -584,6 +605,29 @@ describe("SettingsView", () => {
       expect(slider.style.accentColor).not.toContain("blue");
       expect(slider.style.accentColor).not.toContain("#");
     }
+  });
+
+  test.each([
+    { ready: false, saving: false, phase: "loading" },
+    { ready: true, saving: true, phase: "saving" },
+  ])("keeps interface controls available while account appearance is $phase", async ({ ready, saving }) => {
+    setAccountAppearanceFixture({ ready, saving });
+    const user = userEvent.setup();
+    const props = createSettingsViewProps();
+    render(<SettingsView {...props} />);
+
+    const rows = screen.getByTestId("dashboard-thread-rows-slider");
+    expect(rows).not.toBeDisabled();
+    fireEvent.change(rows, { target: { value: "3" } });
+    expect(props.setDashboardThreadRows).toHaveBeenCalledWith(3);
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+    expect(screen.getByTestId("surface-warmth-slider")).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Advanced Appearance" }));
+    expect(screen.getByTestId("background-treatment-section")).toBeInTheDocument();
+    expect(screen.getByTestId("depth-slider")).toBeDisabled();
+    expect(screen.getByTestId("fade-slider")).toBeDisabled();
+    expect(document.querySelector("#color-pdf")).not.toBeDisabled();
   });
 
   test("groups Depth and Fade under Background Treatment", async () => {

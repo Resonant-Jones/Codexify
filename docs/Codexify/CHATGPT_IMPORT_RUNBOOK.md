@@ -87,13 +87,17 @@ Notes:
 For the user's complete ChatGPT/OpenAI account export, use the account-owned
 staged import path:
 
-1. Open Settings -> Data -> Import Conversation History.
+1. Open **Settings → Data → Import Conversation History**.
 2. Select **OpenAI (ChatGPT)**.
-3. Use **Choose Folder** for the extracted export directory, or drop the
-   complete directory.
-4. A single ZIP, JSON, or readable `.dat` file can also be selected through
-   **Choose File** or dropped. The current modal stages it through the same
-   account-import coordinator.
+3. **A saved OpenAI import source is required.** Select the saved source for
+   the account that produced the export. If there isn't one yet, enter a
+   **New source name** (for example, `Business Account`) and click **Save source**.
+   Use the same saved source for later exports from that account, and a separate
+   source for each different account. The name is a label, not a sign-in or
+   identity check.
+4. After selecting a source, use **Choose Folder** or drop the complete
+   extracted export directory. You can also use **Choose File** for a ZIP,
+   JSON, or readable `.dat` file.
 5. Keep the page open until the transfer reaches **Accepted — continuing in
    background**. After queue acceptance, the worker continues independently and
    the modal polls `GET /api/imports/openai-account/{job_id}` until terminal status.

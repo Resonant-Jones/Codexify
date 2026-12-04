@@ -263,7 +263,7 @@ private struct ScoutLibraryThumbnail: View {
     }
 }
 
-private struct ScoutLibraryPreview: View {
+struct ScoutLibraryPreview: View {
     let resource: ScoutLibraryResource
     let service: ScoutLibraryService
     @Environment(\.dismiss) private var dismiss

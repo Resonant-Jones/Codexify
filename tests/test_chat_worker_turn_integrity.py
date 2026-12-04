@@ -85,6 +85,10 @@ def _install_durable_seams(
     The recorded call log lets a test assert that the durable write, and not
     the worker's local state, decided the outcome.
     """
+    # This harness supplies the legacy link and terminal ports explicitly.
+    # Canonical PostgreSQL duplicate reconciliation is proven in the native
+    # assistant custody suite.
+    monkeypatch.setattr(chat_worker.dependencies, "chatlog_db", object())
     log: dict[str, list] = {"terminal_writes": [], "observations": [], "cas": []}
 
     def _read(_db, backend_task_id):

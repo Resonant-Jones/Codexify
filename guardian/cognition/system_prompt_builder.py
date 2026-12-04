@@ -16,14 +16,8 @@ from __future__ import annotations
 from typing import Any
 
 from guardian.cognition.generative_ui_prompt import build_generative_ui_guidance_block
-from guardian.cognition.identity_resolution import (
-    resolve_imprint,
-    resolve_persona,
-)
-from guardian.cognition.modular_prompt_builder import (
-    PromptBudgets,
-    build_system_prompt,
-)
+from guardian.cognition.identity_resolution import resolve_imprint, resolve_persona
+from guardian.cognition.modular_prompt_builder import PromptBudgets, build_system_prompt
 from guardian.cognition.prompts import (
     _base_codexify_system_prompt,
     _depth_block,
@@ -85,13 +79,7 @@ def _render_profile_guidance(
 
     system_prompt = str(payload.get("system_prompt") or "").strip()
     if system_prompt:
-        lines.append("system_prompt:")
-        for raw_line in system_prompt.splitlines():
-            line = raw_line.rstrip()
-            if line:
-                lines.append(f"  {line}")
-            else:
-                lines.append("  ")
+        lines.append(f"system_prompt:\n  {system_prompt}")
 
     for key in ("style", "behavior", "constraints"):
         value = blocks_raw.get(key)
@@ -128,9 +116,7 @@ def _build_docs_block(docs: list[Any]) -> str:
         return ""
     sections: list[str] = []
     for doc in docs:
-        sections.append(
-            f"=== System Document: {doc.title} ===\n{doc.content}\n"
-        )
+        sections.append(f"=== System Document: {doc.title} ===\n{doc.content}\n")
     return "\n".join(sections).strip()
 
 
@@ -163,6 +149,11 @@ def _compose_guardian_system_prompt(
 ) -> tuple[str, dict]:
     """
     Orchestrate prompt assembly for Guardian.
+
+    The platform-owned base defines Guardian's stable role and policy
+    obligations, not its name, personality, or relationship to the user.
+    User preferences, persona and authorized context guide presentation;
+    they do not replace the platform actor or override safety and policy.
 
     Returns:
         system_prompt (str): the single system message to prepend
@@ -232,9 +223,7 @@ def _compose_guardian_system_prompt(
     cap_tokens = token_cap or 2000
     system_prompt, builder_meta = build_system_prompt(
         base_system_prompt=_base_codexify_system_prompt(),
-        imprint_block=_imprint_zero_style_block(
-            imprint_data, runtime_identity_context
-        ),
+        imprint_block=_imprint_zero_style_block(imprint_data, runtime_identity_context),
         persona_block=_user_persona_block(persona_body),
         system_docs_block=_system_docs_block(docs_block),
         scratchpad_block=scratchpad_block,
@@ -258,9 +247,7 @@ def _compose_guardian_system_prompt(
         "truncation_notes": builder_meta.get("truncation_notes", []),
         "cap_tokens": cap_tokens,
         "docs_truncated": bool(docs_segment.get("truncated")),
-        "profile_truncated": bool(
-            scratch_segment.get("truncated") and profile_text
-        ),
+        "profile_truncated": bool(scratch_segment.get("truncated") and profile_text),
         "overflow": False,
         "active_profile_id": (
             profile.active_profile_id
@@ -271,10 +258,16 @@ def _compose_guardian_system_prompt(
                 else None
             )
         ),
-        "resolved_persona_source": resolved_persona.source if resolved_persona else None,
+        "resolved_persona_source": (
+            resolved_persona.source if resolved_persona else None
+        ),
         "resolved_imprint_source": resolved_imprint.source,
-        "resolved_persona_source": resolved_persona.source if resolved_persona else None,
-        "resolved_persona_id": resolved_persona.persona_id if resolved_persona else None,
+        "resolved_persona_source": (
+            resolved_persona.source if resolved_persona else None
+        ),
+        "resolved_persona_id": (
+            resolved_persona.persona_id if resolved_persona else None
+        ),
         "persona_has_body": bool(persona_body),
     }
     meta["docs_estimated_tokens"] = estimate_token_cost_for_docs(docs)
@@ -344,9 +337,16 @@ def build_guardian_system_prompt_inspection_metadata(
             )
         },
         "segments": [
-            {key: segment[key] for key in (
-                "name", "chars", "estimated_tokens", "truncated", "cacheable"
-            )}
+            {
+                key: segment[key]
+                for key in (
+                    "name",
+                    "chars",
+                    "estimated_tokens",
+                    "truncated",
+                    "cacheable",
+                )
+            }
             for segment in meta["segments"]
         ],
     }

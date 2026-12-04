@@ -25,6 +25,9 @@ import {
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
 import api from "@/lib/api";
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
+import { resetAccountAppearanceFixture, setAccountAppearanceFixture, wallpaperSelections } from "@/test/accountPresentationHarness";
+
+vi.mock("@/features/settings/accountPresentation", async () => import("@/test/accountPresentationHarness"));
 
 const runtimeHealthState = {
   status: RUNTIME_HEALTH_STATUSES.HEALTHY,
@@ -545,7 +548,7 @@ function installMatchMedia(prefersDark = false) {
 }
 
 function renderWordmark(themeMode: "light" | "dark") {
-  window.localStorage.setItem("cfy.themeMode", themeMode);
+  setAccountAppearanceFixture({ settings: { theme_mode: themeMode } });
   render(<AppShell />);
   return screen.findByRole("button", { name: "Codexify" });
 }
@@ -624,6 +627,7 @@ describe("AppShell canonical desktop geometry", () => {
 });
 
 beforeEach(() => {
+  resetAccountAppearanceFixture();
   setViewportWidth(1280);
   setAuthenticatedAuthState();
 });
@@ -1192,18 +1196,18 @@ describe("AppShell settings utility trigger", () => {
     render(<AppShell />);
 
     expect(screen.getByTestId("app-shell-top-chrome")).toHaveStyle(
-      "grid-template-columns: auto minmax(var(--shell-gap), 1fr) auto"
+      "grid-template-columns: minmax(0, 1fr) auto"
     );
     expect(screen.getByTestId("app-shell-nav-anchor")).toHaveStyle({
       gridColumn: "1",
       justifySelf: "start",
     });
     expect(screen.getByTestId("app-shell-top-nav-rail")).toHaveStyle({
-      flex: "0 0 auto",
+      flex: "0 1 auto",
       width: "fit-content",
     });
     expect(screen.getByTestId("app-shell-utility-cluster")).toHaveStyle({
-      gridColumn: "3",
+      gridColumn: "2",
       justifySelf: "end",
     });
     expect(screen.getByTestId("app-shell-top-nav")).toHaveClass(
@@ -1610,9 +1614,10 @@ describe("AppShell shared gallery persistence truth", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Set as wallpaper" }));
 
     const wallpaper = normalizeMediaUrl("/media/images/global-wallpaper.png?sig=stable");
-    expect(localStorage.getItem("cfy.wallpaper")).toBe(wallpaper);
+    expect(wallpaperSelections).toEqual([wallpaper]);
+    expect(localStorage.getItem("cfy.wallpaper")).toBeNull();
     expect(document.querySelector(".codexify-shell")).toHaveStyle({
-      backgroundImage: expect.stringContaining(wallpaper),
+      backgroundImage: expect.stringContaining("blob:account-wallpaper"),
     });
     expect(screen.queryByRole("menuitem", { name: "Generate Prompt" })).not.toBeInTheDocument();
   });
@@ -1756,9 +1761,8 @@ describe("AppShell gallery demo content", () => {
     fireEvent.contextMenu(seededImage);
     fireEvent.click(screen.getByRole("menuitem", { name: "Set as wallpaper" }));
 
-    expect(localStorage.getItem("cfy.wallpaper")).toBe(
-      "/peekaboo-demo/abstract-signal-study.png"
-    );
+    expect(wallpaperSelections).toEqual(["/peekaboo-demo/abstract-signal-study.png"]);
+    expect(localStorage.getItem("cfy.wallpaper")).toBeNull();
     expect(
       screen.getByRole("img", { name: "Abstract signal study" })
     ).toBeInTheDocument();
@@ -2004,6 +2008,8 @@ describe("AppShell workspace drawer shell", () => {
     const splitWidth = screen.getByRole("separator", { name: "Resize Chat and Workspace" });
     fireEvent.keyDown(splitWidth, { key: "ArrowLeft" });
     const preferred = splitWidth.getAttribute("aria-valuenow");
+    expect(screen.getByTestId("workspace-primary-pane")).toHaveStyle({ flexGrow: "1" });
+    expect(Math.round(parseFloat(screen.getByTestId("workspace-drawer-pane").style.flexBasis))).toBe(Number(preferred));
     // Sidebar has already yielded. Hover and focus alone must not select Workspace.
     fireEvent.mouseOver(item);
     fireEvent.focus(item);
@@ -2190,7 +2196,7 @@ describe("AppShell workspace drawer shell", () => {
     );
     expect(screen.getByTestId("workspace-drawer-pane")).toHaveStyle({
       marginLeft: "auto",
-      padding: "var(--board-edge)",
+      padding: "var(--board-edge) var(--board-edge) var(--board-edge) 0",
     });
     expect(screen.queryAllByTestId("workspace-drawer")).toHaveLength(1);
     expect(screen.queryAllByTestId("workspace-drawer-pane")).toHaveLength(1);
