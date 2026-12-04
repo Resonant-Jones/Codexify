@@ -9,15 +9,7 @@ import UserNotifications
 final class ScoutTaskPush: ObservableObject {
     static let shared = ScoutTaskPush()
 
-    private struct Watch: Codable, Identifiable {
-        let id: UUID
-        let generation: UUID
-        let scope: String
-        let sessionGeneration: Int
-        let taskID: String
-        let threadID: Int
-        let expiresAt: Date
-    }
+    private typealias Watch = ScoutPushWatch
 
     private struct Retired: Codable {
         let generation: UUID
@@ -183,7 +175,9 @@ final class ScoutTaskPush: ObservableObject {
             watch = Watch(id: UUID(), generation: generation, scope: context.scope,
                           sessionGeneration: acceptedSession, taskID: taskID, threadID: threadID,
                           expiresAt: Date().addingTimeInterval(lifetime))
-            knownWatches = Array(knownWatches.suffix(63)) + [watch]
+            knownWatches = ScoutPushWatch.retaining(
+                knownWatches, adding: watch, now: Date(), sessionGeneration: sessionGeneration
+            )
         }
 
         if UIApplication.shared.applicationState == .active && ActivityAuthorizationInfo().areActivitiesEnabled,
@@ -289,7 +283,9 @@ final class ScoutTaskPush: ObservableObject {
     }
 
     func open(_ id: UUID) async {
-        guard let watch = knownWatches.first(where: { $0.id == id }) else { return }
+        guard let watch = ScoutPushWatch.route(
+            id, in: knownWatches, now: Date(), sessionGeneration: sessionGeneration
+        ) else { return }
         guard let context = hostedContext() else {
             queuedOpen = id
             return

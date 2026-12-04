@@ -21,6 +21,7 @@ let package = Package(
             ],
             sources: [
                 "Models/ScoutAppRoute.swift",
+                "Models/ScoutPushWatch.swift",
                 "Models/ScoutSidebarGesture.swift",
                 "Models/ScoutEndpointProfile.swift",
                 "Models/ScoutHealthSnapshot.swift",

@@ -312,18 +312,19 @@ def _phase(chatlog_db, client, watch: Watch) -> str | None:
         return "working"
     for _, event in client.xrevrange(_stream_key(watch.task_id), count=24):
         kind = event.get("type") or event.get(b"type")
-        if kind not in ("task.state", b"task.state"):
-            continue
         try:
             data = json.loads(event.get("data") or event.get(b"data") or "{}")
         except (TypeError, ValueError):
             continue
-        if (
-            isinstance(data, dict)
-            and data.get("task_id") == watch.task_id
-            and data.get("thread_id") == watch.thread_id
-            and data.get("state") == "STREAMING"
-        ):
+        if not isinstance(data, dict) or data.get("thread_id") != watch.thread_id:
+            continue
+        if kind in ("task.state", b"task.state"):
+            if data.get("task_id") == watch.task_id and data.get("state") == "STREAMING":
+                return "working"
+        elif kind in ("task.chunk", b"task.chunk"):
+            if data.get("task_id") == watch.task_id and data.get("delta"):
+                return "working"
+        elif kind in ("task.progress", b"task.progress") and data.get("token"):
             return "working"
     return "waiting"
 

@@ -127,3 +127,35 @@ def test_opt_out_suppresses_already_registered_delivery(monkeypatch):
     scout_push._poll_watch(redis, sender, Mock(), None, watch.watch_id, now)
     sender.send.assert_not_called()
     assert redis.get(scout_push._watch_key(watch.watch_id)) is None
+
+
+def test_streaming_progress_survives_more_than_24_events(monkeypatch):
+    redis = fakeredis.FakeRedis()
+    watch = scout_push.Watch("watch-id", "gen", "account-a", SUBJECT, "scope", "task", 5, 500, activity_token="ab")
+    monkeypatch.setattr(scout_push, "authorize_task_event_read", lambda *args, **kwargs: SimpleNamespace(thread_id=5))
+    monkeypatch.setattr(scout_push, "get_chat_completion_attempt_by_task_id", lambda *args: {"thread_id": 5})
+    redis.xadd(scout_push._stream_key("task"), {"type": "task.state", "data": '{"task_id":"task","thread_id":5,"state":"STREAMING"}'})
+    for _ in range(30):
+        redis.xadd(scout_push._stream_key("task"), {"type": "task.progress", "data": '{"thread_id":5,"token":"x"}'})
+    assert scout_push._phase(None, redis, watch) == "working"
+
+
+def test_terminal_state_takes_precedence_over_streaming_progress(monkeypatch):
+    redis = fakeredis.FakeRedis()
+    watch = scout_push.Watch("watch-id", "gen", "account-a", SUBJECT, "scope", "task", 5, 500, activity_token="ab")
+    monkeypatch.setattr(scout_push, "authorize_task_event_read", lambda *args, **kwargs: SimpleNamespace(thread_id=5))
+    monkeypatch.setattr(scout_push, "get_chat_completion_attempt_by_task_id", lambda *args: {"thread_id": 5, "terminal_event_type": "task.failed"})
+    redis.xadd(scout_push._stream_key("task"), {"type": "task.progress", "data": '{"thread_id":5,"token":"x"}'})
+    assert scout_push._phase(None, redis, watch) == "failed"
+
+
+def test_chunk_progress_requires_the_authorized_task_and_thread(monkeypatch):
+    redis = fakeredis.FakeRedis()
+    watch = scout_push.Watch("watch-id", "gen", "account-a", SUBJECT, "scope", "task", 5, 500, activity_token="ab")
+    monkeypatch.setattr(scout_push, "authorize_task_event_read", lambda *args, **kwargs: SimpleNamespace(thread_id=5))
+    monkeypatch.setattr(scout_push, "get_chat_completion_attempt_by_task_id", lambda *args: {"thread_id": 5})
+    redis.xadd(scout_push._stream_key("task"), {"type": "task.chunk", "data": '{"task_id":"other","thread_id":5,"delta":"x"}'})
+    redis.xadd(scout_push._stream_key("task"), {"type": "task.progress", "data": '{"thread_id":6,"token":"x"}'})
+    assert scout_push._phase(None, redis, watch) == "waiting"
+    redis.xadd(scout_push._stream_key("task"), {"type": "task.chunk", "data": '{"task_id":"task","thread_id":5,"delta":"x"}'})
+    assert scout_push._phase(None, redis, watch) == "working"
