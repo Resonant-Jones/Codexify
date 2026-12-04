@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     JSON,
     TIMESTAMP,
     BigInteger,
@@ -29,14 +30,16 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     false,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.sql.elements import TextClause
 
-from guardian.metering.tokens import InferenceCostSource, InferenceUsageSource
 from guardian.account_observability.tokens import (
     ATTRIBUTION_CONFIDENCES,
     ATTRIBUTION_METHODS,
@@ -53,6 +56,12 @@ from guardian.core.capability_tokens import (
     CapabilityGrantKind,
     CapabilityGrantScope,
     CapabilityGrantStatus,
+)
+from guardian.db.migrations.versions import (
+    a9d7c2e4b601_accepted_chat_intent_revision as intent_schema,
+)
+from guardian.db.migrations.versions import (
+    d7a4e912c6b0_imported_message_origin_custody as imported_origin_schema,
 )
 from guardian.extensions.tokens import (
     CAPABILITY_ENTRY_PROVENANCE_CLASSES,
@@ -71,13 +80,13 @@ from guardian.messaging.tokens import (
     MESSAGE_REQUEST_STATES,
     USERNAME_STATES,
 )
+from guardian.metering.tokens import InferenceCostSource, InferenceUsageSource
 from guardian.protocol_tokens import (
     ACCEPTANCE_STATUSES,
     ACCOUNT_IMPORT_STATUSES,
     CAMPAIGN_EXECUTION_ATTEMPT_STATUSES,
     CAMPAIGN_GOAL_STATUSES,
     CAMPAIGN_STATUSES,
-    ContinuationAuthorityProvenance,
     GUARDIAN_DELEGATION_APPROVAL_MODES,
     GUARDIAN_DELEGATION_APPROVAL_SOURCES,
     GUARDIAN_DELEGATION_APPROVAL_STATES,
@@ -87,6 +96,7 @@ from guardian.protocol_tokens import (
     GUARDIAN_DELEGATION_VISIBILITY_STATUSES,
     PROJECT_MEMORY_POLICY_VERSION,
     AccountImportStatus,
+    ContinuationAuthorityProvenance,
     DelegationJobStatus,
     EmbeddingLifecycleStatus,
     MemoryPersonaLinkKind,
@@ -163,14 +173,15 @@ class User(Base):
     )
 
 
-
 class InferenceUsageEvent(Base):
     """One immutable, content-free provider attempt accounted to an existing user."""
 
     __tablename__ = "inference_usage_events"
 
     id: Mapped[int] = mapped_column(
-        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
     )
     account_id: Mapped[str] = mapped_column(
         String(255), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -202,7 +213,11 @@ class InferenceUsageEvent(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("account_id", "provider_attempt_id", name="uq_inference_usage_account_attempt"),
+        UniqueConstraint(
+            "account_id",
+            "provider_attempt_id",
+            name="uq_inference_usage_account_attempt",
+        ),
         CheckConstraint(
             "usage_source IN ('provider_reported','partial','unavailable')",
             name="inference_usage_source_check",
@@ -349,7 +364,9 @@ class UserPresentation(Base):
         String(255), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     workspace_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    is_unique: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    is_unique: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
     settings: Mapped[dict] = mapped_column(JSON, nullable=False)
     wallpaper_data: Mapped[bytes | None] = mapped_column(LargeBinary)
     wallpaper_mime: Mapped[str | None] = mapped_column(String(32))
@@ -1215,7 +1232,7 @@ class MusicProject(Base):
         nullable=False,
     )
 
-    project: Mapped["Project"] = relationship("Project")
+    project: Mapped[Project] = relationship("Project")
 
     __mapper_args__ = {"eager_defaults": True}
 
@@ -1597,6 +1614,17 @@ class ChatThread(Base):
     )
 
 
+class _AcceptedIntentRevisionCheck(TextClause):
+    """Retain the revision check when fixtures copy ORM metadata to SQLite."""
+
+    inherit_cache = True
+
+
+@compiles(_AcceptedIntentRevisionCheck, "sqlite")
+def _compile_sqlite_intent_revision_check(_expr, _compiler, **_kwargs):
+    return intent_schema.REVISION_CHECK_SQL.format(version_byte="X'01'")
+
+
 class ChatCompletionAttempt(Base):
     """Durable identity and thread binding for one queued chat completion."""
 
@@ -1634,6 +1662,10 @@ class ChatCompletionAttempt(Base):
     accepted_user_message_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True
     )
+    # Omit this private column from identity/lifecycle loads and unbound INSERTs.
+    accepted_intent_revision: Mapped[bytes | None] = mapped_column(
+        LargeBinary().evaluates_none(), nullable=True, deferred=True
+    )
     tool_turn_id: Mapped[str | None] = mapped_column(String(128))
     tool_command_id: Mapped[str | None] = mapped_column(String(512))
     tool_args_hash: Mapped[str | None] = mapped_column(String(64))
@@ -1670,6 +1702,16 @@ class ChatCompletionAttempt(Base):
             "AND length(trim(accepted_account_id)) > 0)",
             name="ck_chat_attempt_source_requires_account",
         ),
+        CheckConstraint(
+            _AcceptedIntentRevisionCheck(intent_schema.REVISION_CHECK),
+            name=intent_schema.CHECK,
+        ),
+        Index(
+            intent_schema.INDEX,
+            "accepted_user_message_id",
+            postgresql_where=text("accepted_intent_revision IS NOT NULL"),
+            sqlite_where=text("accepted_intent_revision IS NOT NULL"),
+        ),
         # The checkpoint columns are all-or-nothing. This must live in the same
         # tuple as the constraints above: a second `__table_args__` assignment
         # would silently replace this one, and `Base.metadata` would then build
@@ -1682,6 +1724,14 @@ class ChatCompletionAttempt(Base):
             "tool_args_hash IS NOT NULL AND tool_checkpoint_at IS NOT NULL)",
             name="ck_chat_completion_attempt_tool_checkpoint_complete",
         ),
+    )
+
+
+for _intent_ddl in intent_schema.CUSTODY_DDL:
+    event.listen(
+        ChatCompletionAttempt.__table__,
+        "after_create",
+        DDL(_intent_ddl).execute_if(dialect="postgresql"),
     )
 
 
@@ -1714,7 +1764,15 @@ class ChatMessage(Base):
         nullable=False,
         server_default="{}",
     )
-    # Hosted Room participant provenance (optional, paired-null constraint)
+    # Ordinary reads and unbound inserts omit the private custody column. This
+    # also permits legacy writers without a value on the pre-custody schema.
+    native_origin_custody: Mapped[str | None] = mapped_column(
+        Text().evaluates_none(), nullable=True, deferred=True
+    )
+    imported_origin_custody: Mapped[str | None] = mapped_column(
+        Text().evaluates_none(), nullable=True, deferred=True
+    )
+
     hosted_room_participant_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("hosted_room_participants.id", ondelete="SET NULL"),
@@ -1751,7 +1809,88 @@ class ChatMessage(Base):
             ")",
             name="ck_chat_messages_paired_provenance",
         ),
+        CheckConstraint(
+            """
+native_origin_custody IS NULL OR COALESCE(
+    (native_origin_custody = 'native_user_v1' AND role = 'user')
+    OR (native_origin_custody = 'native_assistant_attempt_v1' AND role = 'assistant'),
+    FALSE
+)
+            """,
+            name="ck_chat_messages_native_origin_role",
+        ),
     )
+
+
+# Keep explicit PostgreSQL metadata initialization consistent with Alembic.
+# PostgreSQL DDL stays off cloned metadata used by SQLite test fixtures.
+for _import_ddl in (
+    (
+        f"ALTER TABLE %(fullname)s ADD CONSTRAINT {imported_origin_schema.CHECK}"
+        f" CHECK ({imported_origin_schema.CHECK_SQL})"
+    ),
+    *imported_origin_schema.TRIGGER_DDL,
+):
+    event.listen(
+        ChatMessage.__table__,
+        "after_create",
+        DDL(_import_ddl).execute_if(dialect="postgresql"),
+    )
+
+
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+ALTER TABLE %(fullname)s ADD CONSTRAINT ck_chat_messages_native_origin_assertion
+CHECK (
+CASE WHEN native_origin_custody IS NULL THEN TRUE ELSE
+CASE
+    WHEN jsonb_typeof(extra_meta->'message_origin') = 'object'
+        AND jsonb_typeof(extra_meta->'message_origin'->'version') = 'number'
+        AND extra_meta->'message_origin'->'version' = '1'::jsonb
+        AND extra_meta->'message_origin'->'origin_system' = '"codexify"'::jsonb
+        AND jsonb_typeof(extra_meta->'message_origin'->'asserted_at') = 'string'
+        AND extra_meta->'message_origin'->>'asserted_at' ~
+            '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+    THEN (extra_meta->'message_origin'->>'asserted_at')::timestamptz IS NOT NULL
+    ELSE FALSE
+END
+END
+)
+    """).execute_if(dialect="postgresql"),
+)
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+CREATE OR REPLACE FUNCTION chat_message_origin_custody_immutable()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.native_origin_custody IS DISTINCT FROM OLD.native_origin_custody
+       OR (OLD.native_origin_custody IS NOT NULL AND (
+           ROW(NEW.id, NEW.thread_id, NEW.user_id, NEW.role)
+               IS DISTINCT FROM ROW(OLD.id, OLD.thread_id, OLD.user_id, OLD.role)
+           OR (NEW.extra_meta->'message_origin')
+               IS DISTINCT FROM (OLD.extra_meta->'message_origin')
+       )) THEN
+        RAISE EXCEPTION 'Native message origin custody is immutable'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$
+    """).execute_if(dialect="postgresql"),
+)
+event.listen(
+    ChatMessage.__table__,
+    "after_create",
+    DDL("""
+CREATE TRIGGER chat_message_origin_custody_immutable
+BEFORE UPDATE ON chat_messages
+FOR EACH ROW EXECUTE FUNCTION chat_message_origin_custody_immutable()
+    """).execute_if(dialect="postgresql"),
+)
 
 
 # =========================
@@ -3296,7 +3435,9 @@ class CodingExecutionCredentialLease(Base):
     issued_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
     )
-    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False
+    )
 
     __table_args__ = (
         UniqueConstraint(
@@ -4142,7 +4283,8 @@ class OpenAIImportProjectGroup(Base):
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "user_id"], ["projects.id", "projects.user_id"],
+            ["project_id", "user_id"],
+            ["projects.id", "projects.user_id"],
             name="fk_openai_import_groups_project_owner",
             ondelete="SET NULL (project_id)",
         ),
@@ -5019,9 +5161,9 @@ class PersonaProfile(Base):
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
-    model_provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    model_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    temperature: Mapped[float] = mapped_column(Float, nullable=False)
+    model_provider: Mapped[str | None] = mapped_column(String(64))
+    model_id: Mapped[str | None] = mapped_column(String(255))
+    temperature: Mapped[float | None] = mapped_column(Float)
     current_revision: Mapped[int] = mapped_column(
         Integer,
         default=1,
@@ -5056,6 +5198,11 @@ class PersonaProfile(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "(model_provider IS NULL AND model_id IS NULL AND temperature IS NULL) OR "
+            "(model_provider IS NOT NULL AND model_id IS NOT NULL AND temperature IS NOT NULL)",
+            name="persona_profiles_model_tuple_check",
+        ),
         CheckConstraint(
             "temperature >= 0.0 AND temperature <= 2.0",
             name="persona_profiles_temperature_check",
@@ -8090,7 +8237,9 @@ class MemoryRevision(Base):
 
     __tablename__ = "memory_revisions"
 
-    revision_id: Mapped[str] = mapped_column(String(36), primary_key=True, nullable=False)
+    revision_id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, nullable=False
+    )
     memory_id: Mapped[str] = mapped_column(String(36), nullable=False)
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -8111,9 +8260,7 @@ class MemoryRevision(Base):
         UniqueConstraint(
             "memory_id", "revision_number", name="uq_memory_revisions_memory_number"
         ),
-        CheckConstraint(
-            "revision_number >= 1", name="memory_revisions_number_check"
-        ),
+        CheckConstraint("revision_number >= 1", name="memory_revisions_number_check"),
         CheckConstraint(
             "old_text_content <> new_text_content",
             name="memory_revisions_change_check",
@@ -8149,9 +8296,7 @@ class MemoryReviewRevision(Base):
             name="fk_memory_review_revisions_memory_account",
             ondelete="CASCADE",
         ),
-        PrimaryKeyConstraint(
-            "review_revision_id", name="pk_memory_review_revisions"
-        ),
+        PrimaryKeyConstraint("review_revision_id", name="pk_memory_review_revisions"),
         UniqueConstraint(
             "memory_id",
             "revision_number",
@@ -8247,7 +8392,9 @@ class MemoryPurgeTombstone(Base):
     purged_record_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
     source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_entity_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    source_atom_fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source_atom_fingerprint: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
     purged_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=text("now()"), nullable=False
     )
@@ -8512,8 +8659,13 @@ class KnowledgeOAuthCredential(Base):
 
     __tablename__ = "knowledge_oauth_credentials"
     __table_args__ = (
-        CheckConstraint("provider IN ('notion', 'github')", name="ck_knowledge_oauth_provider"),
-        CheckConstraint("status IN ('pending', 'connected', 'disconnected', 'reconnect_required')", name="ck_knowledge_oauth_status"),
+        CheckConstraint(
+            "provider IN ('notion', 'github')", name="ck_knowledge_oauth_provider"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'connected', 'disconnected', 'reconnect_required')",
+            name="ck_knowledge_oauth_status",
+        ),
     )
     user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     provider: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -8532,7 +8684,9 @@ class KnowledgeOAuthFlow(Base):
 
     __tablename__ = "knowledge_oauth_flows"
     __table_args__ = (
-        CheckConstraint("provider IN ('notion', 'github')", name="ck_knowledge_oauth_flow_provider"),
+        CheckConstraint(
+            "provider IN ('notion', 'github')", name="ck_knowledge_oauth_flow_provider"
+        ),
     )
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -8577,9 +8731,7 @@ class InferenceBudgetReservation(Base):
 
     __tablename__ = "inference_budget_reservations"
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    account_id: Mapped[str] = mapped_column(
-        String(255), nullable=False
-    )
+    account_id: Mapped[str] = mapped_column(String(255), nullable=False)
     request_id: Mapped[str] = mapped_column(String(128), nullable=False)
     thread_id: Mapped[int] = mapped_column(Integer, nullable=False)
     payer_scope: Mapped[str] = mapped_column(String(128), nullable=False)

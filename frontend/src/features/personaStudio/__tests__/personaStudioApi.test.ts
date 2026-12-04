@@ -14,6 +14,7 @@ import {
   createPersonaProfile,
   fetchPersonaProfile,
   fetchPersonaProfiles,
+  parseProfileModel,
   PERSONA_PROFILE_API_VERSION,
   updatePersonaProfile,
   type PersonaProfileManifest,
@@ -337,4 +338,16 @@ describe("Persona Studio canonical manifest API", () => {
       legacyUpdate
     );
   });
+});
+
+it("validates model intent by schema version and retains absent sampling fields", () => {
+  const inherit = { intent: "INHERIT" };
+  const legacy = { provider: "local", model: "a", temperature: 0 };
+  expect(parseProfileModel(PERSONA_PROFILE_API_VERSION, legacy)).toEqual(legacy);
+  expect(parseProfileModel("codexify.persona/v2", inherit)).toEqual(inherit);
+  for (const model of [legacy, {}, { ...inherit, topP: null }, { ...inherit, provider: "local" }]) {
+    expect(() => parseProfileModel("codexify.persona/v2", model)).toThrow();
+  }
+  expect(() => parseProfileModel(PERSONA_PROFILE_API_VERSION, { ...legacy, intent: "EXPLICIT" })).toThrow();
+  expect(() => parseProfileModel("codexify.persona/v3", inherit)).toThrow();
 });

@@ -55,10 +55,16 @@ def config():
     return value
 
 
+def repository_head(scripts):
+    (head,) = scripts.get_heads()
+    assert MERGE in {revision.revision for revision in scripts.walk_revisions()}
+    return head
+
+
 def test_explicit_merge_preserves_both_lineages_without_ddl():
     scripts = ScriptDirectory.from_config(config())
-    assert scripts.get_heads() == [MERGE]
-    assert len(list(scripts.walk_revisions())) == 151
+    repository_head(scripts)
+    assert len(list(scripts.walk_revisions(head=MERGE))) == 151
     merge = scripts.get_revision(MERGE)
     assert merge.down_revision == (PROFILE_CUSTODY_MERGE, POLICY_MAIN)
     assert scripts.get_revision(PROFILE_CUSTODY_MERGE).down_revision == (
@@ -274,6 +280,7 @@ def digest(connection, name, omit=None):
             "greeting_name",
             "accepted_account_id",
             "accepted_user_message_id",
+            "native_origin_custody",
             *POLICY_COLUMNS,
             "openai_import_source_id",
         }
@@ -487,7 +494,9 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
             protected += ["user_presentation"]
         if installed != PREVIEW:
             protected += ["github_knowledge_credentials"]
-        omit = {}
+        # These starting histories predate the nullable native-origin column.
+        # Its actual values are asserted separately after upgrading.
+        omit = {"chat_messages": ("native_origin_custody",)}
         if installed != POLICY_MAIN:
             omit["projects"] = POLICY_COLUMNS
         if not has_presentation:
@@ -506,11 +515,12 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
             before = {
                 name: digest(connection, name, omit.get(name)) for name in protected
             }
+    head = repository_head(ScriptDirectory.from_config(config()))
     upgrade(monkeypatch, url, "head")
     with engine.connect() as connection:
         assert (
             connection.scalar(sa.text("SELECT version_num FROM alembic_version"))
-            == MERGE
+            == head
         )
         assert (
             len(
@@ -519,6 +529,15 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
                 ).all()
             )
             == 1
+        )
+        messages = table(connection, "chat_messages")
+        assert (
+            connection.scalar(
+                sa.select(sa.func.count())
+                .select_from(messages)
+                .where(messages.c.native_origin_custody.is_not(None))
+            )
+            == 0
         )
         if installed == "empty":
             assert (
@@ -626,6 +645,7 @@ def test_real_upgrade_paths_preserve_authored_data_and_custody(
                 "user_profiles",
                 "user_presentation",
                 "chat_completion_attempts",
+                "chat_messages",
                 "openai_import_sources",
                 "openai_import_project_groups",
                 "chat_threads",

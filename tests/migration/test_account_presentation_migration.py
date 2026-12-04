@@ -91,9 +91,12 @@ def test_single_head_and_no_private_bio_revision():
     config = Config("backend/alembic.ini")
     config.set_main_option("script_location", "guardian/db/migrations")
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["57d4c1a98e26"]
+    (head,) = scripts.get_heads()
+    ancestry = {step.revision for step in scripts.walk_revisions(head=head)}
+    assert "57d4c1a98e26" in ancestry
     assert migration.down_revision == "d2e7a9b4c1f6"
-    assert len(list(scripts.walk_revisions())) == 151
+    # Freeze the historical presentation graph, not the repository's live head.
+    assert len(list(scripts.walk_revisions(head="57d4c1a98e26"))) == 151
 
 
 def test_postgres_concurrent_partial_changes_preserve_both_fields(store):
@@ -102,7 +105,9 @@ def test_postgres_concurrent_partial_changes_preserve_both_fields(store):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from uuid import uuid4
+
     from sqlalchemy.orm import sessionmaker
+
     from guardian.services import account_presentation
 
     apply(store, migration.upgrade)

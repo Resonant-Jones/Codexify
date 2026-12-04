@@ -247,6 +247,8 @@ export function ChatGPTImportModal({
     (source) => source.id === selectedOpenAISource
   );
   const needsOpenAISource = selectingOpenAISource && !sourceSelected;
+  const exportHeadingId = React.useId();
+  const exportInstructionsId = React.useId();
   const transferBusy = status === "uploading" || accountImportInProgress;
   const dropContext = useRef({ open, auth, runtimeVersion, sourceSystem, selectedOpenAISource, receiving, transferBusy });
   dropContext.current = { open, auth, runtimeVersion, sourceSystem, selectedOpenAISource, receiving, transferBusy };
@@ -466,8 +468,8 @@ export function ChatGPTImportModal({
             className="text-sm mt-1 opacity-70"
             style={{ color: "var(--muted)" }}
           >
-            Choose the account source, then select or drop its complete account
-            export. Codexify finds the conversation parts inside it.
+            Bring over chats from a complete account export. Start with the
+            service and account it came from.
           </p>
         </div>
 
@@ -479,8 +481,8 @@ export function ChatGPTImportModal({
             background: "color-mix(in oklab, var(--panel-sheet) 92%, transparent)",
           }}
         >
-          <legend className="px-1 text-xs font-semibold opacity-80">
-            Account source
+          <legend className="px-1 text-sm font-semibold">
+            1. Choose the source
           </legend>
           <div className="mt-2 grid gap-2" role="radiogroup">
             {SOURCE_OPTIONS.map((option) => {
@@ -524,9 +526,15 @@ export function ChatGPTImportModal({
             })}
           </div>
           {selectingOpenAISource && (
-            <div className="mt-3 grid gap-2">
+            <div className="mt-3 grid gap-3 rounded-lg border p-3" style={{ borderColor: "var(--panel-border)" }}>
+              <div>
+                <p className="font-semibold">Saved source required</p>
+                <p className="mt-1 text-xs" style={{ color: "var(--muted)" }}>
+                  Select a saved OpenAI source or name and save a new one before adding your export.
+                </p>
+              </div>
               <label className="grid gap-1">
-                <span className="font-medium">Saved OpenAI import source</span>
+                <span className="text-xs font-medium">Saved OpenAI import source</span>
                 <select
                   className="rounded-md border bg-transparent p-2"
                   value={selectedOpenAISource}
@@ -543,16 +551,17 @@ export function ChatGPTImportModal({
                 </select>
               </label>
               <p className="text-xs opacity-70">
-                Use separate sources for exports from separate accounts (for example, Business and Pro).
-                Choose the same source for later exports from that account. Labels do not verify your OpenAI identity.
+                Reuse the same source for later exports from this account.
+                Use a different source for each account. The name is only a label.
               </p>
               {!sourceLoadError && (
-                <div className="flex items-end gap-2">
+                <div className="flex flex-wrap items-end gap-2">
                   <label className="grid min-w-0 flex-1 gap-1">
                     <span className="text-xs">New source name</span>
                     <input
                       className="rounded-md border bg-transparent p-2"
                       value={newSourceLabel}
+                      placeholder="e.g. Business Account"
                       maxLength={120}
                       onChange={(event) => setNewSourceLabel(event.target.value)}
                       disabled={transferBusy || sourceLoading || sourceSaving || Boolean(sourceSaveError)}
@@ -597,7 +606,9 @@ export function ChatGPTImportModal({
         </fieldset>
 
         <div className="space-y-3">
-          <div
+          <section
+            aria-labelledby={exportHeadingId}
+            aria-describedby={exportInstructionsId}
             className="rounded-xl border border-dashed p-4 text-sm"
             style={{
               borderColor: isDragOver
@@ -624,13 +635,14 @@ export function ChatGPTImportModal({
             }}
             onDrop={handleFileDrop}
           >
+            <h3 id={exportHeadingId} className="font-semibold">2. Add the export</h3>
             <input
               ref={fileRef}
               type="file"
               accept={CHATGPT_EXPORT_ACCEPT}
               className="hidden"
               onChange={handleFileSelect}
-              disabled={status === "uploading" || accountImportInProgress}
+              disabled={transferBusy || needsOpenAISource || sourceSaving}
             />
             <input
               ref={folderRef}
@@ -638,36 +650,38 @@ export function ChatGPTImportModal({
               multiple
               className="hidden"
               onChange={handleFolderSelect}
-              disabled={status === "uploading" || accountImportInProgress}
+              disabled={transferBusy || needsOpenAISource || sourceSaving}
               {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
             />
-            <div className="flex items-center justify-between gap-3">
-              <div className="text-xs opacity-70">
-                Drop the complete export folder or ZIP here. After source selection,
-                folder drops start immediately and retain nested paths.
-              </div>
-              <div className="flex flex-shrink-0 gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => fileRef.current?.click()}
-                  disabled={status === "uploading" || accountImportInProgress}
-                  className="rounded-full"
-                >
-                  Choose File
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => folderRef.current?.click()}
-                  disabled={transferBusy || needsOpenAISource || sourceSaving}
-                  className="rounded-full"
-                >
-                  Choose Folder
-                </Button>
-              </div>
+            <div id={exportInstructionsId} className="mt-1 space-y-2 text-xs">
+              {needsOpenAISource && (
+                <p className="font-medium">Choose or save a source in step 1 to unlock these buttons.</p>
+              )}
+              <p style={{ color: "var(--muted)" }}>
+                Drop the complete export folder or ZIP here, or choose it below.
+                Choosing or dropping a folder starts the transfer and keeps its file structure.
+              </p>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                aria-describedby={exportInstructionsId}
+                onClick={() => folderRef.current?.click()}
+                disabled={transferBusy || needsOpenAISource || sourceSaving}
+              >
+                Choose Folder
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-describedby={exportInstructionsId}
+                onClick={() => fileRef.current?.click()}
+                disabled={transferBusy || needsOpenAISource || sourceSaving}
+              >
+                Choose File
+              </Button>
             </div>
             <div className="mt-2 text-xs opacity-70 truncate">
               {accountImport.selectedFileCount > 0
@@ -678,7 +692,7 @@ export function ChatGPTImportModal({
                   ? `${file.name} (${formatFileSize(file.size)})`
                   : "No file selected"}
             </div>
-          </div>
+          </section>
 
           {accountImportTransferring && (
             <div

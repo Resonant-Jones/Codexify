@@ -1,7 +1,9 @@
 # Native-message origin custody decision — 2026-11-05
 
 Status: **ACCEPTED — operator decision 2026-11-05; ADR-016 amended.**
-Implementation: **pending separate authorization; no runtime or schema change.**
+Implementation: **the Stage 1B candidate supplies guarded writers, a
+migration, reader verification and disposable PostgreSQL proof.**
+[Stage 1B receipt](proofs/2026-11-27-native-message-origin-custody.md)
 Original proposal evidence baseline: `edea2690d4f3a60481e7628dc4c9fb27ab120030`, branch
 `codex/stock-compose-migration-source`.
 Proposal commit: `a680ff6ed4c43b46c275b668703d06bb8cec10ed` (local at acceptance).
@@ -13,8 +15,8 @@ head `8b0b2bef5857ebaf947a609db51794758a7136f7`. Main advanced during
 reconciliation; a second normal merge preserves final mainline
 `5b12b46f9ffe1c113afb55757abb5632fc97607c`, including its newer delegated
 execution proof and evidence limits.
-Release: **HOLD**. Existing reader classification is implemented; the accepted
-custody mechanism, its reader integration and qualification remain pending.
+Release: **HOLD**. Integration, deployment and runtime qualification are
+outside the candidate proof.
 
 ## Operator acceptance record
 
@@ -86,7 +88,7 @@ no PostgreSQL or runtime qualification of that mechanism is claimed.
 ## 2. Accepted representation
 
 The accepted representation is one new nullable column on the existing
-canonical table, pending implementation:
+canonical table:
 
 ```text
 chat_messages.native_origin_custody TEXT NULL, default NULL
@@ -97,7 +99,7 @@ NULL                           no new creation witness
 ```
 
 These are accepted versioned database discriminators, not runtime event,
-status or conversation-origin tokens; their persistence is unimplemented. The
+status or conversation-origin tokens. The
 source system remains `codexify`.
 No extra provenance table, operation ledger, UUID service, graph or signature is
 needed. The existing message PK provides exact-row binding; the discriminator
@@ -173,8 +175,8 @@ Do not infer which operation occurred from the message role.
 `PgDB.create_assistant_message_for_completion_attempt` must lock and verify the
 exact canonical attempt, including **non-null accepted_at**, coherent
 request/task/turn/thread identity, no failure/cancellation, and no conflicting
-source lineage. The present SELECT does not include `accepted_at`; extending
-that check is a necessary dependency of this witness, not current proof.
+source lineage. The Stage 1B writer selects and verifies `accepted_at` under
+the attempt lock.
 
 The assistant insert, assertion, `native_assistant_attempt_v1`, and exact
 `completed_message_id` binding must commit in the existing conversation
@@ -235,8 +237,8 @@ custody before eligibility; preserve `_select_message_excerpts` as the later
 content fetch for eligible IDs. Reuse the existing accepted-assistant witness
 path, exclusion counters and response-budget handling. Use bounded queries
 without attempt-join row multiplication or an unbounded scan. Do not expose raw
-metadata or provider IDs in receipts. This describes the next implementation,
-not a change made by this documentation reconciliation.
+metadata or provider IDs in receipts. The Stage 1B candidate implements this
+boundary in the existing reader.
 
 Verification order:
 
@@ -342,11 +344,11 @@ the task. Related governing sources are
 [ADR-081](./adr/081-project-ownership-authority.md) and
 [ADR-005](./adr/005-runtime-mode-and-account-boundary-invariants.md).
 
-## 8. Next bounded implementation, requiring separate authorization
+## 8. Implementation scope defined at acceptance
 
-One next implementation slice should establish **durable custody and its guarded
-read projection**, without enabling ordinary-chat advertisement or widening
-recall. Its required files/dependencies are concrete:
+This is the implementation scope defined by the November 5 decision.
+The separately authorized Stage 1B candidate applies that scope to durable
+custody and its guarded read projection. It enables no new model access.
 
 | Surface | Required files and boundary |
 | --- | --- |
@@ -410,8 +412,7 @@ task: `/Volumes/Dev_SSD/Codexify-main/.venv/bin/python scripts/validate_docs.py`
 `git diff --check` and scoped `git status --short`. Results and commit identity
 are reported in the task closeout. They cannot qualify the mechanism.
 
-**Acceptance is recorded; implementation remains pending.** The accepted
-ADR-016 amendment includes the same-row custody/admission rules, generic-restore
-refusal and legacy-NULL semantics. A separate implementation task must provide
-the migration, guarded writers and readers, and disposable PostgreSQL proof.
-Do not begin that task automatically. Release remains HOLD.
+**Implementation status.** The November 5 decision established architecture.
+The separate Stage 1B task produced the migration, guarded writers, reader and
+archive-admission evidence in its [proof receipt](proofs/2026-11-27-native-message-origin-custody.md).
+The receipt applies to the evaluated candidate. Release remains HOLD.

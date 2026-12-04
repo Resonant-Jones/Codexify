@@ -104,5 +104,7 @@ def test_new_revision_descends_from_serving_schema_without_extra_head():
     config = Config("backend/alembic.ini")
     config.set_main_option("script_location", "guardian/db/migrations")
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["57d4c1a98e26"]
+    (head,) = scripts.get_heads()
+    ancestry = {step.revision for step in scripts.walk_revisions(head=head)}
+    assert "57d4c1a98e26" in ancestry
     assert scripts.get_revision(REVISION).down_revision == "ab71d5ce9604"

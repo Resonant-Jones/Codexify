@@ -17,6 +17,7 @@ import os
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Generator, List, Optional, Tuple
@@ -30,6 +31,36 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from guardian.core.db import (
+    MERGE_MESSAGE_METADATA_SQL,
+    NATIVE_ASSISTANT_ORIGIN_CUSTODY,
+    NATIVE_ORIGIN_CUSTODY_FIELD,
+    AssistantAcceptancePending,
+    _NativeMessageCreation,
+    _ordinary_native_user_creation,
+    apply_native_origin_assertion,
+    build_native_origin_assertion,
+    contains_reserved_origin,
+    find_conflicting_source_lineage,
+    resolve_authored_chat_turn,
+    strip_reserved_origin,
+)
+from guardian.core.hosted_room_completion_context import (
+    validate_hosted_room_completion_context,
+)
+from guardian.core.import_materialization_binding import (
+    ImportMaterializationError,
+    _ImportMaterialization,
+)
+from guardian.core.imported_message_provenance import (
+    IMPORTED_CUSTODY_FIELD,
+    IMPORTED_ORIGIN_KEY,
+    OPENAI_SAVED_SOURCE_CUSTODY,
+    ImportedOriginAssertion,
+    build_openai_origin_assertion,
+    coherent_openai_message,
+)
+from guardian.core.openai_import_routing import OpenAIImportPlacementConflict
 from guardian.core.project_memory_policy import (
     ProjectMemoryPolicy,
     ProjectMemoryPolicyError,
@@ -48,16 +79,9 @@ from guardian.protocol_tokens import (
     ProjectMemoryPolicyMode,
 )
 from guardian.services.openai_account_import import AccountImportError
+from guardian.tasks.types import ChatCompletionTask
 
 from .chat_db import ChatDB, validate_message_provenance
-from guardian.core.db import (
-    MERGE_MESSAGE_METADATA_SQL,
-    apply_native_origin_assertion,
-    build_native_origin_assertion,
-    find_conflicting_source_lineage,
-    resolve_authored_chat_turn,
-    strip_reserved_origin,
-)
 from .chat_postgres_deadline import (
     AcceptedDeadlineQueuePool,
     accepted_postgres_queries_active,
@@ -121,6 +145,16 @@ def _clean_optional_model_kind(value: Any) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _SavedOpenAIImport:
+    connection: Any
+    thread_id: int
+    user_id: str
+    source_id: str
+    conversation_id: str
+    materialization: _ImportMaterialization | None
+
+
 class _BorrowedConversationConnection:
     """Expose a scoped connection without transferring commit ownership."""
 
@@ -134,6 +168,7 @@ class _BorrowedConversationConnection:
         return False
 
     def cursor(self, *args, **kwargs):
+        kwargs.setdefault("row_factory", dict_row)
         return self._connection.cursor(*args, **kwargs)
 
     def commit(self):
@@ -588,14 +623,18 @@ class PgDB(ChatDB):
         if openai_import_source_id is not None and (
             canonical_origin != "openai" or project_id is None
         ):
-            raise ValueError("Scoped OpenAI import requires OpenAI origin and an explicit Project")
+            raise ValueError(
+                "Scoped OpenAI import requires OpenAI origin and an explicit Project"
+            )
         project_id = resolve_project_id_or_default(
             self, project_id, logger=logging.getLogger(__name__)
         )
         with self._connect() as conn:
             try:
                 with conn.cursor() as cur:
-                    source_columns = ", openai_import_source_id" if openai_import_source_id else ""
+                    source_columns = (
+                        ", openai_import_source_id" if openai_import_source_id else ""
+                    )
                     source_values = ", %s" if openai_import_source_id else ""
                     cur.execute(
                         f"""
@@ -624,7 +663,11 @@ class PgDB(ChatDB):
                             _to_json(metadata),
                             active_profile_id,
                             canonical_origin,
-                            *((openai_import_source_id,) if openai_import_source_id else ()),
+                            *(
+                                (openai_import_source_id,)
+                                if openai_import_source_id
+                                else ()
+                            ),
                         ),
                     )
                     row = cur.fetchone()
@@ -1515,15 +1558,13 @@ class PgDB(ChatDB):
         """Return every Music Project's musical state."""
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
+                cur.execute("""
                     SELECT project_id, bpm, musical_key, musical_mode, bars,
                            time_signature, length_seconds, library_path,
                            current_spec, created_at, updated_at
                     FROM music_projects
                     ORDER BY updated_at DESC
-                    """
-                )
+                    """)
                 return [dict(row) for row in cur.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1823,18 +1864,38 @@ class PgDB(ChatDB):
         The timestamp is backend-generated and timezone-aware; the caller never
         supplies the assertion's contents.
         """
-        assertion = build_native_origin_assertion(asserted_at=asserted_at)
-        return self.create_message(
-            thread_id,
+        creation = _ordinary_native_user_creation(
             role,
-            content,
-            created_at=created_at,
-            user_id=user_id,
-            hosted_room_participant_id=hosted_room_participant_id,
-            sender_display_name_snapshot=sender_display_name_snapshot,
-            extra_meta=extra_meta,
-            native_origin=assertion,
+            extra_meta,
+            user_id,
+            participant_id=hosted_room_participant_id,
+            sender_name=sender_display_name_snapshot,
+            asserted_at=asserted_at,
         )
+        with self.conversation_transaction():
+            owner = self._lock_message_thread_owner(thread_id)
+            if user_id is not None and owner != user_id:
+                raise ValueError("Native user message does not belong to its account")
+            return self._insert_message(
+                thread_id,
+                role,
+                content,
+                created_at=created_at,
+                user_id=owner,
+                extra_meta=extra_meta,
+                native_creation=creation,
+            )
+
+    def _lock_message_thread_owner(self, thread_id: int) -> str:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT user_id FROM chat_threads WHERE id = %s FOR UPDATE",
+                (thread_id,),
+            )
+            thread = cur.fetchone()
+        if not thread or not thread["user_id"]:
+            raise ValueError("Canonical chat thread owner unavailable")
+        return thread["user_id"]
 
     def create_message(
         self,
@@ -1847,85 +1908,227 @@ class PgDB(ChatDB):
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
-        native_origin: Any | None = None,
     ) -> int:
-        """Insert a message row and return its id.
-
-        `extra_meta` is written in the same statement as the message, so a caller
-        never has to follow up with a separate best-effort update that a crash
-        or failed write could leave unapplied.
-
-        `extra_meta` is untrusted here: the reserved message-origin member is
-        stripped before the insert, so client input, model output, tool output,
-        and imported payloads cannot establish a native-origin assertion
-        through this path. Only `native_origin` may set that member, and only
-        trusted backend code can construct one.
-        """
-        validate_message_provenance(
-            hosted_room_participant_id,
-            sender_display_name_snapshot,
-        )
-        now = datetime.now(timezone.utc)
+        """Insert a generic message with no creation custody."""
         thread = self.get_chat_thread(thread_id)
         resolved_user_id = (
             str(user_id or (thread or {}).get("user_id") or _default_user_id()).strip()
             or _default_user_id()
         )
-        protected_extra_meta = apply_native_origin_assertion(extra_meta, native_origin)
-        serialized_extra_meta = (
-            json.dumps(protected_extra_meta)
-            if protected_extra_meta
-            # chat_messages.extra_meta is NOT NULL with a `'{}'` server default;
-            # naming the column explicitly bypasses that default, so restate it.
-            else "{}"
+        return self._insert_message(
+            thread_id,
+            role,
+            content,
+            created_at=created_at,
+            user_id=resolved_user_id,
+            hosted_room_participant_id=hosted_room_participant_id,
+            sender_display_name_snapshot=sender_display_name_snapshot,
+            extra_meta=extra_meta,
         )
+
+    def require_saved_openai_import(
+        self,
+        *,
+        thread_id: int,
+        user_id: str,
+        source_id: str,
+        job_id: str,
+        conversation_id: str,
+        materialization: _ImportMaterialization | None = None,
+    ) -> _SavedOpenAIImport:
+        """Lock the admitted job, bound thread, source and active Project."""
+        transaction = self._conversation_connection.get()
+        if transaction is None:
+            raise OpenAIImportPlacementConflict("Saved import transaction required")
+        manifest = locator = None
+        if materialization is not None:
+            materialization.require_scope(job_id, user_id, source_id)
+            manifest = materialization.manifest
+            locator = materialization.staging_locator
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.user_id, p.description
+                FROM chat_threads t
+                JOIN openai_import_sources s ON s.id = t.openai_import_source_id
+                                           AND s.user_id = t.user_id
+                JOIN projects p ON p.id = t.project_id AND p.user_id = t.user_id
+                JOIN openai_account_import_jobs j ON j.openai_import_source_id = s.id
+                                                 AND j.user_id = s.user_id
+                WHERE j.id = %s AND j.status = 'running' AND j.source_system = 'openai'
+                  AND (%s::jsonb IS NULL OR (
+                    j.staged_manifest = %s::jsonb AND j.staging_locator = %s
+                  ))
+                  AND t.id = %s AND t.user_id = %s AND s.id = %s
+                  AND t.origin_system = 'openai' AND p.archived_at IS NULL
+                  AND (t.metadata->>'source_thread_id' IS NULL
+                       OR t.metadata->>'source_thread_id' = %s)
+                FOR UPDATE OF t
+                FOR SHARE OF s, p, j
+                """,
+                (
+                    job_id,
+                    manifest,
+                    manifest,
+                    locator,
+                    thread_id,
+                    user_id,
+                    source_id,
+                    conversation_id,
+                ),
+            )
+            project = cur.fetchone()
+            if project is not None:
+                cur.execute(
+                    """
+                    SELECT 1 FROM chat_messages
+                    WHERE thread_id = %s
+                      AND (user_id <> %s OR (
+                        extra_meta->>'source_thread_id' IS NOT NULL
+                        AND extra_meta->>'source_thread_id' <> %s
+                      ))
+                    LIMIT 1
+                    """,
+                    (thread_id, user_id, conversation_id),
+                )
+                if cur.fetchone() is not None:
+                    raise OpenAIImportPlacementConflict(
+                        "OpenAI thread conversation lineage conflicts"
+                    )
+        if (
+            project is None
+            or classify_project_ownership(project).has_authority_conflict
+        ):
+            raise OpenAIImportPlacementConflict(
+                "Saved OpenAI import authority is unavailable"
+            )
+        return _SavedOpenAIImport(
+            transaction, thread_id, user_id, source_id, conversation_id, materialization
+        )
+
+    def create_imported_openai_message(
+        self,
+        *,
+        binding: _SavedOpenAIImport,
+        record: dict[str, Any],
+        metadata: dict[str, Any],
+        record_tag: bytes | None,
+    ) -> int:
+        """Insert normalized content and the internally constructed witness together."""
+        transaction = self._conversation_connection.get()
+        if transaction is None or binding.connection is not transaction:
+            raise OpenAIImportPlacementConflict("Saved import transaction required")
+        materialization = binding.materialization
+        if materialization is None:
+            raise ImportMaterializationError(
+                "OpenAI message lacks materialization evidence"
+            )
+        record = deepcopy(record)
+        metadata = deepcopy(metadata)
+        materialization._check_message(
+            record_tag,
+            binding.conversation_id,
+            metadata.get("canonical_filter_profile"),
+            record,
+        )
+        assertion = build_openai_origin_assertion(
+            record,
+            source_id=binding.source_id,
+            conversation_id=binding.conversation_id,
+            acquired_at=record["imported_at"],
+        )
+        if (
+            IMPORTED_ORIGIN_KEY in metadata
+            or IMPORTED_CUSTODY_FIELD in metadata
+            or contains_reserved_origin(metadata)
+            or NATIVE_ORIGIN_CUSTODY_FIELD in metadata
+            or metadata.get("origin") != "chatgpt_import"
+            or metadata.get("source_thread_id") != binding.conversation_id
+            or metadata.get("source_message_id") != record["source_message_id"]
+            or (
+                assertion is not None
+                and not coherent_openai_message(metadata, assertion, record["role"])
+            )
+        ):
+            raise OpenAIImportPlacementConflict("Conflicting OpenAI message lineage")
+        return self._insert_message(
+            binding.thread_id,
+            record["role"],
+            record["content"],
+            created_at=record["source_created_at"].isoformat(),
+            user_id=binding.user_id,
+            extra_meta=metadata,
+            imported_creation=assertion,
+            event_at=record["source_created_at"].isoformat(),
+        )
+
+    def _insert_message(
+        self,
+        thread_id: int,
+        role: str,
+        content: str,
+        *,
+        user_id: str,
+        created_at: str | None = None,
+        hosted_room_participant_id: str | None = None,
+        sender_display_name_snapshot: str | None = None,
+        extra_meta: dict[str, Any] | None = None,
+        native_creation: _NativeMessageCreation | None = None,
+        imported_creation: ImportedOriginAssertion | None = None,
+        event_at: str | None = None,
+    ) -> int:
+        """Persist content, description and any backend-created custody together."""
+        validate_message_provenance(
+            hosted_room_participant_id,
+            sender_display_name_snapshot,
+        )
+        now = datetime.now(timezone.utc)
+        protected_extra_meta = apply_native_origin_assertion(
+            extra_meta, native_creation.assertion if native_creation else None
+        )
+        if imported_creation is not None:
+            protected_extra_meta[IMPORTED_ORIGIN_KEY] = imported_creation.as_metadata()
+        columns = [
+            "thread_id",
+            "user_id",
+            "role",
+            "content",
+            "hosted_room_participant_id",
+            "sender_display_name_snapshot",
+            "extra_meta",
+        ]
+        values: list[Any] = [
+            thread_id,
+            user_id,
+            role,
+            content,
+            hosted_room_participant_id,
+            sender_display_name_snapshot,
+            json.dumps(protected_extra_meta),
+        ]
+        if created_at is not None:
+            columns.append("created_at")
+            values.append(created_at)
+        if native_creation is not None and native_creation.custody is not None:
+            columns.append("native_origin_custody")
+            values.append(native_creation.custody)
+        if imported_creation is not None:
+            columns.append(IMPORTED_CUSTODY_FIELD)
+            values.append(OPENAI_SAVED_SOURCE_CUSTODY)
+        if event_at is not None:
+            columns.append("event_at")
+            values.append(event_at)
         with self._connect() as conn:
             with conn.cursor() as cur:
-                if created_at is not None:
-                    cur.execute(
-                        """
-                        INSERT INTO chat_messages (
-                            thread_id, user_id, role, content, created_at,
-                            hosted_room_participant_id,
-                            sender_display_name_snapshot,
-                            extra_meta
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        RETURNING id
-                        """,
-                        (
-                            thread_id,
-                            resolved_user_id,
-                            role,
-                            content,
-                            created_at,
-                            hosted_room_participant_id,
-                            sender_display_name_snapshot,
-                            serialized_extra_meta,
-                        ),
+                cur.execute(
+                    sql.SQL("INSERT INTO chat_messages ({}) VALUES ({}) RETURNING id")
+                    .format(
+                        sql.SQL(", ").join(map(sql.SQL, columns)),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in values),
                     )
-                else:
-                    cur.execute(
-                        """
-                        INSERT INTO chat_messages (
-                            thread_id, user_id, role, content,
-                            hosted_room_participant_id,
-                            sender_display_name_snapshot,
-                            extra_meta
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        RETURNING id
-                        """,
-                        (
-                            thread_id,
-                            resolved_user_id,
-                            role,
-                            content,
-                            hosted_room_participant_id,
-                            sender_display_name_snapshot,
-                            serialized_extra_meta,
-                        ),
-                    )
+                    .as_string(),
+                    values,
+                )
                 row = cur.fetchone()
                 message_id = int(row["id"]) if row else None
                 if self._chat_threads_supports_last_interaction_at():
@@ -1946,6 +2149,49 @@ class PgDB(ChatDB):
             raise RuntimeError("Failed to insert chat message")
         return message_id
 
+    def has_conflicting_assistant_completion(
+        self, *, thread_id: int, turn_id: str, request_id: str, user_id: str
+    ) -> bool:
+        """Observe another accepted attempt's canonical assistant for this turn."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM chat_completion_attempts a
+                JOIN chat_messages m ON m.id = a.completed_message_id
+                JOIN chat_threads t ON t.id = a.thread_id
+                WHERE a.thread_id = %s AND a.turn_id = %s
+                  AND a.request_id <> %s AND a.accepted_at IS NOT NULL
+                  AND a.terminal_event_type IS NULL
+                  AND t.user_id = %s
+                  AND m.thread_id = t.id AND m.user_id = t.user_id
+                  AND m.role = 'assistant'
+                  AND (a.accepted_account_id IS NULL OR a.accepted_account_id = t.user_id)
+                LIMIT 1
+                """,
+                (thread_id, turn_id, request_id, user_id),
+            )
+            return cur.fetchone() is not None
+
+    @contextmanager
+    def _assistant_transaction(self, hosted_task):
+        if hosted_task is None:
+            with self.conversation_transaction():
+                yield None
+            return
+
+        if self._conversation_connection.get() is not None:
+            raise RuntimeError("Nested assistant transactions are not supported")
+        # ORM authority reads and the raw message/binding writes share one
+        # backend transaction. The session owns commit and rollback.
+        with self._sa_session() as session:
+            connection = session.connection().connection.driver_connection
+            token = self._conversation_connection.set(connection)
+            try:
+                yield session
+            finally:
+                self._conversation_connection.reset(token)
+
     def create_assistant_message_for_completion_attempt(
         self,
         *,
@@ -1954,9 +2200,12 @@ class PgDB(ChatDB):
         request_id: str,
         backend_task_id: str,
         turn_id: str,
+        user_id: str | None = None,
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
+        require_existing_attempt: bool = False,
+        hosted_task: ChatCompletionTask | None = None,
     ) -> tuple[int, bool]:
         """Persist a successful assistant and bind it to its attempt atomically.
 
@@ -1979,13 +2228,27 @@ class PgDB(ChatDB):
         a duplicate delivery returns the original message with its original
         assertion untouched.
         """
-        with self.conversation_transaction():
+        if not all(
+            isinstance(value, str) and value and value == value.strip()
+            for value in (request_id, backend_task_id, turn_id)
+        ):
+            raise ValueError("Completion task identity is incomplete")
+        if hosted_task is not None and (
+            hosted_task.thread_id,
+            hosted_task.task_id,
+            hosted_task.request_id,
+        ) != (thread_id, backend_task_id, request_id):
+            raise ValueError("Hosted Room invocation does not match the completion")
+        with self._assistant_transaction(hosted_task) as session:
+            owner = self._lock_message_thread_owner(thread_id)
+            if user_id is not None and user_id != owner:
+                raise ValueError("Completion account does not own the canonical thread")
             with self._connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
                         SELECT request_id, thread_id, turn_id, completed_message_id,
-                               terminal_event_type
+                               terminal_event_type, accepted_at, accepted_account_id
                         FROM chat_completion_attempts
                         WHERE backend_task_id = %s
                         FOR UPDATE
@@ -2003,27 +2266,61 @@ class PgDB(ChatDB):
                     raise ValueError(
                         "Completion task identity does not match its durable attempt"
                     )
+                if attempt["accepted_account_id"] not in (None, owner):
+                    raise ValueError(
+                        "Completion account conflicts with durable acceptance"
+                    )
+                if attempt["terminal_event_type"] is not None:
+                    raise ValueError(
+                        "Completion attempt already has a failure or cancellation outcome"
+                    )
+                if attempt["accepted_at"] is None:
+                    if hosted_task is not None:
+                        validate_hosted_room_completion_context(
+                            self, hosted_task, persistence_session=session
+                        )
+                    raise AssistantAcceptancePending(
+                        "Completion attempt lacks durable acceptance"
+                    )
                 if attempt["completed_message_id"] is not None:
                     existing_message_id = int(attempt["completed_message_id"])
                     with self._connect() as conn:
                         with conn.cursor() as cur:
                             cur.execute(
                                 """
-                                SELECT id FROM chat_messages
-                                WHERE id = %s AND thread_id = %s AND role = 'assistant'
+                                SELECT cm.id FROM chat_messages cm
+                                WHERE cm.id = %s AND cm.thread_id = %s
+                                  AND cm.user_id = %s AND cm.role = 'assistant'
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM chat_completion_attempts other
+                                      WHERE other.completed_message_id = cm.id
+                                        AND other.request_id <> %s
+                                  )
                                 """,
-                                (existing_message_id, thread_id),
+                                (existing_message_id, thread_id, owner, request_id),
                             )
                             if cur.fetchone() is None:
                                 raise ValueError(
                                     "Completion attempt points to no assistant in its thread"
                                 )
                     return existing_message_id, True
-                if attempt["terminal_event_type"] is not None:
-                    raise ValueError(
-                        "Completion attempt already has a failure or cancellation outcome"
-                    )
-
+                # The thread lock serializes canonical assistant writers on
+                # this turn. An intervening completion cannot be rebound.
+                if self.has_conflicting_assistant_completion(
+                    thread_id=thread_id,
+                    turn_id=turn_id,
+                    request_id=request_id,
+                    user_id=owner,
+                ):
+                    raise ValueError("Another accepted attempt completed this turn")
+            if require_existing_attempt and attempt is None:
+                raise ValueError("Assistant acceptance retry lost its durable attempt")
+            if hosted_task is not None:
+                context = validate_hosted_room_completion_context(
+                    self, hosted_task, persistence_session=session
+                )
+                hosted_room_participant_id = context.actor_participant_id
+                sender_display_name_snapshot = context.sender_display_name_snapshot
             # The attempt exists, its identity matches, and it carries no
             # failure or cancellation outcome, so this transaction is about to
             # establish the exact attempt-to-message binding. That binding is
@@ -2032,8 +2329,12 @@ class PgDB(ChatDB):
             # Conflicting imported-source lineage in the supplied metadata
             # wins over a native claim: such a record keeps its own import
             # evidence and is never relabeled native.
-            native_origin = None
-            if attempt is not None:
+            creation = None
+            if (
+                attempt is not None
+                and hosted_room_participant_id is None
+                and sender_display_name_snapshot is None
+            ):
                 conflicting = find_conflicting_source_lineage(extra_meta)
                 if conflicting:
                     logger.warning(
@@ -2043,16 +2344,19 @@ class PgDB(ChatDB):
                         ",".join(conflicting),
                     )
                 else:
-                    native_origin = build_native_origin_assertion()
+                    creation = _NativeMessageCreation(
+                        build_native_origin_assertion(), NATIVE_ASSISTANT_ORIGIN_CUSTODY
+                    )
 
-            message_id = self.create_message(
+            message_id = self._insert_message(
                 thread_id,
                 "assistant",
                 content,
+                user_id=owner,
                 hosted_room_participant_id=hosted_room_participant_id,
                 sender_display_name_snapshot=sender_display_name_snapshot,
                 extra_meta=extra_meta,
-                native_origin=native_origin,
+                native_creation=creation,
             )
             if attempt is None:
                 return message_id, False
@@ -2069,6 +2373,7 @@ class PgDB(ChatDB):
                           AND turn_id = %s
                           AND completed_message_id IS NULL
                           AND terminal_event_type IS NULL
+                          AND accepted_at IS NOT NULL
                         """,
                         (message_id, request_id, backend_task_id, thread_id, turn_id),
                     )
@@ -2577,8 +2882,7 @@ class PgDB(ChatDB):
             # rows in Python. ``->>`` yields the JSON scalar as text, which
             # matches both numeric and string encodings of the thread id.
             thread_fact_ids = select(PersonalFactEvidence.fact_id).where(
-                PersonalFactEvidence.evidence_meta["thread_id"].astext
-                == str(thread_id)
+                PersonalFactEvidence.evidence_meta["thread_id"].astext == str(thread_id)
             )
             query = query.filter(PersonalFact.id.in_(thread_fact_ids))
         return query
@@ -3486,6 +3790,11 @@ class PgDB(ChatDB):
         failed = 0
         unresolved = 0
         columns = tuple(columns)
+        existing_columns = (
+            (*columns, NATIVE_ORIGIN_CUSTODY_FIELD)
+            if table_name == "chat_messages"
+            else columns
+        )
         json_column_set = set(json_columns)
 
         with conn.cursor() as cur:
@@ -3505,11 +3814,17 @@ class PgDB(ChatDB):
                 existing = self._restore_account_export_fetch_row(
                     cur,
                     table_name=table_name,
-                    columns=columns,
+                    columns=existing_columns,
                     pk_column=pk_column,
                     pk_value=pk_value,
                 )
                 if existing is not None:
+                    if table_name == "chat_messages" and (
+                        existing.pop(NATIVE_ORIGIN_CUSTODY_FIELD, None) is not None
+                    ):
+                        raise ValueError(
+                            "Restore collides with a witnessed chat message"
+                        )
                     if existing == normalized_row:
                         skipped += 1
                         continue
@@ -3553,13 +3868,18 @@ class PgDB(ChatDB):
                 existing = self._restore_account_export_fetch_row(
                     cur,
                     table_name=table_name,
-                    columns=columns,
+                    columns=existing_columns,
                     pk_column=pk_column,
                     pk_value=pk_value,
                 )
-                if existing is not None and existing == normalized_row:
-                    skipped += 1
-                    continue
+                if existing is not None:
+                    if existing.pop(NATIVE_ORIGIN_CUSTODY_FIELD, None) is not None:
+                        raise ValueError(
+                            "Restore collides with a witnessed chat message"
+                        )
+                    if existing == normalized_row:
+                        skipped += 1
+                        continue
 
                 raise ValueError(
                     f"{table_name} row {pk_value!r} could not be restored idempotently"
@@ -3775,7 +4095,10 @@ class PgDB(ChatDB):
         )
 
     def restore_account_export_openai_import_sources(
-        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection,
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        conn: psycopg.Connection,
     ) -> dict[str, int]:
         return self._restore_account_export_rows(
             table_name="openai_import_sources",
@@ -3786,7 +4109,10 @@ class PgDB(ChatDB):
         )
 
     def restore_account_export_openai_import_project_groups(
-        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection,
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        conn: psycopg.Connection,
     ) -> dict[str, int]:
         imported = 0
         with conn.cursor() as cur:
@@ -3815,10 +4141,14 @@ class PgDB(ChatDB):
                 )
                 existing = cur.fetchone()
                 if existing is None or existing["project_id"] != row["project_id"]:
-                    raise ValueError("OpenAI import group conflicts with existing Project binding")
+                    raise ValueError(
+                        "OpenAI import group conflicts with existing Project binding"
+                    )
         return {
-            "imported": imported, "skipped": len(rows) - imported,
-            "failed": 0, "unresolved": 0,
+            "imported": imported,
+            "skipped": len(rows) - imported,
+            "failed": 0,
+            "unresolved": 0,
         }
 
     def restore_account_export_chat_threads(
@@ -3910,6 +4240,16 @@ class PgDB(ChatDB):
         )
         for index, row in enumerate(rows):
             data = dict(row or {})
+            if data.get(IMPORTED_CUSTODY_FIELD) is not None:
+                raise ValueError("Restore cannot supply imported origin custody")
+            if data.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None:
+                raise ValueError("Restore cannot supply native origin custody")
+            meta = _normalize_export_json_field(data.get("extra_meta"))
+            if contains_reserved_origin(meta) or (
+                isinstance(meta, dict)
+                and meta.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
+            ):
+                raise ValueError("Restore cannot supply native origin metadata")
             row_owner = str(data.get("user_id") or "").strip()
             if expected_owner:
                 if not row_owner:
@@ -5628,6 +5968,8 @@ def fetch_account_export_bundle_for_user(
     include_unified_memory: bool = False,
     auto_import_source_schema: bool = False,
     read_import_state: bool = False,
+    read_native_origin_custody: bool = False,
+    auto_native_origin_schema: bool = False,
     _dsn: str | None = None,
     include_import_project_lifecycle: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
@@ -5705,22 +6047,43 @@ def fetch_account_export_bundle_for_user(
                 ],
             )
 
+            custody_column = (
+                ", CASE WHEN user_id = %s THEN native_origin_custody END AS native_origin_custody"
+                ", CASE WHEN user_id = %s THEN to_jsonb(chat_messages)->>'imported_origin_custody'"
+                " END AS imported_origin_custody"
+                if read_native_origin_custody
+                else ""
+            )
+            custody_params = (user_id, user_id) if read_native_origin_custody else ()
             bundles["chat_messages"] = (
                 _export_rows(
                     cur,
-                    """
+                    f"""
                     SELECT
                         id, thread_id, user_id, role, content, event_at,
                         kind, extra_meta, created_at
+                        {custody_column}
                     FROM chat_messages
                     WHERE thread_id = ANY(%s)
                     ORDER BY COALESCE(event_at, created_at) ASC, id ASC
                     """,
-                    ([thread_id for thread_id in thread_ids if thread_id is not None],),
+                    (
+                        *custody_params,
+                        [
+                            thread_id
+                            for thread_id in thread_ids
+                            if thread_id is not None
+                        ],
+                    ),
                 )
                 if thread_ids
                 else []
             )
+            native_origin_archive = auto_native_origin_schema and any(
+                row.get(NATIVE_ORIGIN_CUSTODY_FIELD) is not None
+                for row in bundles["chat_messages"]
+            )
+            include_unified_memory = include_unified_memory or native_origin_archive
 
             project_ids = _append_unique(
                 project_ids,
@@ -6184,7 +6547,12 @@ def fetch_account_export_bundle_for_user(
             project_scope = [
                 project_id for project_id in project_ids if project_id is not None
             ]
-            if sources or groups or include_import_project_lifecycle:
+            if (
+                sources
+                or groups
+                or include_import_project_lifecycle
+                or native_origin_archive
+            ):
                 bundles["projects"] = _export_rows(
                     cur,
                     """
@@ -6231,9 +6599,7 @@ def fetch_account_export_bundle_for_user(
                     if project_scope
                     else []
                 )
-                _require_canonical_project_ownership(
-                    bundles["projects"], owner=user_id
-                )
+                _require_canonical_project_ownership(bundles["projects"], owner=user_id)
 
             return bundles
     finally:

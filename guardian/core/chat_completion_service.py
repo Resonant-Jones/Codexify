@@ -25,6 +25,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import HTTPException
 
 from guardian.cognition.generative_ui_prompt import generative_ui_enabled
+from guardian.cognition.guardian_role_prompt import GUARDIAN_ROLE_PROMPT
 from guardian.cognition.prompts import (
     build_context_system_message as _compat_build_context_system_message,
 )
@@ -5993,20 +5994,12 @@ async def build_messages_for_llm(
                     token_est,
                 )
         else:
-            system_content = (
-                "You are Guardian, the Codexify assistant. "
-                "You must be honest, precise, and safe. "
-                "Prefer clear, structured answers for a busy software engineer. "
-                "If you are uncertain, say so explicitly and avoid fabrication."
-            )
+            system_content = GUARDIAN_ROLE_PROMPT
     except AcceptedChatTaskDeadlineExceeded:
         raise
     except Exception as exc:
         logger.warning("[chat-completion] failed to build system prompt: %s", exc)
-        system_content = (
-            "You are Guardian, a careful and honest AI assistant. "
-            "Answer concisely, avoid speculation, and clearly mark any uncertainty."
-        )
+        system_content = GUARDIAN_ROLE_PROMPT
 
     latest_turn_instruction = _latest_turn_instruction_message(completion_assembly)
     active_context_instruction = _build_active_context_instruction(task)

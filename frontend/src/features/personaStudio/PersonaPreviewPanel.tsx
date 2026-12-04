@@ -147,9 +147,9 @@ function buildPreviewDraftSnapshot(
   const description =
     config?.identity?.description || profile?.description || "No description set.";
   const modelLine = config
-    ? `${config.model.provider} / ${config.model.model}`
+    ? config.model.intent === "INHERIT" ? "Inherited" : `${config.model.provider} / ${config.model.model}`
     : "No model selected.";
-  const temperatureLine = config ? String(config.model.temperature) : "n/a";
+  const temperatureLine = config?.model.intent === "INHERIT" ? "Inherited" : config ? String(config.model.temperature) : "n/a";
   const systemPrompt = config?.prompt.systemPrompt || "No system prompt set.";
   const styleNotes = config?.prompt.styleNotes || "No style notes set.";
   const directives = config?.prompt.directives || "No directives set.";

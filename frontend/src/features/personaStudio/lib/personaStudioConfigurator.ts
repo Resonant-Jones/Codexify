@@ -110,6 +110,7 @@ export function applyPersonaStudioConfiguratorIntent(
     label: string,
     section: PersonaStudioConfiguratorSection
   ) => {
+    if (section === "model" && draft.config.model.intent === "INHERIT") return;
     if (JSON.stringify(getValue(draft, fieldPath)) === JSON.stringify(value)) {
       return;
     }

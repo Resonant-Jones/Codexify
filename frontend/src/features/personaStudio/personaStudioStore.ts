@@ -4,6 +4,9 @@ import {
   createPersonaProfile as createPersonaProfileOnBackend,
   fetchPersonaProfiles,
   PERSONA_PROFILE_API_VERSION,
+  PERSONA_PROFILE_API_V2,
+  parseProfileModel,
+  type PersonaProfileModel,
   type PersonaProfileManifest,
   type PersonaProfileManifestWrite,
   updatePersonaProfile as updatePersonaProfileOnBackend,
@@ -18,14 +21,7 @@ export type PersonaCapabilityPermissions = {
   filesystem: boolean;
 };
 
-export type ModelSettings = {
-  provider: string;
-  model: string;
-  temperature: number;
-  topK: number;
-  topP: number;
-  maxTokens: number;
-};
+export type ModelSettings = PersonaProfileModel;
 
 export type VoiceSettings = {
   enabled: boolean;
@@ -76,6 +72,7 @@ export type PersonaProfile = {
 };
 
 export type PersonaProfileDraft = PersonaProfile & {
+  baseRevision?: number;
   config: PersonaConfig;
 };
 
@@ -324,7 +321,7 @@ function normalizePersonaConfig(
   value: unknown,
   fallback: PersonaConfig
 ): PersonaConfig {
-  if (!isRecord(value)) return clone(fallback);
+  if (!isRecord(value)) throw new Error("persona_profile_draft_config_missing");
 
   const model = isRecord(value.model) ? value.model : null;
   const voice = isRecord(value.voice) ? value.voice : null;
@@ -345,20 +342,7 @@ function normalizePersonaConfig(
           ? String((value.identity as Record<string, unknown>).description)
           : fallback.identity.description,
     },
-    model: {
-      provider: typeof model?.provider === "string" ? model.provider : fallback.model.provider,
-      model: typeof model?.model === "string" ? model.model : fallback.model.model,
-      temperature:
-        typeof model?.temperature === "number"
-          ? model.temperature
-          : fallback.model.temperature,
-      topK: typeof model?.topK === "number" ? model.topK : fallback.model.topK,
-      topP: typeof model?.topP === "number" ? model.topP : fallback.model.topP,
-      maxTokens:
-        typeof model?.maxTokens === "number"
-          ? model.maxTokens
-          : fallback.model.maxTokens,
-    },
+    model: parseProfileModel(model?.intent === undefined ? PERSONA_PROFILE_API_VERSION : PERSONA_PROFILE_API_V2, model, true),
     voice: {
       enabled:
         typeof voice?.enabled === "boolean" ? voice.enabled : fallback.voice.enabled,
@@ -429,14 +413,7 @@ function createBlankPersonaProfileDraft(
         name: "Persona",
         description: "",
       },
-      model: {
-        provider: "openai",
-        model: "gpt-4o",
-        temperature: 0.7,
-        topK: 40,
-        topP: 0.95,
-        maxTokens: 4096,
-      },
+      model: { intent: "INHERIT" },
       voice: {
         enabled: false,
         provider: "elevenlabs",
@@ -483,6 +460,8 @@ function normalizePersonaProfileDraft(
 
   return {
     id: profileId,
+    ...(typeof value.baseRevision === "number" && Number.isInteger(value.baseRevision) && value.baseRevision > 0
+      ? { baseRevision: value.baseRevision } : {}),
     name: typeof value.name === "string" ? value.name : normalizedFallback.name,
     description:
       typeof value.description === "string"
@@ -511,10 +490,14 @@ function normalizePersonaProfileArray(
       isRecord(profileValue) && typeof profileValue.id === "string"
         ? profileValue.id
         : fallbackProfiles[0]?.id ?? PERSONA_STUDIO_SEED_PROFILES[0]?.id ?? "";
-    const normalized = normalizePersonaProfileDraft(
-      profileValue,
-      getSeedProfileReference(fallbackId)
-    );
+    if (!isRecord(profileValue)) continue;
+    let normalized: PersonaProfileDraft;
+    try {
+      normalized = normalizePersonaProfileDraft(profileValue, getSeedProfileReference(fallbackId));
+    } catch {
+      // An invalid cached model has no authority over other recoverable drafts.
+      continue;
+    }
 
     if (seenProfileIds.has(normalized.id)) continue;
     seenProfileIds.add(normalized.id);
@@ -525,9 +508,9 @@ function normalizePersonaProfileArray(
 }
 
 function getSeedProfileReference(profileId?: string | null): PersonaProfileDraft {
-  const seedProfile =
-    PERSONA_STUDIO_SEED_PROFILES.find((profile) => profile.id === profileId) ??
-    PERSONA_STUDIO_SEED_PROFILES[0];
+  const seedProfile = profileId
+    ? PERSONA_STUDIO_SEED_PROFILES.find((profile) => profile.id === profileId)
+    : PERSONA_STUDIO_SEED_PROFILES[0];
   if (seedProfile) {
     return seedProfile;
   }
@@ -598,10 +581,11 @@ function normalizePersonaStudioLocalState(
     const draftProfilesById: Record<string, PersonaProfileDraft> = {};
 
     for (const profile of profiles) {
-      draftProfilesById[profile.id] = normalizePersonaProfileDraft(
-        rawDraftProfilesById[profile.id],
-        profile
-      );
+      try {
+        draftProfilesById[profile.id] = normalizePersonaProfileDraft(rawDraftProfilesById[profile.id], profile);
+      } catch {
+        draftProfilesById[profile.id] = cloneProfile(profile);
+      }
     }
 
     return {
@@ -616,10 +600,11 @@ function normalizePersonaStudioLocalState(
     const draftProfilesById = createPersonaProfileMap(profiles);
     const savedProfiles = profiles.map((profile) => {
       const fallback = getSeedProfileReference(profile.id);
-      return normalizePersonaProfileDraft(
-        rawLegacySavedProfiles[profile.id] ?? fallback,
-        fallback
-      );
+      try {
+        return normalizePersonaProfileDraft(rawLegacySavedProfiles[profile.id] ?? fallback, fallback);
+      } catch {
+        return cloneProfile(profile);
+      }
     });
 
     return {
@@ -655,6 +640,7 @@ function manifestToDraft(
   const defaults = createBlankPersonaProfileDraft(manifest.profileIdentity).config;
   return {
     id: manifest.profileIdentity,
+    baseRevision: manifest.revision,
     name: manifest.identity.name,
     description: manifest.identity.description ?? "",
     ...(isDefault != null ? { isDefault } : {}),
@@ -668,14 +654,7 @@ function manifestToDraft(
         styleNotes: manifest.prompt.styleNotes ?? "",
         directives: manifest.prompt.directives ?? "",
       },
-      model: {
-        provider: manifest.model.provider,
-        model: manifest.model.model,
-        temperature: manifest.model.temperature,
-        topK: manifest.model.topK ?? defaults.model.topK,
-        topP: manifest.model.topP ?? defaults.model.topP,
-        maxTokens: manifest.model.maxTokens ?? defaults.model.maxTokens,
-      },
+      model: clone(manifest.model),
       voice: clone(manifest.voice ?? defaults.voice),
       tools: clone(manifest.capabilities ?? defaults.tools),
       retrieval: clone(manifest.retrieval ?? defaults.retrieval),
@@ -693,7 +672,7 @@ function acknowledgedManifest(
   if (
     !manifest || backendProfile.id !== expectedId ||
     manifest.profileIdentity !== expectedId ||
-    manifest.apiVersion !== PERSONA_PROFILE_API_VERSION ||
+    (manifest.apiVersion !== PERSONA_PROFILE_API_VERSION && manifest.apiVersion !== PERSONA_PROFILE_API_V2) ||
     backendProfile.api_version !== manifest.apiVersion ||
     !Number.isInteger(manifest.revision) || manifest.revision <= 0 ||
     manifest.revision !== backendProfile.current_revision
@@ -719,7 +698,7 @@ function acceptManifest(
   const cachedProfile = previous.profiles.find((profile) => profile.id === id);
   const savedProfile = manifestToDraft(manifest, cachedProfile?.isDefault);
   const draft = previous.draftProfilesById[id];
-  const reconcileDraft = !draft || sameProfileDraft(
+  const reconcileDraft = !draft || sameProfileDraft(draft, savedProfile) || sameProfileDraft(
     draft,
     submittedDraft ?? previous.hydrationDraftsById[id]
   );
@@ -742,7 +721,7 @@ function buildPersonaProfileWriteBody(
 ): { manifest: PersonaProfileManifestWrite } {
   return {
     manifest: {
-      apiVersion: PERSONA_PROFILE_API_VERSION,
+      apiVersion: profile.config.model.intent ? PERSONA_PROFILE_API_V2 : PERSONA_PROFILE_API_VERSION,
       profileIdentity: profile.id,
       identity: clone(profile.config.identity),
       prompt: clone(profile.config.prompt),
@@ -827,7 +806,7 @@ function sameProfileDraft(
   // Backend JSON and local normalization may order object keys differently.
   // Array ordering remains significant for authored lists.
   const orderedJson = (profile: PersonaProfileDraft | null | undefined) =>
-    JSON.stringify(profile ?? null, (_key, value: unknown) => isRecord(value)
+    JSON.stringify(profile ?? null, (key, value: unknown) => key === "baseRevision" ? undefined : isRecord(value)
       ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
       : value);
   return orderedJson(left) === orderedJson(right);
@@ -851,6 +830,11 @@ export function usePersonaStudioLocalDraftState() {
       hydrationDraftsById: hasStoredDrafts ? {} : clone(localState.draftProfilesById),
     };
   });
+  const [catalog, setCatalog] = useState<
+    { state: "loading" | "ready" } | { state: "failed"; error: unknown }
+  >({ state: "loading" });
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saveFailure, setSaveFailure] = useState<{ id: string; message: string } | null>(null);
   const pendingWritesRef = useRef(new Set<string>());
   const sessionGenerationRef = useRef(0);
 
@@ -860,6 +844,7 @@ export function usePersonaStudioLocalDraftState() {
 
   useEffect(() => {
     let cancelled = false;
+    setCatalog({ state: "loading" });
     const generation = sessionGenerationRef.current;
     void (async () => {
       try {
@@ -870,12 +855,15 @@ export function usePersonaStudioLocalDraftState() {
         setState((previous) => manifests.reduce(
           (next, manifest) => acceptManifest(next, manifest), previous
         ));
-      } catch {
-        // Local work remains recoverable but unconfirmed when hydration fails.
+        setCatalog({ state: "ready" });
+      } catch (error) {
+        if (!cancelled && generation === sessionGenerationRef.current) {
+          setCatalog({ state: "failed", error });
+        }
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [loadAttempt]);
 
   const selectedProfile = useMemo(
     () =>
@@ -976,29 +964,103 @@ export function usePersonaStudioLocalDraftState() {
 
   const persistProfile = useCallback(async (
     submitted: PersonaProfileDraft,
-    create: boolean
+    create: boolean,
+    characterOnly = false
   ) => {
     const id = submitted.id;
-    // Bound one request per profile in this editor; a second click cannot
-    // introduce overlapping writes or locally predicted revision ordering.
     if (pendingWritesRef.current.has(id)) return;
     pendingWritesRef.current.add(id);
     const generation = sessionGenerationRef.current;
     try {
-      const body = buildPersonaProfileWriteBody(submitted);
+      const prompt = submitted.config.prompt.systemPrompt;
+      const base = state.savedManifestsById[id];
+      let body = buildPersonaProfileWriteBody(submitted);
+      const versionedUpdate = !create && (base?.apiVersion === PERSONA_PROFILE_API_V2 || body.manifest.apiVersion === PERSONA_PROFILE_API_V2);
+      if (versionedUpdate && (!submitted.baseRevision || submitted.baseRevision !== base?.revision)) {
+        throw new Error("This draft predates the saved Lens. Reload and revert to the latest revision before editing.");
+      }
+      if (!create && characterOnly && base) {
+        const { revision: _revision, ...authored } = base;
+        body = { manifest: { ...authored, prompt: { ...authored.prompt, systemPrompt: prompt } } };
+      } else if (!create && base) {
+        // Preserve absent optional sections when the editor only changed character or model.
+        const baseline = manifestToDraft(base).config;
+        if (baseline.identity.description === submitted.config.identity.description) {
+          body.manifest.identity.description = base.identity.description;
+        }
+        for (const field of ["styleNotes", "directives"] as const) {
+          if (baseline.prompt[field] === submitted.config.prompt[field]) {
+            body.manifest.prompt[field] = base.prompt[field];
+          }
+        }
+        if (JSON.stringify(baseline.voice) === JSON.stringify(submitted.config.voice)) body.manifest.voice = base.voice;
+        if (JSON.stringify(baseline.tools) === JSON.stringify(submitted.config.tools)) body.manifest.capabilities = base.capabilities;
+        if (JSON.stringify(baseline.retrieval) === JSON.stringify(submitted.config.retrieval)) body.manifest.retrieval = base.retrieval;
+      }
       const response = create
         ? await createPersonaProfileOnBackend(body)
-        : await updatePersonaProfileOnBackend(id, body);
+        : await updatePersonaProfileOnBackend(id, characterOnly && base?.apiVersion === PERSONA_PROFILE_API_VERSION
+            ? { system_prompt: prompt }
+            : { ...body, ...(body.manifest.apiVersion === PERSONA_PROFILE_API_V2 ? { expected_revision: submitted.baseRevision } : {}) });
       const manifest = acknowledgedManifest(response, id);
+      if (characterOnly && manifest.prompt.systemPrompt !== prompt) {
+        throw new Error("The server returned different character text. Reload to review it.");
+      }
       if (generation !== sessionGenerationRef.current) return;
-      setState((previous) => acceptManifest(previous, manifest, submitted));
-    } catch {
-      // Neither failure nor request acceptance establishes saved state.
-      // Preserve both the last acknowledged baseline and all draft work.
+      setSaveFailure(null);
+      setState((previous) => {
+        const previousBaseline = characterOnly
+          ? previous.profiles.find(profile => profile.id === id)
+          : submitted;
+        const next = acceptManifest(previous, manifest, previousBaseline);
+        if (next === previous) return next;
+        const oldDraft = previous.draftProfilesById[id];
+        if (!characterOnly) {
+          if (!oldDraft || oldDraft.baseRevision !== submitted.baseRevision ||
+              next.draftProfilesById[id].baseRevision === manifest.revision) return next;
+          // A later edit in this editor can build on its own acknowledged write.
+          return { ...next, draftProfilesById: { ...next.draftProfilesById,
+            [id]: { ...next.draftProfilesById[id], baseRevision: manifest.revision },
+          } };
+        }
+        const oldPrompt = previous.savedManifestsById[id]?.prompt.systemPrompt;
+        // Preserve separate, unsaved Lens Editor work. Bring its clean prompt
+        // forward when this editor changes that field.
+        if (!oldDraft || oldDraft.config.prompt.systemPrompt !== oldPrompt) {
+          return { ...next, selectedProfileId: id };
+        }
+        const draft = cloneProfile(next.draftProfilesById[id]);
+        draft.config.prompt.systemPrompt = prompt;
+        if (oldDraft.baseRevision === submitted.baseRevision) draft.baseRevision = manifest.revision;
+        return {
+          ...next,
+          selectedProfileId: id,
+          draftProfilesById: { ...next.draftProfilesById, [id]: draft },
+        };
+      });
+      return manifest;
+    } catch (error) {
+      if (characterOnly) throw error;
+      if (generation === sessionGenerationRef.current) {
+        setSaveFailure({ id, message: error instanceof Error && error.message.startsWith("This draft")
+          ? error.message : "Save failed. Reload the saved revision and review your draft." });
+      }
     } finally {
       pendingWritesRef.current.delete(id);
     }
-  }, []);
+  }, [state.savedManifestsById]);
+
+  const saveCharacterPrompt = async (id: string, prompt: string, newName?: string) => {
+    const manifest = state.savedManifestsById[id];
+    if (newName === undefined && !manifest) throw new Error("Reload the owned Lens.");
+    const draft = manifest ? manifestToDraft(manifest) : createBlankPersonaProfileDraft(id);
+    if (newName !== undefined) {
+      draft.name = newName;
+      draft.config.identity.name = newName;
+    }
+    draft.config.prompt.systemPrompt = prompt;
+    return persistProfile(draft, !manifest, true);
+  };
 
   const saveSelectedProfile = useCallback(() => {
     if (!selectedProfile || !isDirty) return;
@@ -1019,6 +1081,7 @@ export function usePersonaStudioLocalDraftState() {
       state.draftProfilesById[currentProfile.id] ?? cloneProfile(currentProfile);
     const nextProfile = cloneProfile(currentDraft);
     nextProfile.id = nextId;
+    delete nextProfile.baseRevision;
     nextProfile.name = createDefaultCopyName(currentDraft.name, state.profiles);
     nextProfile.description = currentDraft.description;
     nextProfile.isDefault = false;
@@ -1044,6 +1107,7 @@ export function usePersonaStudioLocalDraftState() {
   }, [state, persistProfile]);
 
   const resetSelectedProfile = useCallback(() => {
+    setSaveFailure(null);
     setState((previous) => {
       const currentProfile = previous.profiles.find(
         (profile) => profile.id === previous.selectedProfileId
@@ -1081,6 +1145,17 @@ export function usePersonaStudioLocalDraftState() {
 
   return {
     ...state,
+    catalog,
+    saveFailure: saveFailure?.id === state.selectedProfileId ? saveFailure.message : null,
+    reloadCatalog: () => {
+      setCatalog({ state: "loading" });
+      setState(previous => ({ ...previous, savedManifestsById: {} }));
+      setLoadAttempt(attempt => attempt + 1);
+    },
+    saveCharacterPrompt,
+    prepareLensEditor: (id: string) => {
+      persistPersonaStudioLocalState({ ...state, selectedProfileId: id, activeTab: "Prompt" });
+    },
     selectedProfile,
     selectedSavedProfile,
     selectedSavedManifest,

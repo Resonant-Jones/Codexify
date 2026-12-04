@@ -4,13 +4,16 @@ import hashlib
 import io
 import json
 import logging
+import os
 import zipfile
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from guardian.cognition.system_profiles.manifest import PersonaProfileManifest
-from guardian.core.db import RESERVED_MESSAGE_ORIGIN_KEY
+from guardian.cognition.system_profiles.manifest import (
+    manifest_revisions,
+    model_projection,
+)
 from guardian.extensions.tokens import (
     EXTENSION_INSTALL_BINDING_SCOPES,
     EXTENSION_INSTALL_BINDING_STATUSES,
@@ -25,8 +28,11 @@ from guardian.extensions.tokens import (
 # restore and purge cannot drift into disagreeing about what a tombstone means.
 from guardian.services.account_export import (  # noqa: E402
     EXPORT_KIND,
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+    OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
     OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
     PAYLOAD_FAMILIES,
     PAYLOAD_ORDER,
@@ -36,8 +42,11 @@ from guardian.services.account_export import (  # noqa: E402
     REVISION_MANIFEST_SCHEMA_VERSION,
     STAGED_MANIFEST_SCHEMA_VERSION,
     STAGED_PAYLOAD_FAMILIES,
+    _archive_message_has_imported_origin,
+    _archive_message_has_native_origin_claim,
     _is_versioned_digest,
     _openai_import_state_present,
+    _validate_imported_origin_archive,
     _validate_openai_import_archive,
 )
 from guardian.services.memory_purge import (  # noqa: E402
@@ -82,7 +91,7 @@ SUPPORTED_SCHEMA_VERSIONS = {
     REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION,
-    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+    *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
 }
 
 # Restore order is dependency-safe for the current schema. It differs from the
@@ -125,6 +134,80 @@ RESTORE_METHODS = {
 
 PAYLOAD_PATHS = {family: path for family, path, _ in PAYLOAD_ORDER}
 REQUIRED_PAYLOAD_PATHS = tuple(PAYLOAD_PATHS[family] for family in PAYLOAD_FAMILIES)
+SUPPORTED_RESTORE_COMPRESSION_TYPES = frozenset(
+    {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AccountRestoreLimits:
+    """Resource ceilings for synchronous account-archive validation.
+
+    The route and service share one instance so direct service callers cannot
+    bypass the upload boundary. Declared ZIP metadata is checked before any
+    member is expanded, and the same byte ceilings are enforced while reading
+    to avoid trusting attacker-controlled ``ZipInfo`` values alone.
+    """
+
+    max_archive_bytes: int = 25 * 1024 * 1024
+    max_members: int = 10_000
+    max_total_expanded_bytes: int = 64 * 1024 * 1024
+    max_member_expanded_bytes: int = 64 * 1024 * 1024
+    max_compression_ratio: float = 100.0
+    max_payload_rows: int = 100_000
+    max_total_payload_rows: int = 250_000
+    max_json_nesting: int = 64
+    read_chunk_bytes: int = 1024 * 1024
+
+    @classmethod
+    def from_env(cls) -> "AccountRestoreLimits":
+        defaults = cls()
+
+        def integer(name: str, default: int) -> int:
+            try:
+                return max(1, int(os.getenv(name, str(default))))
+            except (TypeError, ValueError):
+                return default
+
+        def decimal(name: str, default: float) -> float:
+            try:
+                return max(1.0, float(os.getenv(name, str(default))))
+            except (TypeError, ValueError):
+                return default
+
+        return cls(
+            max_archive_bytes=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_ARCHIVE_BYTES",
+                defaults.max_archive_bytes,
+            ),
+            max_members=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_MEMBERS", defaults.max_members
+            ),
+            max_total_expanded_bytes=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_EXPANDED_BYTES",
+                defaults.max_total_expanded_bytes,
+            ),
+            max_member_expanded_bytes=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_MEMBER_BYTES",
+                defaults.max_member_expanded_bytes,
+            ),
+            max_compression_ratio=decimal(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_COMPRESSION_RATIO",
+                defaults.max_compression_ratio,
+            ),
+            max_payload_rows=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_PAYLOAD_ROWS",
+                defaults.max_payload_rows,
+            ),
+            max_total_payload_rows=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_TOTAL_ROWS",
+                defaults.max_total_payload_rows,
+            ),
+            max_json_nesting=integer(
+                "CODEXIFY_ACCOUNT_RESTORE_MAX_JSON_NESTING",
+                defaults.max_json_nesting,
+            ),
+        )
 
 
 def _zero_counts() -> dict[str, int]:
@@ -147,7 +230,7 @@ def _empty_blob_coverage() -> dict[str, Any]:
 
 
 def _restore_order_for_schema(schema_version: str | None) -> tuple[str, ...]:
-    if schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+    if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         return OPENAI_IMPORT_RESTORE_ORDER
     if schema_version == MANIFEST_SCHEMA_VERSION:
         return RESTORE_ORDER
@@ -410,50 +493,280 @@ class AccountRestoreConflictError(AccountRestoreError):
     validated = True
 
 
-def _carries_reserved_origin_member(extra_meta: Any) -> bool:
-    """Return whether a restored message metadata value carries the member.
-
-    The member is detected by *presence*, never by shape. A null, malformed,
-    or unsupported-version claim is still a claim, and every one of them must
-    fail closed rather than be silently accepted, silently stripped, or
-    reissued. Only the exact top-level member is reserved; nested objects are
-    ordinary payload content and are never read as an origin assertion.
-    """
-    if isinstance(extra_meta, dict):
-        return RESERVED_MESSAGE_ORIGIN_KEY in extra_meta
-    if isinstance(extra_meta, str):
-        # Some archives serialize the JSONB column as a JSON string.
-        text = extra_meta.strip()
-        if not text:
-            return False
-        try:
-            decoded = json.loads(text)
-        except Exception:
-            # An undecodable value is not a readable origin claim. The
-            # canonical write rejects it as invalid JSONB, so restore still
-            # fails closed rather than admitting a claim.
-            return False
-        if isinstance(decoded, dict):
-            return RESERVED_MESSAGE_ORIGIN_KEY in decoded
-    return False
-
-
 class AccountRestoreService:
-    def __init__(self, db: Any):
+    def __init__(
+        self,
+        db: Any,
+        *,
+        limits: AccountRestoreLimits | None = None,
+    ):
         self.db = db
+        self.limits = limits or AccountRestoreLimits.from_env()
 
-    def restore_from_zip(self, archive_bytes: bytes, *, user_id: str) -> dict[str, Any]:
+    def restore_from_zip(
+        self,
+        archive_bytes: bytes | bytearray,
+        *,
+        user_id: str,
+    ) -> dict[str, Any]:
+        if len(archive_bytes) > self.limits.max_archive_bytes:
+            raise self._limit_error(
+                "archive_size_limit_exceeded",
+                "Account restore archive exceeds the compressed byte limit",
+                details={
+                    "actual_bytes": len(archive_bytes),
+                    "max_archive_bytes": self.limits.max_archive_bytes,
+                },
+            )
         parsed = self._parse_and_validate_archive(archive_bytes, user_id=user_id)
         families, counts = self._rehydrate(parsed)
         return self._build_success_report(parsed, families, counts)
 
+    def _limit_error(
+        self,
+        code: str,
+        message: str,
+        *,
+        manifest: dict[str, Any] | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> AccountRestoreValidationError:
+        return self._validation_error(
+            code,
+            message,
+            status_code=413,
+            manifest=manifest,
+            details=details,
+        )
+
+    def _preflight_archive_limits(
+        self,
+        infos: list[zipfile.ZipInfo],
+    ) -> None:
+        file_infos = [info for info in infos if not info.is_dir()]
+        if len(file_infos) > self.limits.max_members:
+            raise self._limit_error(
+                "archive_member_limit_exceeded",
+                "Account restore archive contains too many file entries",
+                details={
+                    "actual_members": len(file_infos),
+                    "max_members": self.limits.max_members,
+                },
+            )
+
+        total_compressed_bytes = 0
+        total_expanded_bytes = 0
+        for info in file_infos:
+            if info.compress_type not in SUPPORTED_RESTORE_COMPRESSION_TYPES:
+                raise self._validation_error(
+                    "archive_compression_method_unsupported",
+                    "Account restore archive uses an unsupported compression method",
+                    details={
+                        "path": info.filename,
+                        "compression_method": info.compress_type,
+                    },
+                )
+            compressed_bytes = max(0, int(info.compress_size))
+            expanded_bytes = max(0, int(info.file_size))
+            total_compressed_bytes += compressed_bytes
+            total_expanded_bytes += expanded_bytes
+
+            if expanded_bytes > self.limits.max_member_expanded_bytes:
+                raise self._limit_error(
+                    "archive_member_size_limit_exceeded",
+                    "Account restore archive member exceeds the expanded byte limit",
+                    details={
+                        "path": info.filename,
+                        "expanded_bytes": expanded_bytes,
+                        "max_member_expanded_bytes": (
+                            self.limits.max_member_expanded_bytes
+                        ),
+                    },
+                )
+
+            if expanded_bytes:
+                ratio = expanded_bytes / max(1, compressed_bytes)
+                if ratio > self.limits.max_compression_ratio:
+                    raise self._limit_error(
+                        "archive_compression_ratio_exceeded",
+                        "Account restore archive member exceeds the compression "
+                        "ratio limit",
+                        details={
+                            "path": info.filename,
+                            "compressed_bytes": compressed_bytes,
+                            "expanded_bytes": expanded_bytes,
+                            "max_compression_ratio": self.limits.max_compression_ratio,
+                        },
+                    )
+
+        if total_compressed_bytes > self.limits.max_archive_bytes:
+            raise self._limit_error(
+                "archive_size_limit_exceeded",
+                "Account restore archive exceeds the compressed byte limit",
+                details={
+                    "declared_compressed_bytes": total_compressed_bytes,
+                    "max_archive_bytes": self.limits.max_archive_bytes,
+                },
+            )
+        if total_expanded_bytes > self.limits.max_total_expanded_bytes:
+            raise self._limit_error(
+                "archive_expanded_size_limit_exceeded",
+                "Account restore archive exceeds the total expanded byte limit",
+                details={
+                    "declared_expanded_bytes": total_expanded_bytes,
+                    "max_total_expanded_bytes": (
+                        self.limits.max_total_expanded_bytes
+                    ),
+                },
+            )
+
+    def _read_archive_member(
+        self,
+        archive: zipfile.ZipFile,
+        info: zipfile.ZipInfo,
+        *,
+        expanded_bytes_read: int,
+        collect: bool,
+        manifest: dict[str, Any] | None = None,
+    ) -> tuple[bytes | None, str, int]:
+        body = io.BytesIO() if collect else None
+        digest = hashlib.sha256()
+        member_bytes = 0
+
+        with archive.open(info, "r") as source:
+            while True:
+                chunk = source.read(self.limits.read_chunk_bytes)
+                if not chunk:
+                    break
+                member_bytes += len(chunk)
+                if member_bytes > self.limits.max_member_expanded_bytes:
+                    raise self._limit_error(
+                        "archive_member_size_limit_exceeded",
+                        "Account restore archive member expanded beyond its byte limit",
+                        manifest=manifest,
+                        details={
+                            "path": info.filename,
+                            "max_member_expanded_bytes": (
+                                self.limits.max_member_expanded_bytes
+                            ),
+                        },
+                    )
+                if (
+                    expanded_bytes_read + member_bytes
+                    > self.limits.max_total_expanded_bytes
+                ):
+                    raise self._limit_error(
+                        "archive_expanded_size_limit_exceeded",
+                        "Account restore archive expanded beyond its total byte limit",
+                        manifest=manifest,
+                        details={
+                            "path": info.filename,
+                            "max_total_expanded_bytes": (
+                                self.limits.max_total_expanded_bytes
+                            ),
+                        },
+                    )
+                digest.update(chunk)
+                if body is not None:
+                    body.write(chunk)
+
+        return (
+            body.getvalue() if body is not None else None,
+            digest.hexdigest(),
+            member_bytes,
+        )
+
+    def _validate_json_nesting(
+        self,
+        body: bytes,
+        *,
+        path: str,
+        manifest: dict[str, Any] | None = None,
+    ) -> None:
+        depth = 0
+        in_string = False
+        escaped = False
+        for value in body:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif value == 0x5C:  # backslash
+                    escaped = True
+                elif value == 0x22:  # double quote
+                    in_string = False
+                continue
+            if value == 0x22:
+                in_string = True
+            elif value in (0x5B, 0x7B):  # [ {
+                depth += 1
+                if depth > self.limits.max_json_nesting:
+                    raise self._limit_error(
+                        "json_nesting_limit_exceeded",
+                        "Account restore JSON exceeds the nesting limit",
+                        manifest=manifest,
+                        details={
+                            "path": path,
+                            "max_json_nesting": self.limits.max_json_nesting,
+                        },
+                    )
+            elif value in (0x5D, 0x7D):  # ] }
+                depth -= 1
+
+    @staticmethod
+    def _count_top_level_array_items(body: bytes) -> int:
+        """Count a valid JSON array's items without materializing its values.
+
+        Malformed JSON may produce an approximate count here, but it is still
+        rejected by ``json.loads``. For valid arrays this lets row ceilings run
+        before Python allocates the corresponding object graph.
+        """
+
+        depth = 0
+        count = 0
+        expecting_item = True
+        in_string = False
+        escaped = False
+
+        for value in body:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif value == 0x5C:
+                    escaped = True
+                elif value == 0x22:
+                    in_string = False
+                continue
+
+            if value in (0x20, 0x09, 0x0A, 0x0D):
+                continue
+            if value == 0x22:
+                if depth == 1 and expecting_item:
+                    count += 1
+                    expecting_item = False
+                in_string = True
+            elif value in (0x5B, 0x7B):
+                if depth == 1 and expecting_item:
+                    count += 1
+                    expecting_item = False
+                depth += 1
+            elif value in (0x5D, 0x7D):
+                depth -= 1
+            elif value == 0x2C and depth == 1:
+                expecting_item = True
+            elif depth == 1 and expecting_item:
+                count += 1
+                expecting_item = False
+
+        return count
+
     def _parse_and_validate_archive(
-        self, archive_bytes: bytes, *, user_id: str
+        self, archive_bytes: bytes | bytearray, *, user_id: str
     ) -> ParsedArchive:
         try:
             with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+                archive_infos = archive.infolist()
+                self._preflight_archive_limits(archive_infos)
                 archive_names = tuple(
-                    info.filename for info in archive.infolist() if not info.is_dir()
+                    info.filename for info in archive_infos if not info.is_dir()
                 )
                 duplicate_names = sorted(
                     name for name, count in Counter(archive_names).items() if count > 1
@@ -471,8 +784,28 @@ class AccountRestoreService:
                         "manifest.json is required for account restore",
                     )
 
+                info_by_name = {
+                    info.filename: info for info in archive_infos if not info.is_dir()
+                }
+                expanded_bytes_read = 0
                 try:
-                    manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                    manifest_bytes, _manifest_digest, manifest_size = (
+                        self._read_archive_member(
+                            archive,
+                            info_by_name["manifest.json"],
+                            expanded_bytes_read=expanded_bytes_read,
+                            collect=True,
+                        )
+                    )
+                    expanded_bytes_read += manifest_size
+                    assert manifest_bytes is not None
+                    self._validate_json_nesting(
+                        manifest_bytes,
+                        path="manifest.json",
+                    )
+                    manifest = json.loads(manifest_bytes.decode("utf-8"))
+                except AccountRestoreValidationError:
+                    raise
                 except Exception as exc:  # pragma: no cover - defensive decode guard
                     raise self._validation_error(
                         "manifest_invalid",
@@ -607,6 +940,8 @@ class AccountRestoreService:
                     )
 
                 payload_rows: dict[str, list[dict[str, Any]]] = {}
+                validated_integrity_paths: set[str] = set()
+                total_payload_rows = 0
                 for family, path, _reader_name in schema_payload_order:
                     if path not in archive_names:
                         raise self._validation_error(
@@ -625,13 +960,65 @@ class AccountRestoreService:
                             details={"path": path},
                         )
 
-                    payload_bytes = archive.read(path)
+                    payload_bytes, payload_digest, payload_size = (
+                        self._read_archive_member(
+                            archive,
+                            info_by_name[path],
+                            expanded_bytes_read=expanded_bytes_read,
+                            collect=True,
+                            manifest=manifest,
+                        )
+                    )
+                    expanded_bytes_read += payload_size
+                    assert payload_bytes is not None
                     self._validate_digest(
                         manifest=manifest,
                         path=path,
-                        body=payload_bytes,
+                        sha256=payload_digest,
+                        size_bytes=payload_size,
                         expected=expected_digest,
                     )
+                    validated_integrity_paths.add(path)
+                    self._validate_json_nesting(
+                        payload_bytes,
+                        path=path,
+                        manifest=manifest,
+                    )
+
+                    scanned_row_count = self._count_top_level_array_items(
+                        payload_bytes
+                    )
+                    if scanned_row_count > self.limits.max_payload_rows:
+                        raise self._limit_error(
+                            "payload_row_limit_exceeded",
+                            "Account restore payload exceeds the per-file row limit",
+                            manifest=manifest,
+                            details={
+                                "family": family,
+                                "path": path,
+                                "rows": scanned_row_count,
+                                "max_payload_rows": self.limits.max_payload_rows,
+                            },
+                        )
+                    if (
+                        total_payload_rows + scanned_row_count
+                        > self.limits.max_total_payload_rows
+                    ):
+                        raise self._limit_error(
+                            "payload_row_limit_exceeded",
+                            "Account restore payloads exceed the total row limit",
+                            manifest=manifest,
+                            details={
+                                "family": family,
+                                "path": path,
+                                "rows_before_payload": total_payload_rows,
+                                "payload_rows": scanned_row_count,
+                                "max_total_payload_rows": (
+                                    self.limits.max_total_payload_rows
+                                ),
+                            },
+                        )
+                    total_payload_rows += scanned_row_count
 
                     try:
                         rows = json.loads(payload_bytes.decode("utf-8"))
@@ -651,7 +1038,6 @@ class AccountRestoreService:
                             details={"path": path},
                         )
 
-                    normalized_rows: list[dict[str, Any]] = []
                     for index, row in enumerate(rows):
                         if not isinstance(row, dict):
                             raise self._validation_error(
@@ -660,7 +1046,6 @@ class AccountRestoreService:
                                 manifest=manifest,
                                 details={"path": path, "row_index": index},
                             )
-                        normalized_rows.append(dict(row))
 
                     declared_count = entity_counts.get(family)
                     if declared_count is None:
@@ -670,7 +1055,7 @@ class AccountRestoreService:
                             manifest=manifest,
                             details={"family": family},
                         )
-                    if int(declared_count) != len(normalized_rows):
+                    if int(declared_count) != len(rows):
                         raise self._validation_error(
                             "payload_count_mismatch",
                             f"Entity count for {family} does not match the payload",
@@ -678,13 +1063,13 @@ class AccountRestoreService:
                             details={
                                 "family": family,
                                 "declared": int(declared_count),
-                                "actual": len(normalized_rows),
+                                "actual": len(rows),
                             },
                         )
-                    payload_rows[family] = normalized_rows
+                    payload_rows[family] = rows
 
                 for path, expected in integrity_files.items():
-                    if path == "manifest.json":
+                    if path == "manifest.json" or path in validated_integrity_paths:
                         continue
                     if path not in archive_names:
                         raise self._validation_error(
@@ -693,10 +1078,19 @@ class AccountRestoreService:
                             manifest=manifest,
                             details={"path": path},
                         )
+                    _body, actual_digest, actual_size = self._read_archive_member(
+                        archive,
+                        info_by_name[path],
+                        expanded_bytes_read=expanded_bytes_read,
+                        collect=False,
+                        manifest=manifest,
+                    )
+                    expanded_bytes_read += actual_size
                     self._validate_digest(
                         manifest=manifest,
                         path=path,
-                        body=archive.read(path),
+                        sha256=actual_digest,
+                        size_bytes=actual_size,
                         expected=expected,
                     )
 
@@ -705,9 +1099,32 @@ class AccountRestoreService:
                     payload_rows=payload_rows,
                 )
 
-                if schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION:
+                if schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
                     try:
-                        _validate_openai_import_archive(payload_rows, user_id=manifest_user_id)
+                        _validate_imported_origin_archive(
+                            payload_rows, user_id=manifest_user_id
+                        )
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise self._validation_error(
+                            "imported_origin_invalid",
+                            "Invalid imported message origin",
+                            manifest=manifest,
+                        ) from exc
+                elif any(
+                    _archive_message_has_imported_origin(row)
+                    for row in payload_rows["chat_messages"]
+                ):
+                    raise self._validation_error(
+                        "imported_origin_schema_required",
+                        "Imported message origin requires account-export.v11",
+                        manifest=manifest,
+                    )
+
+                if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
+                    try:
+                        _validate_openai_import_archive(
+                            payload_rows, user_id=manifest_user_id
+                        )
                     except (ValueError, TypeError, KeyError) as exc:
                         raise self._validation_error(
                             "openai_import_source_invalid",
@@ -715,7 +1132,8 @@ class AccountRestoreService:
                             manifest=manifest,
                         ) from exc
                 elif _openai_import_state_present(payload_rows) or any(
-                    path in archive_names for path in (
+                    path in archive_names
+                    for path in (
                         "entities/openai_import_sources.json",
                         "entities/openai_import_project_groups.json",
                     )
@@ -755,11 +1173,10 @@ class AccountRestoreService:
         *,
         manifest: dict[str, Any],
         path: str,
-        body: bytes,
+        sha256: str,
+        size_bytes: int,
         expected: dict[str, Any],
     ) -> None:
-        sha256 = hashlib.sha256(body).hexdigest()
-        size_bytes = len(body)
         expected_sha256 = str(expected.get("sha256") or "").strip().lower()
         expected_size = expected.get("size_bytes")
         if expected_sha256 != sha256 or int(expected_size) != size_bytes:
@@ -805,11 +1222,11 @@ class AccountRestoreService:
         version, because every supported version carries ``chat_messages``.
         """
         for index, row in enumerate(payload_rows.get("chat_messages", [])):
-            if not _carries_reserved_origin_member(row.get("extra_meta")):
+            if not _archive_message_has_native_origin_claim(row):
                 continue
             raise self._validation_error(
                 "native_origin_claim_untrusted",
-                "Archive messages may not carry a native-origin assertion",
+                "Archive messages may not carry native origin custody or an assertion",
                 manifest=manifest,
                 details={
                     "family": "chat_messages",
@@ -1741,7 +2158,7 @@ class AccountRestoreService:
                 )
             if manifest.get("schema_version") not in (
                 MANIFEST_SCHEMA_VERSION,
-                OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+                *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
             ):
                 row["active_profile_revision"] = None
             elif "active_profile_revision" not in row:
@@ -1817,7 +2234,7 @@ class AccountRestoreService:
             profile_id = str(row.get("profile_id") or "").strip()
             try:
                 revision_number = int(row.get("revision"))
-                persona_manifest = PersonaProfileManifest.model_validate(
+                persona_manifest = manifest_revisions.validate_python(
                     row.get("manifest_json")
                 )
             except Exception as exc:
@@ -2072,7 +2489,7 @@ class AccountRestoreService:
             REVISION_MANIFEST_SCHEMA_VERSION,
             REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
             LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
-            OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+            *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
         ):
             ordered_rows.update(
                 {
@@ -2090,14 +2507,16 @@ class AccountRestoreService:
             )
 
         openai_import_archive = (
-            parsed.schema_version == OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+            parsed.schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS
         )
         if openai_import_archive:
             for family in ("openai_import_sources", "openai_import_project_groups"):
                 ordered_rows[family] = parsed.payload_rows[family]
             if not callable(getattr(self.db, "_connect", None)):
                 raise self._v4_connection_required_error(
-                    parsed=parsed, family_reports=family_reports, counts=counts,
+                    parsed=parsed,
+                    family_reports=family_reports,
+                    counts=counts,
                 )
 
         try:
@@ -2114,18 +2533,36 @@ class AccountRestoreService:
                             )
                         elif openai_import_archive and family == "projects":
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 target_user_id=parsed.user_id,
                                 include_lifecycle=True,
                             )
                         elif openai_import_archive and family == "chat_messages":
+                            if (
+                                parsed.schema_version
+                                == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+                            ):
+                                rows = [
+                                    {
+                                        key: value
+                                        for key, value in row.items()
+                                        if key != "imported_origin_custody"
+                                    }
+                                    for row in rows
+                                ]
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 target_user_id=parsed.user_id,
                             )
                         elif openai_import_archive and family == "chat_threads":
                             result = _call_restore(
-                                RESTORE_METHODS[family], rows, conn,
+                                RESTORE_METHODS[family],
+                                rows,
+                                conn,
                                 include_openai_import_source=True,
                             )
                         else:
@@ -2134,7 +2571,7 @@ class AccountRestoreService:
                     if parsed.schema_version in (
                         STAGED_MANIFEST_SCHEMA_VERSION,
                         REVISION_MANIFEST_SCHEMA_VERSION,
-                        OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+                        *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
                     ):
                         self._restore_unified_memory(
                             parsed=parsed,
@@ -2421,6 +2858,11 @@ class AccountRestoreService:
             "Metadata restore only; blob restoration is not implemented in this slice.",
             "Bundled blob files were validated against manifest digests and not written back to storage.",
         ]
+        if parsed.schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+            notes.append(
+                "Imported origin assertions were retained as descriptive evidence. "
+                "Trusted local imported verification cannot be restored from this archive."
+            )
         if parsed.blob_coverage.get("missing_families"):
             notes.append(
                 "The archive manifest reports incomplete blob coverage; unresolved blob rows were validated only."
@@ -2600,17 +3042,18 @@ class AccountRestoreService:
             profile_id = str(profile["id"])
             current_revision = int(profile["current_revision"])
             revision_row = revisions_by_key[(profile_id, current_revision)]
-            persona_manifest = PersonaProfileManifest.model_validate(
+            persona_manifest = manifest_revisions.validate_python(
                 revision_row["manifest_json"]
             )
+            provider, model, temperature = model_projection(persona_manifest)
             prepared.append(
                 {
                     "id": profile_id,
                     "name": persona_manifest.identity.name,
                     "system_prompt": persona_manifest.prompt.system_prompt,
-                    "model_provider": persona_manifest.model.provider,
-                    "model_id": persona_manifest.model.model,
-                    "temperature": persona_manifest.model.temperature,
+                    "model_provider": provider,
+                    "model_id": model,
+                    "temperature": temperature,
                     "current_revision": current_revision,
                     "created_at": profile["created_at"],
                     "updated_at": profile["updated_at"],
@@ -2763,6 +3206,12 @@ RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
     OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
 }

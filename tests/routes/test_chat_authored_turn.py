@@ -1,7 +1,9 @@
 """Exercise an ordinary Guardian chat send through PostgreSQL and the task queue."""
 
 import asyncio
+import json
 import os
+import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -16,13 +18,17 @@ from fastapi.testclient import TestClient
 from guardian.core import ai_router
 from guardian.core import chat_completion_service as service
 from guardian.core import dependencies
-from guardian.core.chat_account_custody import resolve_accepted_chat_work_identity
+from guardian.core.chat_account_custody import (
+    ChatAccountCustodyUnavailable,
+    resolve_accepted_chat_intent,
+    resolve_accepted_chat_work_identity,
+)
 from guardian.core.db import GuardianDB
 from guardian.core.message_origin_classification import classify_message_origin
 from guardian.core.pgdb import PgDB
 from guardian.queue import redis_queue
 from guardian.queue.turn_lock import get_turn_lock, release_turn_lock
-from guardian.routes import chat
+from guardian.routes import auth, chat
 from guardian.tasks.types import ChatCompletionTask
 from guardian.workers.chat_embedding_worker import _update_embedding_status
 from tests.core.test_chat_completion_service_thread_config import (
@@ -134,6 +140,74 @@ def attempt_receipt(db, task):
         ).fetchone()
 
 
+def test_authenticated_intent_is_committed_before_queue_publication(
+    authored_database, capture, monkeypatch
+):
+    settings, _, _ = capture
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "remote")
+    monkeypatch.setenv("GUARDIAN_SESSION_SECRET", secrets.token_hex(32))
+    monkeypatch.setenv(
+        "GUARDIAN_DATABASE_URL",
+        authored_database.replace("postgresql://", "postgresql+psycopg://", 1),
+    )
+    monkeypatch.setattr(
+        dependencies.get_core_settings(), "CODEXIFY_MULTI_USER_ENABLED", True
+    )
+    db = PgDB(authored_database)
+    redis = fakeredis.FakeRedis()
+    monkeypatch.setattr(redis_queue, "_CLIENT", redis)
+    monkeypatch.setattr(redis_queue, "_QUEUE_CLIENT", redis)
+    monkeypatch.setattr(chat, "chatlog_db", db)
+    monkeypatch.setattr(dependencies, "chatlog_db", db)
+    monkeypatch.setattr(chat, "llm_settings", settings)
+    app = FastAPI()
+    app.include_router(auth.api_router)
+    app.include_router(chat.api_chat_router)
+    owner = f"intent-{uuid.uuid4().hex}@example.invalid"
+    login = {"username": owner, "password": secrets.token_urlsafe(32)}
+    enqueue = service.enqueue
+    observed = []
+
+    def observe_then_publish(task, queue):
+        with psycopg.connect(authored_database) as conn:
+            observed.append(
+                conn.execute(
+                    "SELECT accepted_account_id, accepted_user_message_id, accepted_at IS NULL, "
+                    "accepted_intent_revision IS NOT NULL FROM chat_completion_attempts "
+                    "WHERE request_id=%s AND backend_task_id=%s",
+                    (task.request_id, task.task_id),
+                ).fetchone()
+            )
+        return enqueue(task, queue)
+
+    monkeypatch.setattr(service, "enqueue", observe_then_publish)
+    try:
+        with TestClient(app) as client:
+            assert (
+                client.post("/api/auth/register", json=login).json()["user_id"] == owner
+            )
+            session = client.post("/api/auth/login", json=login).json()
+            assert session["user_id"] == owner
+            client.headers["Authorization"] = "Bearer " + session["token"]
+            project = db.create_project("Synthetic intent", user_id=owner)
+            thread = db.create_chat_thread(
+                owner, "Synthetic intent", project_id=project
+            )
+            content = "Recall the synthetic café?\n> quoted words"
+            mid = post_message(client, thread["id"], content)
+            response = complete(client, thread["id"], mid)
+            assert response.status_code == 200, response.text
+            assert observed == [(owner, mid, True, True)]
+            assert "accepted_intent_revision" not in response.text
+            task = queued_task()
+            assert "accepted_intent_revision" not in task.to_dict()
+            assert attempt_receipt(db, task)["accepted_at"] is not None
+            assert resolve_accepted_chat_intent(db, task) == content
+    finally:
+        auth._auth_db().engine.dispose()
+        db._sa_engine.dispose()
+
+
 @pytest.mark.parametrize(
     ("effort", "provider_effort", "with_receipt"),
     [
@@ -178,6 +252,7 @@ def test_long_chat_preserves_authored_target_and_default(
     assert receipt["accepted_account_id"] == ACCOUNT
     assert receipt["accepted_user_message_id"] == target
     assert receipt["accepted_at"] is not None
+    assert resolve_accepted_chat_intent(db, task) == "Answer this exact message"
 
     # Move the newest window entirely past the accepted row, including a later
     # insertion with an earlier display timestamp.
@@ -208,6 +283,7 @@ def test_long_chat_preserves_authored_target_and_default(
         accepted_deadline=service.accepted_chat_deadline_for_task(task),
     )
     (request,) = transports
+    assert "accepted_intent_revision" not in json.dumps(request)
     sent = [m["content"] for m in request["messages"] if m["role"] == "user"]
     assert sent[-2:] == [
         "bounded prior question",
@@ -232,8 +308,10 @@ def test_rejects_invalid_foreign_ineligible_and_stale_receipts(ordinary_chat):
     foreign_thread = db.create_chat_thread(OTHER, "Foreign thread")["id"]
     sibling_thread = db.create_chat_thread(ACCOUNT, "Sibling thread")["id"]
     wrong_thread = post_message(client, sibling_thread, "belongs to a sibling")
-    foreign = db.create_native_user_message(foreign_thread, "user", "foreign")
-    wrong_account = db.create_native_user_message(
+    foreign = db.create_native_user_message(
+        foreign_thread, "user", "foreign", user_id=OTHER
+    )
+    wrong_account = db.create_message(
         thread_id, "user", "wrong account in this thread", user_id=OTHER
     )
     assistant = db.create_message(thread_id, "assistant", "not a user")
@@ -243,7 +321,9 @@ def test_rejects_invalid_foreign_ineligible_and_stale_receipts(ordinary_chat):
         thread_id, "user", "imported row", extra_meta={"origin": "chatgpt_import"}
     )
     unproven = db.create_message(thread_id, "user", "no ordinary send receipt")
-    ineligible = db.create_native_user_message(thread_id, "user", "not chat evidence")
+    ineligible = db.create_native_user_message(
+        thread_id, "user", "not chat evidence", user_id=ACCOUNT
+    )
     with db._connect() as conn:
         conn.execute(
             "UPDATE chat_messages SET kind = 'fact_evidence' WHERE id = %s",
@@ -389,7 +469,7 @@ def test_no_receipt_accepts_unmarked_structured_ordinary_turn(ordinary_chat):
         "Current legacy attachment [Image attached]",
         extra_meta={"original_content": original},
     )
-    db.create_native_user_message(thread_id, "user", "different account", user_id=OTHER)
+    db.create_message(thread_id, "user", "different account", user_id=OTHER)
     db.create_message(
         thread_id, "user", "imported", extra_meta={"origin": "chatgpt_import"}
     )
@@ -400,6 +480,8 @@ def test_no_receipt_accepts_unmarked_structured_ordinary_turn(ordinary_chat):
     assert task.latest_turn_message_id == legacy
     assert task.latest_turn_messages == original
     assert attempt_receipt(db, task)["accepted_user_message_id"] is None
+    with pytest.raises(ChatAccountCustodyUnavailable):
+        resolve_accepted_chat_intent(db, task)
 
 
 def test_rejects_mismatched_authored_turn_and_custody_ids(ordinary_chat, monkeypatch):

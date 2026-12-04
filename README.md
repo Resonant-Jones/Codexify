@@ -12,6 +12,12 @@ and continue with the context you choose to make available.
 access, coordinates workers and model calls, and records results. Codexify is
 the persistent working environment surrounding inference.
 
+Models supply inference; they do not own the workspace. Guardian routes requests
+to configured model runtimes, while Codexify keeps its own conversation and
+Project records. The architecture accommodates local runtimes and explicitly
+authorized cloud providers, subject to configuration and policy. The current
+Beta support boundary is local-only.
+
 > The future of AI work is not just better models.\
 > It is better boundaries.
 
@@ -23,16 +29,22 @@ and [qualification evidence](docs/qualification/README.md).
 
 ## Workspace Experience
 
-WebUI is the primary workspace for continuing conversations, moving between
-Projects, and working with documents. With local inference and embeddings
-configured, Guardian can use eligible workspace material to inform a reply.
+Start a Project for a piece of work, organize its conversations and documents,
+and return to it in another session without starting from an empty chat. With
+local inference and embeddings configured, Guardian can use eligible workspace
+material to inform a reply.
+
+WebUI is the primary workspace. Desktop and Scout are separate client surfaces
+built around the same Guardian backend: the goal is to carry the work forward,
+not to bind it to one device or one model. Each client has its own supported
+capabilities, access requirements, and proof boundaries.
 
 <p align="center">
   <img src="docs/assets/codexify-ui-personalization.gif" alt="Codexify WebUI walkthrough showing appearance settings, workspace navigation, Persona Studio, and Documents" width="960" />
 </p>
 
-*WebUI walkthrough from the repository. Desktop and Scout have their own
-capability and qualification boundaries.*
+*Earlier WebUI walkthrough illustrating personalization and workspace navigation.
+It is not a capture of the latest interface or evidence of cross-client parity.*
 
 ## Architectural Principles
 
@@ -62,6 +74,7 @@ flowchart TB
     Web["WebUI"] --> Guardian["Guardian API · account and policy checks"]
     Desktop["Desktop · Tauri"] -.-> Guardian
     Scout["Scout · iOS Preview"] -.-> Guardian
+    Android["Scout · Android Internal"] -.-> Guardian
     Guardian -->|application records| Postgres[("PostgreSQL · canonical")]
     Guardian <-->|tasks and events| Redis[("Redis")]
     Redis -->|queued work| Workers["Chat and ingestion workers"]
@@ -81,10 +94,11 @@ tested revisions.
 | --- | --- |
 | **WebUI and local core** | The Beta Supported envelope covers local inference, ordinary chat, durable threads, messages and tasks, supported document ingestion, workspace retrieval, account ownership, migrations, and diagnostics. Historical Compose runs observed browser chat, durable readback, retrieval, and restart recovery. Both receipts are stale. [Qualification registry](docs/qualification/README.md) |
 | **Desktop** | The macOS-first Tauri shell presents the WebUI against Guardian. Its conditional Beta scope is as a client of the supported local node. Adapter and WebUI build evidence is bounded. Packaged desktop release qualification remains open. [Tauri parity checklist](docs/desktop/TAURI_PARITY_CHECKLIST.md) · [Bootstrap evidence](docs/architecture/adr/101-clone-to-ready-bootstrap-and-readiness.md) |
-| **Scout** | Native SwiftUI iOS Preview client for Guardian chat, server status, and activity. The repository records a build proof. Hosted account access is Preview-gated, and Scout is outside the supported Compose qualification scope. [Scout client and build evidence](mobile/scout-ios/README.md) |
+| **Scout iOS** | Native SwiftUI Preview client for Guardian chat, server status, and activity. The repository records a build proof. Hosted account access is Preview-gated, and Scout is outside the supported Compose qualification scope. [Scout iOS client and build evidence](mobile/scout-ios/README.md) |
+| **Scout Android** | Native Kotlin and Jetpack Compose client integrated on `main` as an internal development surface under ADR-069. Historical emulator and hosted-path receipts are bounded to their evaluated revisions. The integrated client is not qualified for Beta or Private Preview release. [Scout Android client and evidence](mobile/scout-android/README.md) |
 | **Campaign Runner** | Internal CLI/TUI and tooling for planned execution, evaluation, and receipts. A historical live run proved one supervised task through execution and independent evaluation at its recorded revision. The supported-profile Coding Loop remains qualification pending. [Runner guide](codex_runner/README.md) · [Supervised task proof](docs/architecture/proofs/runtime/2026-09-28-campaign-engine-milestone-a-single-task-supervised-usability-proof.md) |
 | **Continuity** | Account-scoped history search has code and test coverage. Accepted-chat source custody has a focused disposable-PostgreSQL proof. Operator continuity routes are confined to the test-only profile, and automatic historical consultation in ordinary chat remains disabled. The integrated continuity Preview gate is open. [History recall contract](docs/architecture/account-history-recall-contract.md) · [Custody evidence](docs/architecture/proofs/2026-11-27-accepted-chat-source-custody.md) |
-| **Imports and portability** | OpenAI/ChatGPT export import, owner-scoped recovery, and account export/restore are conditional within supported formats and scope. New staged transfer and Project routing have code, route, and disposable-database test evidence. Live qualification for the new routing and end-to-end import-to-recall proof remain open. [Import routing](docs/architecture/openai-import-project-routing-contract.md) · [Export and restore](docs/architecture/account-export-restore-contract.md) |
+| **Imports and portability** | OpenAI/ChatGPT export import, owner-scoped recovery, and account export/restore are conditional within supported formats and scope. New staged transfer and Project routing have code, route, and disposable-database test evidence. Live qualification for the new routing and end-to-end import-to-recall proof remain open. [How to import a ChatGPT export](docs/Codexify/CHATGPT_IMPORT_RUNBOOK.md#webui-account-import-current-path) · [Import routing](docs/architecture/openai-import-project-routing-contract.md) · [Export and restore](docs/architecture/account-export-restore-contract.md) |
 | **Integrations** | MCP is a bounded extension interface. Local Project-bound repository search is conditional on Guardian resolving the authorized binding. GitHub/Notion connector work has isolated preflight and setup evidence. Live activation and connector invocation remain outside those receipts. [Beta boundary](docs/architecture/adr/069-codexify-beta-runtime-support-boundary.md) · [Preview OAuth readiness](docs/Ops/private-preview-oauth-setup-readiness.md) |
 
 ## Getting Started

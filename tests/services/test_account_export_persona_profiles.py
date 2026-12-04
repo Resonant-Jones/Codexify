@@ -26,17 +26,14 @@ from guardian.db.models import (
     PersonaProfileRevision,
     User,
 )
-from guardian.services.account_export import (
-    PAYLOAD_FAMILIES,
-    build_account_export_zip,
-)
+from guardian.services.account_export import PAYLOAD_FAMILIES, build_account_export_zip
 from guardian.services.account_restore import (
     AccountRestoreConflictError,
     AccountRestoreService,
     AccountRestoreValidationError,
 )
-from tests.migration.test_persona_profile_manifest_binding_migration import (
-    temporary_postgres as temporary_postgres,  # noqa: PLC0414
+from tests.migration.test_persona_profile_manifest_binding_migration import (  # noqa: PLC0414
+    temporary_postgres as temporary_postgres,
 )
 
 ACCOUNT_A = "account-a"
@@ -473,6 +470,27 @@ def test_v3_persona_profiles_round_trip_all_revisions_and_account_scope(tmp_path
             "persona_profile_bindings",
             lambda rows: rows[0].update({"owner_account_id": ACCOUNT_B}),
         ),
+        (
+            "persona_profile_revisions",
+            lambda rows: rows[0].update(
+                api_version="codexify.persona/v2",
+                manifest_json={
+                    **rows[0]["manifest_json"],
+                    "apiVersion": "codexify.persona/v2",
+                    "model": {"intent": "INHERIT", "temperature": None},
+                },
+            ),
+        ),
+        (
+            "persona_profile_revisions",
+            lambda rows: rows[0].update(
+                api_version="codexify.persona/v99",
+                manifest_json={
+                    **rows[0]["manifest_json"],
+                    "apiVersion": "codexify.persona/v99",
+                },
+            ),
+        ),
     ],
 )
 def test_v3_persona_profile_semantic_tampering_fails_before_restore(
@@ -706,9 +724,17 @@ def test_invalid_thread_pin_fails_before_any_restore_writes(tmp_path, revision):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("old_v3", [False, True])
+@pytest.mark.parametrize(
+    ("old_v3", "modes"),
+    [
+        (False, None),
+        (True, None),
+        (False, ("EXPLICIT", "INHERIT")),
+        (False, ("INHERIT", "EXPLICIT")),
+    ],
+)
 def test_production_postgres_thread_pin_export_restore(
-    temporary_postgres, tmp_path, monkeypatch, old_v3
+    temporary_postgres, tmp_path, monkeypatch, old_v3, modes
 ):
     from sqlalchemy import text
 
@@ -719,7 +745,7 @@ def test_production_postgres_thread_pin_export_restore(
     from tests.migration.test_persona_profile_manifest_binding_migration import _upgrade
 
     config, database_url = temporary_postgres
-    _upgrade(config, "d4e0f2a5b7c9")
+    _upgrade(config, "4f89a1c72e6d" if modes else "d4e0f2a5b7c9")
     engine = create_engine(database_url)
     factory = sessionmaker(bind=engine, future=True)
     persona_store._set_session_factory(factory)
@@ -733,7 +759,7 @@ def test_production_postgres_thread_pin_export_restore(
                     id=ACCOUNT_A, username=ACCOUNT_A, password_hash="test", role="guest"
                 )
             )
-        persona_store.create_persona_profile(
+        initial = persona_store.create_persona_profile(
             account_id=ACCOUNT_A,
             profile_id="recovery-pin",
             name="Historical Persona",
@@ -749,19 +775,51 @@ def test_production_postgres_thread_pin_export_restore(
                 ),
                 {"owner": ACCOUNT_A},
             ).scalar_one()
+        if modes:
+            authored = persona_store.authored_manifest_dict(initial.manifest)
+
+            def model_for(intent):
+                if intent == "INHERIT":
+                    return {"intent": intent}
+                return {
+                    "intent": intent,
+                    "provider": "local",
+                    "model": "archive-model",
+                    "temperature": 0.75,
+                }
+
+            authored.update(apiVersion="codexify.persona/v2", model=model_for(modes[0]))
+            persona_store.update_persona_profile(
+                initial.id,
+                account_id=ACCOUNT_A,
+                expected_revision=1,
+                manifest=authored,
+            )
         before = switch_thread_profile(thread_id, "recovery-pin", chatlog_db=db)
-        persona_store.update_persona_profile(
-            "recovery-pin",
-            account_id=ACCOUNT_A,
-            name="Current Persona",
-            system_prompt="Current prompt.",
-            model_provider="anthropic",
-            model_id="current-model",
-            temperature=0.75,
-        )
+        if modes:
+            authored["model"] = model_for(modes[1])
+            persona_store.update_persona_profile(
+                initial.id,
+                account_id=ACCOUNT_A,
+                expected_revision=2,
+                manifest=authored,
+            )
+        else:
+            persona_store.update_persona_profile(
+                "recovery-pin",
+                account_id=ACCOUNT_A,
+                name="Current Persona",
+                system_prompt="Current prompt.",
+                model_provider="anthropic",
+                model_id="current-model",
+                temperature=0.75,
+            )
         archive = _archive_bytes(pgdb_module, tmp_path)
         _, payloads = _read_archive(archive)
-        assert payloads["chat_threads"][0]["active_profile_revision"] == 1
+        assert (
+            payloads["chat_threads"][0]["active_profile_revision"]
+            == before.active_profile_revision
+        )
         if old_v3:
             archive = _rewrite_payload(
                 archive,
@@ -781,6 +839,28 @@ def test_production_postgres_thread_pin_export_restore(
             service.restore_from_zip(archive, user_id=ACCOUNT_A)["counts"]["imported"]
             == 0
         )
+        if modes:
+            _, reexported = _read_archive(_archive_bytes(pgdb_module, tmp_path))
+            for family in (
+                "persona_profiles",
+                "persona_profile_revisions",
+                "persona_profile_bindings",
+                "chat_threads",
+            ):
+                assert reexported[family] == payloads[family]
+            current = persona_store.get_persona_profile_by_id(
+                initial.id, account_id=ACCOUNT_A
+            )
+            expected_tuple = (
+                (None, None, None)
+                if modes[1] == "INHERIT"
+                else ("local", "archive-model", 0.75)
+            )
+            assert (
+                current.model_provider,
+                current.model_id,
+                current.temperature,
+            ) == expected_tuple
         restored = resolve_thread_system_profile(thread_id, chatlog_db=db)
         if old_v3:
             assert restored.active_profile_revision == 2
