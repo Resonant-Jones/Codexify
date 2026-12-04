@@ -29,6 +29,9 @@ from guardian.services.account_export import (
 from guardian.services.account_restore import (
     HISTORICAL_RESTORE_ORDER,
     RESTORE_ORDER,
+    AccountRestoreError,
+    AccountRestoreLimits,
+    AccountRestoreService,
 )
 
 USER_ID = "user-123"
@@ -1201,6 +1204,114 @@ def test_account_metadata_restore_requires_auth(
         files={"file": (ZIP_FILENAME, archive_bytes, "application/zip")},
     )
     assert response.status_code in {401, 403}
+
+
+def test_account_metadata_restore_rejects_oversized_upload_before_write(
+    client: TestClient,
+    archive_package,
+    restore_db: FakeAccountRestoreDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    archive_bytes, _manifest, _export_calls = archive_package
+    limits = AccountRestoreLimits(max_archive_bytes=len(archive_bytes) - 1)
+    monkeypatch.setattr(
+        migration_routes.AccountRestoreLimits,
+        "from_env",
+        classmethod(lambda cls: limits),
+    )
+
+    response = _post_archive(client, archive_bytes)
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "archive_size_limit_exceeded"
+    assert restore_db.calls == []
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected_code"),
+    (
+        (
+            AccountRestoreLimits(max_members=1),
+            "archive_member_limit_exceeded",
+        ),
+        (
+            AccountRestoreLimits(max_total_expanded_bytes=1),
+            "archive_expanded_size_limit_exceeded",
+        ),
+        (
+            AccountRestoreLimits(max_compression_ratio=1.0),
+            "archive_compression_ratio_exceeded",
+        ),
+    ),
+)
+def test_account_restore_preflights_archive_resource_limits_before_write(
+    archive_package,
+    restore_db: FakeAccountRestoreDB,
+    limits: AccountRestoreLimits,
+    expected_code: str,
+):
+    archive_bytes, _manifest, _export_calls = archive_package
+
+    with pytest.raises(AccountRestoreError) as exc_info:
+        AccountRestoreService(restore_db, limits=limits).restore_from_zip(
+            archive_bytes,
+            user_id=USER_ID,
+        )
+
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.code == expected_code
+    assert restore_db.calls == []
+
+
+def test_account_restore_rejects_noncanonical_compression_before_write(
+    restore_db: FakeAccountRestoreDB,
+):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_BZIP2) as archive:
+        archive.writestr("manifest.json", b"{}")
+
+    with pytest.raises(AccountRestoreError) as exc_info:
+        AccountRestoreService(restore_db).restore_from_zip(
+            buffer.getvalue(),
+            user_id=USER_ID,
+        )
+
+    assert exc_info.value.code == "archive_compression_method_unsupported"
+    assert restore_db.calls == []
+
+
+def test_account_restore_rejects_payload_row_budget_before_write(
+    archive_package,
+    restore_db: FakeAccountRestoreDB,
+):
+    archive_bytes, _manifest, _export_calls = archive_package
+
+    with pytest.raises(AccountRestoreError) as exc_info:
+        AccountRestoreService(
+            restore_db,
+            limits=AccountRestoreLimits(max_payload_rows=1),
+        ).restore_from_zip(archive_bytes, user_id=USER_ID)
+
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.code == "payload_row_limit_exceeded"
+    assert restore_db.calls == []
+
+
+def test_account_restore_rejects_json_nesting_budget_before_write(
+    archive_package,
+    restore_db: FakeAccountRestoreDB,
+):
+    archive_bytes, _manifest, _export_calls = archive_package
+
+    with pytest.raises(AccountRestoreError) as exc_info:
+        AccountRestoreService(
+            restore_db,
+            limits=AccountRestoreLimits(max_json_nesting=1),
+        ).restore_from_zip(archive_bytes, user_id=USER_ID)
+
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.code == "json_nesting_limit_exceeded"
+    assert restore_db.calls == []
 
 
 def test_account_metadata_restore_rejects_invalid_manifest_before_write(
