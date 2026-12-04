@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { SETTINGS_DENSITY } from "@/features/settings/settingsDensityContract";
 import type { ExtColors, ThemeMode } from "@/types/ui";
+import { resetAccountAppearanceFixture, setAccountAppearanceFixture } from "@/test/accountPresentationHarness";
+
+vi.mock("@/features/settings/accountPresentation", async () => import("@/test/accountPresentationHarness"));
+beforeEach(() => resetAccountAppearanceFixture());
 
 const useConnectorsMock = vi.fn();
 
@@ -121,6 +125,16 @@ describe("SettingsView", () => {
     });
   });
 
+  test("allows a newer wallpaper selection or clear while keeping other appearance controls locked", async () => {
+    const user = userEvent.setup();
+    setAccountAppearanceFixture({ saving: true, wallpaperPending: true });
+    render(<SettingsView {...createSettingsViewProps()} />);
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("button", { name: "Choose Image" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+  });
+
   test("provides a quiet Feedback workspace with an explicit Guardian handoff", async () => {
     const user = userEvent.setup();
     const onStartFeedbackConversation = vi.fn();
@@ -157,7 +171,7 @@ describe("SettingsView", () => {
     expect(onStartFeedbackConversation).toHaveBeenCalledOnce();
   });
 
-  test("renders the Personal Facts tab and panel without breaking the Imprint workspace", async () => {
+  test("renders the Personal Facts tab and panel alongside My Guardian", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
 
@@ -173,16 +187,16 @@ describe("SettingsView", () => {
     });
     expect(screen.getByRole("tab", { name: "Personal Facts" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
 
-    expect(screen.getByText("Imprint Workspace")).toBeInTheDocument();
-    expect(screen.getByTestId("imprint-workspace")).toBeInTheDocument();
-    expect(screen.getByTestId("mock-imprint-review")).toBeInTheDocument();
-    expect(screen.getByTestId("mock-system-prompt-inspector")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "My Guardian" })).toBeInTheDocument();
+    expect(screen.getByText("Imprint Review").closest("details")).not.toHaveAttribute("open");
+    expect(screen.queryByTestId("mock-imprint-review")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mock-system-prompt-inspector")).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("mock-persona-settings")
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Imprint" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "My Guardian" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
@@ -280,7 +294,7 @@ describe("SettingsView", () => {
       screen.getByRole("button", { name: "Import Conversation History" })
     ).toBeInTheDocument();
 
-    for (const tabName of ["Appearance", "Imprint", "Connectors", "Personal Facts"]) {
+    for (const tabName of ["Appearance", "My Guardian", "Connectors", "Personal Facts"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       expect(scrollBody).toBeInTheDocument();
       expect(
@@ -375,8 +389,8 @@ describe("SettingsView", () => {
       screen.getByTestId("settings-appearance-controls-column")
     ).toHaveAttribute("data-layout-span", "column");
 
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
-    expect(screen.getByTestId("imprint-workspace")).toHaveAttribute(
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
+    expect(screen.getByTestId("settings-system-surface")).toHaveAttribute(
       "data-layout-span",
       "full"
     );
@@ -388,27 +402,21 @@ describe("SettingsView", () => {
     );
   });
 
-  test("keeps System Accent and primary controls ahead of Advanced Appearance", () => {
+  test("keeps backdrop controls together and File Tile Colors below the primary grid", () => {
     const props = createSettingsViewProps();
-    const { container } = render(<SettingsView {...props} />);
+    render(<SettingsView {...props} />);
 
-    const surface = screen.getByTestId("settings-appearance-surface");
     const primaryGrid = screen.getByTestId("settings-appearance-grid");
-    const disclosure = screen.getByRole("button", { name: "Advanced Appearance" });
-
-    expect(screen.getByText("Theme")).toBeInTheDocument();
-    expect(screen.getByText("Wallpaper")).toBeInTheDocument();
-    expect(screen.getByText("System Accent")).toBeInTheDocument();
-    expect(screen.getByText("Material Controls")).toBeInTheDocument();
-    expect(screen.getByText("Feed Layout")).toBeInTheDocument();
-    expect(surface).toContainElement(primaryGrid);
-    expect(surface).toContainElement(disclosure);
-    expect(
-      primaryGrid.compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(
-      container.querySelectorAll('[data-testid="settings-appearance-surface"]')
-    ).toHaveLength(1);
+    const wallpaper = screen.getByRole("region", { name: "Wallpaper & Background" });
+    const treatment = screen.getByTestId("background-treatment-section");
+    const tileColors = screen.getByRole("region", { name: "File Tile Colors" });
+    expect(wallpaper).toContainElement(screen.getByRole("button", { name: "Choose Image" }));
+    expect(wallpaper).toContainElement(treatment);
+    expect(primaryGrid).toContainElement(wallpaper);
+    expect(screen.getByTestId("material-controls-section")).not.toContainElement(treatment);
+    expect(primaryGrid).not.toContainElement(tileColors);
+    expect(primaryGrid.compareDocumentPosition(tileColors) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Advanced Appearance" })).not.toBeInTheDocument();
   });
 
   test("uses System Accent for the existing baseColor picker", () => {
@@ -425,56 +433,29 @@ describe("SettingsView", () => {
     expect(props.setBaseColor).toHaveBeenCalledWith("#123456");
   });
 
-  test("reveals existing advanced controls only while expanded", async () => {
-    const user = userEvent.setup();
+  test("labels file tile colors and keeps backdrop and file controls independent", () => {
     const props = createSettingsViewProps();
-    const { container } = render(<SettingsView {...props} />);
-    const disclosure = screen.getByRole("button", { name: "Advanced Appearance" });
-    const contentId = "settings-advanced-appearance-content";
-    const advancedContent = screen.getByTestId("settings-advanced-appearance-content");
-
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(disclosure).toHaveAttribute("aria-controls", contentId);
-    expect(advancedContent).toHaveAttribute("id", contentId);
-    expect(advancedContent).toHaveAttribute("hidden");
-    expect(screen.queryByText("File Type Colors")).not.toBeInTheDocument();
-    expect(screen.queryByText("Background Treatment")).not.toBeInTheDocument();
-    expect(container.querySelector("#color-pdf")).toBeNull();
-    expect(screen.queryByTestId("depth-slider")).not.toBeInTheDocument();
-
-    await user.click(disclosure);
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    expect(advancedContent).not.toHaveAttribute("hidden");
-    expect(advancedContent).toHaveTextContent("File Type Colors");
-    expect(advancedContent).toHaveTextContent("Background Treatment");
-    for (const extension of [
-      "pdf", "doc", "md", "png", "sketch", "txt", "docx", "jpeg", "codex",
-    ]) {
-      expect(advancedContent.querySelector(`#color-${extension}`)).toHaveAttribute(
-        "type", "color"
-      );
+    const { rerender } = render(<SettingsView {...props} />);
+    const tiles = screen.getByRole("region", { name: "File Tile Colors" });
+    for (const extension of ["PDF", "DOC", "MD", "PNG", "SKETCH", "TXT", "DOCX", "JPEG", "CODEX"]) {
+      expect(within(tiles).getByLabelText(extension)).toHaveAttribute("type", "color");
     }
-    expect(advancedContent).toContainElement(screen.getByTestId("depth-slider"));
-    expect(advancedContent).toContainElement(screen.getByTestId("fade-slider"));
+    expect(tiles).toHaveTextContent("These colors do not change your wallpaper.");
+    expect(tiles).toHaveTextContent("Sample PDF");
+    const pdf = within(tiles).getByLabelText("PDF");
+    fireEvent.change(pdf, { target: { value: "#123456" } });
+    expect(props.setExtColors).toHaveBeenCalledWith({ ...props.extColors, pdf: "#123456" });
+    expect(props.setDepth).not.toHaveBeenCalled();
+    expect(props.setFade).not.toHaveBeenCalled();
+    rerender(<SettingsView {...props} extColors={{ ...props.extColors, pdf: "#123456" }} />);
+    expect(screen.getByTestId("file-tile-pdf-preview-color").style.backgroundColor).toBe("rgb(18, 52, 86)");
 
-    fireEvent.change(advancedContent.querySelector("#color-pdf")!, {
-      target: { value: "#123456" },
-    });
-    expect(props.setExtColors).toHaveBeenCalledWith({
-      ...props.extColors,
-      pdf: "#123456",
-    });
-
-    fireEvent.change(screen.getByTestId("depth-slider"), { target: { value: "0.6" } });
-    fireEvent.change(screen.getByTestId("fade-slider"), { target: { value: "0.3" } });
+    const treatment = screen.getByRole("group", { name: "Background Treatment" });
+    fireEvent.change(within(treatment).getByRole("slider", { name: "Depth" }), { target: { value: "0.6" } });
+    fireEvent.change(within(treatment).getByRole("slider", { name: "Fade" }), { target: { value: "0.3" } });
     expect(props.setDepth).toHaveBeenCalledWith(0.6);
     expect(props.setFade).toHaveBeenCalledWith(0.3);
-
-    await user.click(disclosure);
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(advancedContent).toHaveAttribute("hidden");
-    expect(container.querySelector("#color-pdf")).toBeNull();
-    expect(screen.queryByTestId("depth-slider")).not.toBeInTheDocument();
+    expect(props.setExtColors).toHaveBeenCalledTimes(1);
   });
 
   test("does not retain the legacy Surface Tuning heading", () => {
@@ -516,22 +497,29 @@ describe("SettingsView", () => {
     expect(screen.getByText("Feed Layout")).toBeInTheDocument();
   });
 
-  test("retains card treatment on Imprint and other non-Appearance tabs", async () => {
+  test("keeps local appearance controls active without showing account sync controls", () => {
+    setAccountAppearanceFixture({ deviceLocal: true, ready: true, greetingReady: false });
+    render(<SettingsView {...createSettingsViewProps()} />);
+
+    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /choose image/i })).toBeEnabled();
+    expect(screen.getByTestId("material-controls-section")).toBeEnabled();
+    expect(screen.queryByLabelText("Greeting name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Keep this workspace/ })).not.toBeInTheDocument();
+  });
+
+  test("retains card treatment on My Guardian and other non-Appearance tabs", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
     render(<SettingsView {...props} />);
 
-    // Imprint tab
-    await user.click(screen.getByRole("tab", { name: "Imprint" }));
+    // My Guardian tab
+    await user.click(screen.getByRole("tab", { name: "My Guardian" }));
 
     const imprintSurface = screen.getByTestId("settings-system-surface");
     expect(imprintSurface).toHaveAttribute("data-variant", "card");
     expect(imprintSurface).not.toHaveStyle({ borderColor: "transparent" });
     expect(imprintSurface).not.toHaveStyle({ background: "transparent" });
-
-    // Nested imprint workspace also retains card default
-    const imprintWorkspace = screen.getByTestId("imprint-workspace");
-    expect(imprintWorkspace).toHaveAttribute("data-variant", "card");
 
     // Data tab
     await user.click(screen.getByRole("tab", { name: "Data" }));
@@ -562,12 +550,10 @@ describe("SettingsView", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("all five Appearance sliders use the canonical SettingsRangeControl with var(--accent)", async () => {
-    const user = userEvent.setup();
+  test("all five Appearance sliders use the canonical SettingsRangeControl with var(--accent)", () => {
     const props = createSettingsViewProps();
     render(<SettingsView {...props} />);
 
-    await user.click(screen.getByRole("button", { name: "Advanced Appearance" }));
 
     const sliderTestIds = [
       "surface-depth-slider",
@@ -586,12 +572,31 @@ describe("SettingsView", () => {
     }
   });
 
-  test("groups Depth and Fade under Background Treatment", async () => {
-    const user = userEvent.setup();
+  test.each([
+    { ready: false, saving: false, phase: "loading" },
+    { ready: true, saving: true, phase: "saving" },
+  ])("keeps interface controls available while account appearance is $phase", ({ ready, saving }) => {
+    setAccountAppearanceFixture({ ready, saving });
     const props = createSettingsViewProps();
     render(<SettingsView {...props} />);
 
-    await user.click(screen.getByRole("button", { name: "Advanced Appearance" }));
+    const rows = screen.getByTestId("dashboard-thread-rows-slider");
+    expect(rows).not.toBeDisabled();
+    fireEvent.change(rows, { target: { value: "3" } });
+    expect(props.setDashboardThreadRows).toHaveBeenCalledWith(3);
+    expect(screen.getByLabelText("System Accent")).toBeDisabled();
+    expect(screen.getByTestId("surface-warmth-slider")).toBeDisabled();
+
+    expect(screen.getByTestId("background-treatment-section")).toBeInTheDocument();
+    expect(screen.getByTestId("depth-slider")).toBeDisabled();
+    expect(screen.getByTestId("fade-slider")).toBeDisabled();
+    expect(document.querySelector("#color-pdf")).not.toBeDisabled();
+  });
+
+  test("groups Depth and Fade under Background Treatment", () => {
+    const props = createSettingsViewProps();
+    render(<SettingsView {...props} />);
+
 
     const bgSection = screen.getByTestId("background-treatment-section");
     expect(bgSection).toBeInTheDocument();

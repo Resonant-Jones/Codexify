@@ -267,13 +267,13 @@ def test_client_supplied_origin_is_not_persisted(db):
 
 
 def test_identical_looking_payload_is_persisted_only_from_trusted_authority(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
         extra_meta=FORGED_ASSERTION,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     stored = _stored_extra_meta(db, message_id)
@@ -282,12 +282,12 @@ def test_identical_looking_payload_is_persisted_only_from_trusted_authority(db):
 
 
 def test_trusted_authority_is_written_even_without_other_metadata(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     stored = _stored_extra_meta(db, message_id)
@@ -356,12 +356,12 @@ def test_imported_metadata_is_not_stamped_native(db):
 
 
 def test_generic_update_cannot_replace_an_existing_assertion(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _merge_extra_meta(
@@ -377,12 +377,12 @@ def test_generic_update_cannot_replace_an_existing_assertion(db):
 
 
 def test_generic_update_cannot_remove_an_existing_assertion(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _merge_extra_meta(db, message_id, {RESERVED_MESSAGE_ORIGIN_KEY: None})
@@ -424,12 +424,12 @@ def test_legitimate_unrelated_metadata_update_still_works(db):
 
 
 def test_existing_assertion_survives_enrichment(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     _merge_extra_meta(db, message_id, {"turn_id": "turn-1"})
@@ -457,12 +457,12 @@ def test_unknown_legacy_record_remains_unknown(db):
 
 
 def test_failed_update_leaves_existing_state_unchanged(db):
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
     before = _stored_extra_meta(db, message_id)
 
@@ -591,12 +591,12 @@ def test_untrusted_payload_cannot_reach_the_reserved_member_via_jsonb(db):
 
 def test_jsonb_merge_preserves_stored_member_against_a_jsonb_payload(db):
     """The stored assertion survives a JSONB payload that mimics it."""
-    message_id = db.create_message(
+    message_id = db.create_native_user_message(
         10,
         "user",
         "hello",
         user_id=ACCOUNT,
-        native_origin=TRUSTED_ASSERTION,
+        asserted_at=datetime.fromisoformat(ASSERTED_AT),
     )
 
     with db._connect() as conn:
@@ -704,7 +704,7 @@ def test_the_importer_keeps_using_the_generic_helper():
 
 def test_a_failed_native_insert_leaves_no_row_and_no_assertion(db):
     """A failing insert cannot leave an apparently proven orphan behind."""
-    with pytest.raises(psycopg.Error):
+    with pytest.raises(ValueError, match="thread"):
         db.create_native_user_message(
             9999,
             "user",
@@ -755,14 +755,8 @@ def test_two_native_creations_are_two_independent_assertions(db):
 
 
 def test_the_builder_refuses_a_naive_timestamp():
-    """A naive timestamp is normalized rather than stored without a zone."""
-    assertion = build_native_origin_assertion(
-        asserted_at=datetime(2026, 11, 1, 22, 0, 0)
-    )
-
-    moment = datetime.fromisoformat(assertion.asserted_at)
-
-    assert moment.utcoffset() == timedelta(0)
+    with pytest.raises(ValueError, match="zoned timestamp"):
+        build_native_origin_assertion(asserted_at=datetime(2026, 11, 1, 22))
 
 
 def test_conflicting_source_lineage_is_detected():
@@ -879,54 +873,38 @@ def test_the_untrusted_claim_fixture_stays_unknown(db):
 # ---------------------------------------------------------------------------
 
 
-def test_restore_preserves_the_original_evidence_and_adds_no_native_origin(db):
-    """A restored record keeps its proof and is not re-stamped as native."""
-    imported_fixture = _fixture_by_id("N05")
-    native_fixture = _fixture_by_id("P01")
-    native_assertion = native_fixture["persisted_evidence"]["message"][
-        "extra_meta"
-    ][RESERVED_MESSAGE_ORIGIN_KEY]
+def test_restore_preserves_imported_evidence_and_refuses_native_assertion(db):
+    imported_meta = _fixture_by_id("N05")["persisted_evidence"]["message"]["extra_meta"]
+    native_meta = _fixture_by_id("P01")["persisted_evidence"]["message"]["extra_meta"]
+    imported = {
+        "id": 901,
+        "thread_id": 10,
+        "user_id": ACCOUNT,
+        "role": "user",
+        "content": "restored imported row",
+        "event_at": "2026-10-31T12:00:00+00:00",
+        "kind": "chat",
+        "extra_meta": imported_meta,
+        "created_at": "2026-10-31T12:00:00+00:00",
+    }
+    unmarked = {**imported, "id": 902, "content": "unmarked", "extra_meta": {}}
+    with pytest.raises(ValueError, match="native origin metadata"):
+        db.restore_account_export_chat_messages(
+            [imported, {**unmarked, "extra_meta": native_meta}], target_user_id=ACCOUNT
+        )
+    with psycopg.connect(db.url) as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM chat_messages WHERE id IN (901, 902)"
+            ).fetchone()[0]
+            == 0
+        )
 
     db.restore_account_export_chat_messages(
-        [
-            {
-                "id": 901,
-                "thread_id": 10,
-                "user_id": ACCOUNT,
-                "role": "user",
-                "content": "restored imported row",
-                "event_at": "2026-10-31T12:00:00+00:00",
-                "kind": "chat",
-                "extra_meta": imported_fixture["persisted_evidence"]["message"][
-                    "extra_meta"
-                ],
-                "created_at": "2026-10-31T12:00:00+00:00",
-            },
-            {
-                "id": 902,
-                "thread_id": 10,
-                "user_id": ACCOUNT,
-                "role": "user",
-                "content": "restored native row",
-                "event_at": "2026-11-01T22:00:00+00:00",
-                "kind": "chat",
-                "extra_meta": native_fixture["persisted_evidence"]["message"][
-                    "extra_meta"
-                ],
-                "created_at": "2026-11-01T22:00:00+00:00",
-            },
-        ],
-        target_user_id=ACCOUNT,
+        [imported, unmarked], target_user_id=ACCOUNT
     )
-
-    restored_imported = _stored_extra_meta(db, 901)
-    restored_native = _stored_extra_meta(db, 902)
-
-    assert restored_imported == imported_fixture["persisted_evidence"]["message"][
-        "extra_meta"
-    ]
-    assert RESERVED_MESSAGE_ORIGIN_KEY not in restored_imported
-    assert restored_native[RESERVED_MESSAGE_ORIGIN_KEY] == native_assertion
+    assert _stored_extra_meta(db, 901) == imported_meta
+    assert _stored_extra_meta(db, 902) == {}
 
 
 # ---------------------------------------------------------------------------

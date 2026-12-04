@@ -5,18 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from guardian.cognition.system_profiles.manifest import (
-    PersonaProfileManifest,
-    PersonaProfileManifestWrite,
-)
+from guardian.cognition.system_profiles.manifest import ManifestRevision, ManifestWrite
 from guardian.cognition.system_profiles.store import (
     StoredPersonaProfile,
     create_persona_profile,
@@ -25,11 +16,9 @@ from guardian.cognition.system_profiles.store import (
     persona_profile_to_dict,
     update_persona_profile,
 )
-from guardian.core.dependencies import (
-    RequestUserScope,
-    get_account_user_scope as get_request_user_scope,
-    require_account_session as require_api_key,
-)
+from guardian.core.dependencies import RequestUserScope
+from guardian.core.dependencies import get_account_user_scope as get_request_user_scope
+from guardian.core.dependencies import require_account_session as require_api_key
 
 router = APIRouter(
     prefix="/api/persona-profiles",
@@ -61,12 +50,12 @@ class PersonaProfileResponse(BaseModel):
     id: str
     name: str
     system_prompt: str
-    model_provider: str
-    model_id: str
-    temperature: float
+    model_provider: str | None
+    model_id: str | None
+    temperature: float | None
     api_version: str
     current_revision: int = Field(gt=0)
-    manifest: PersonaProfileManifest
+    manifest: ManifestRevision
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -74,7 +63,7 @@ class PersonaProfileResponse(BaseModel):
 
 
 class PersonaProfileCreateRequest(BaseModel):
-    manifest: PersonaProfileManifestWrite | None = None
+    manifest: ManifestWrite | None = None
     id: str | None = Field(default=None, max_length=128)
     name: str | None = Field(default=None, max_length=255)
     system_prompt: str | None = None
@@ -117,7 +106,8 @@ class PersonaProfileCreateRequest(BaseModel):
 
 
 class PersonaProfileUpdateRequest(BaseModel):
-    manifest: PersonaProfileManifestWrite | None = None
+    expected_revision: int | None = Field(default=None, gt=0, strict=True)
+    manifest: ManifestWrite | None = None
     name: str | None = Field(default=None, max_length=255)
     system_prompt: str | None = None
     model_provider: str | None = Field(default=None, max_length=64)
@@ -201,6 +191,8 @@ def create_profile(
             )
     except ValueError as exc:
         detail = str(exc)
+        if detail == "persona_profile_writes_suspended":
+            raise HTTPException(status_code=503, detail=detail) from exc
         if detail == "persona_profile_conflict":
             raise HTTPException(
                 status_code=409,
@@ -239,6 +231,7 @@ def update_profile(
             profile_id,
             account_id=account_id,
             manifest=body.manifest,
+            expected_revision=body.expected_revision,
             name=body.name,
             system_prompt=body.system_prompt,
             model_provider=body.model_provider,
@@ -247,6 +240,8 @@ def update_profile(
         )
     except ValueError as exc:
         detail = str(exc)
+        if detail == "persona_profile_writes_suspended":
+            raise HTTPException(status_code=503, detail=detail) from exc
         if detail.startswith("persona_profile_not_found:"):
             raise HTTPException(
                 status_code=404,

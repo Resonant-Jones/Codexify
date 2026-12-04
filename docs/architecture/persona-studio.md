@@ -35,6 +35,50 @@ implemented and proven enforcement seams exist.
 The Lens Editor is not a chat, memory-writing, thread/history, provider-runtime,
 or authority-granting surface.
 
+## Model intent and recovery
+
+My Guardian creates a v2 character Lens with `model: {"intent":"INHERIT"}`.
+Lens Editor can explicitly author provider, model, and temperature. Changing
+intent appends a revision using the acknowledged base revision. A conflict
+requires reloading and reviewing the draft. Existing v1 records continue to
+request exactly their authored model settings. Each conversation retains its
+pin until the owner applies another revision.
+
+The current projection stores either the three concrete inference fields or
+three SQL nulls. The canonical manifest and its version determine which.
+Account export carries all original manifests. Restore rebuilds the current
+projection from the archived current revision and preserves older pins.
+
+For application rollback, drain and suspend writers, including account restore,
+and verify every historical revision is v1 before switching to v1-only readers.
+With writers drained, the following query must return zero before installing
+any v1-only reader. A nonzero count requires the v2-capable recovery pair.
+
+```sql
+SELECT count(*) FROM persona_profile_revisions
+WHERE api_version IS DISTINCT FROM 'codexify.persona/v1'
+   OR manifest_json->>'apiVersion' IS DISTINCT FROM 'codexify.persona/v1';
+```
+
+The downgrade migration locks the registry and history and enforces the same
+compatibility check. After the first v2 revision, retain a v2-capable API,
+worker, export/restore reader, frontend, and expanded schema. To suspend new
+v2 revision writes in that recovery configuration, run this PostgreSQL change
+in the target database under the operator's migration authority.
+
+```sql
+ALTER TABLE persona_profile_revisions
+  ADD CONSTRAINT lens_recovery_v1_writes
+  CHECK (api_version = 'codexify.persona/v1') NOT VALID;
+```
+
+PostgreSQL enforces this check on new writes while preserving every existing
+revision. Profile reads, pinned completions, and account export continue.
+To resume v2 writes after verifying the matched readers and workers, drop
+`lens_recovery_v1_writes` from `persona_profile_revisions`. Check server and
+worker identities and the database head in each environment. AIR requires its
+own approved rollout.
+
 ## Naming Layers
 
 Product language is **Lens**: the nav entry, page, frames, and form sections.

@@ -678,3 +678,37 @@ persistent authority surface or new ADR is introduced. Deterministic synthetic
 byte-equivalence, ownership, expiry, overflow, concurrency, relay, and chat
 regression tests establish only their exercised test surface; supported-path
 live qualification and a Raw JSON/Readable frontend viewer remain deferred.
+
+### Ordinary chat thinking effort
+
+On the ADR-052 Tester profile, the ordinary chat catalog advertises native
+effort for the discovered DeepSeek Flash model at DeepSeek's native endpoint.
+The descriptor requires Think mode. The composer can request provider default,
+low, high, or max for the next completion. Admission checks the request against
+the saved thread route, mode, and the persisted message ID returned to the composer.
+A mismatched or missing receipt rejects a participating send before enqueue.
+The accepted task carries the selection and server-resolved message ID across
+worker retries and bounded tool calls. Each dispatch applies canonical model
+selection, requiring current discovery for effort, and verifies route compatibility
+before sending. A changed route can reject the turn and the user can retry at
+the new route's default.
+
+Provider default omits the native `reasoning_effort` field. Earlier clients
+that omit the completion option retain their existing serializer behavior.
+The setting is scoped to a turn and grants no egress, model, tool, or budget
+authority. [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+The Air preview also advertises positive native effort levels for authorized,
+provisioned OpenAI GPT-6 Luna, GPT-6.1 Terra, and GPT-6, 6.1 and 6.2 Sol
+on the direct Chat Completions endpoint. In Think mode these routes accept
+low, medium, high, xhigh, and max. Provider default omits the override.
+The admitted model and provider remain bound across retries and fallbacks.
+[OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
+
+For discovered MiniMax-M3.1-Flash on MiniMax's native endpoints, the Air
+preview exposes low, medium, high, xhigh, and max in Think mode. Default
+omits the override (MiniMax currently defaults to max). The OpenAI-compatible
+endpoint takes `reasoning_effort` and the Anthropic-compatible endpoint takes
+`output_config.effort`. Degraded discovery does not grant effort controls.
+[MiniMax OpenAI API](https://platform.minimax.io/docs/api-reference/text-openai-api)
+and [MiniMax Anthropic API](https://platform.minimax.io/docs/api-reference/text-anthropic-api).

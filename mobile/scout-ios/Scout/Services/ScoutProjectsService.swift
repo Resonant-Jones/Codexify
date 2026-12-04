@@ -29,6 +29,7 @@ struct ScoutProjectsResult {
 
 struct ScoutProjectsService {
     static func request(endpoint: ScoutEndpointProfile, apiKey: String?, name: String? = nil,
+                        accountSession: ScoutAccountSession? = nil,
                         session: URLSession = .scoutAuthenticated) async -> ScoutProjectsResult {
         let base = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/api/projects"), url.host != nil else {
@@ -42,7 +43,7 @@ struct ScoutProjectsService {
             request.httpBody = try? JSONEncoder().encode(["name": name])
         }
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return ScoutProjectsResult(projects: nil, message: "Unexpected projects response.")

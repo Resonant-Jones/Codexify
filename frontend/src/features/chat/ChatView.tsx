@@ -1071,6 +1071,7 @@ export function ChatView({
                     name: attachment.filename,
                   })),
                   execution: message.execution,
+                  importedIntelligentUi: message.importedIntelligentUi,
                 }}
                 isGuardian={message.role !== "user"}
                 showPlay={showPlay}

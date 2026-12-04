@@ -19,11 +19,10 @@ Accepted
 
 Amended 2026-11-05: native-message durable custody accepted by explicit operator
 approval of proposal `a680ff6ed4c43b46c275b668703d06bb8cec10ed`.
-Architecture acceptance only; the custody-specific schema, native writers,
-reader integration and PostgreSQL/live proof remain pending. Existing
-per-message classification/exclusion and assistant-witness reads are implemented
-on main; they do not implement this new custody representation. Release remains
-HOLD.
+The [Stage 1B candidate](../proofs/2026-11-27-native-message-origin-custody.md)
+implements this schema, the guarded writers and custody-aware verification,
+with disposable PostgreSQL proof. Integration and live qualification are
+separate. Release remains HOLD.
 
 ## Date
 
@@ -54,9 +53,28 @@ alone cannot establish the origin or authorship of a message. Unknown or conflic
 origin excludes the message. Learning from imports also requires eligible user
 authorship and treatment permitting durable learning.
 
-Complete the accepted native-message custody work below as a separate prerequisite.
+The native-message custody prerequisite below has local Stage 1B candidate proof.
 A native custody assertion cannot prove imported origin. Retain provider and source
 lineage through extraction, review, promotion, export, restore and subsequent use.
+
+**Saved OpenAI source witness.** The local 01E candidate implements the
+positive imported-origin prerequisite for newly materialized text messages.
+The canonical writer binds an admitted job's account and saved logical source
+to the locked thread and its active owned Project. It stores
+`openai_saved_source_v1` on the message with a versioned
+`extra_meta.imported_message_origin` assertion. The assertion records the
+original conversation and mapping-node keys, attributed and normalized roles,
+normalization profile, source time and its basis, acquisition time, and SHA-256
+of the inserted normalized UTF-8 text. These facts describe a Guardian import
+operation. Source attribution and archive contents retain their existing trust
+limits.
+
+The private verifier checks current owner, logical source, thread, and Project
+and verifies byte equivalence in one PostgreSQL snapshot. Its locator grants
+no disclosure, learning, or replay authority. The existing native reader
+continues to exclude imported evidence. Archive v11 retains source assertions
+with a non-promoting restore. Legacy and descriptive import rows remain
+unproven. See the [01E proof](../proofs/2026-11-30-imported-message-origin-custody.md).
 
 **Inference locality.** Whenever imported transcript content or an import-derived
 Personal Fact enters an inference pipeline, use only an approved local path. This
@@ -408,26 +426,16 @@ value resembles a trusted claim:
   Copy/import/restore collision must not replace a witnessed record while
   retaining its old proof. No retrospective origin backfill is permitted.
 
-The field and these constraints are **accepted architecture, unimplemented**.
-Existing guarded native user and accepted-assistant writes produce protected
-JSON, but serialize away the in-memory capability identity. Generic audit and
-request records do not resolve ordinary-user creation custody. A nullable schema
-extension is necessary; JSON storage alone does not establish that proof.
-The migration, closed writer/admission channel, custody-aware reader verification
-and disposable PostgreSQL proof all remain prerequisites. Ordinary runtime retrieval
-does not need signatures or hashing to verify this trusted persistence boundary.
+The Stage 1B candidate implements the field and guards. Migration
+`f6d9b2c4a701` leaves existing rows NULL and protects the witnessed identity
+and assertion on update. The existing classifier and bounded queries verify
+custody before fetching excerpts. Legacy JSON by itself stays unproven.
+The [Stage 1B receipt](../proofs/2026-11-27-native-message-origin-custody.md)
+covers the exact source tested on disposable PostgreSQL. Guardian and canonical
+PostgreSQL remain the trusted boundary. Runtime recall requires no signatures
+or hashing.
 
-As of mainline `5b12b46f9`, `guardian/core/message_origin_classification.py`
-and the recall candidate/excerpt readers already implement per-message origin
-classification, exclusion and content-free counters under the prior persisted
-assertion/write-custody model. `_select_trusted_assistant_witness_ids` implements
-the existing exact accepted assistant-witness path. Its fixture tests explicitly
-record that N04/N09 cannot be separated from identical stored assertion bytes at
-read time. These implementations remain present; they are not migration, writer
-or reader proof for the new `native_origin_custody` mechanism. This amendment
-does not reopen its accepted authority or change implementation in this PR.
-
-A later implementation must enforce these additional custody requirements:
+The implementation must continue to enforce these custody requirements:
 
 - Reject model/client attempts to supply, replace, remove, or merge the reserved
   subobject, including ordinary message metadata, tools, persona instructions,
@@ -449,17 +457,16 @@ A later implementation must enforce these additional custody requirements:
   proof. No timestamp cutoff, `trusted: true` flag, empty metadata, or reader
   default may manufacture writer authority.
 
-If a canonical writer or mutation path cannot uphold those guards, its records
-remain unproven for native recall until that path is repaired. This is the
-remaining implementation prerequisite, not a reason to introduce another store.
+Records from canonical writers that do not uphold these guards remain unproven
+for native recall.
 
 ### Writer coverage and existing historical lineage
 
 | Creation path | Required origin behavior; current evidence boundary |
 | --- | --- |
-| Ordinary user message, including structured/multimodal content | The current authenticated canonical insert stamps protected JSON. The accepted same-row `native_user_v1` custody insert remains unimplemented; later metadata enrichment is not creation proof. Preserve role and owner semantics. |
+| Ordinary user message, including structured/multimodal content | The two guarded canonical adapters atomically store protected JSON and `native_user_v1` after checking the authenticated account, role and locked thread owner. Later enrichment does not confer custody. |
 | Native assistant response | Use the same guarded creation authority, never model-supplied origin. Only the accepted attempt operation may mint the new assistant discriminator in this slice; role `assistant` alone proves nothing. |
-| Accepted worker assistant completion | The current `PgDB.create_assistant_message_for_completion_attempt` stamps JSON inside its binding transaction. Atomic `native_assistant_attempt_v1` custody and its accepted-at/immutability checks remain unimplemented. Preserve retry/deduplication and terminal semantics. |
+| Accepted worker assistant completion | `PgDB.create_assistant_message_for_completion_attempt` verifies durable acceptance and writes the assistant, assertion, `native_assistant_attempt_v1` and exact binding in one transaction. Retry preserves the original row, including legacy NULL custody. |
 | Voice user/assistant | `workers/voice_worker.py` writes the transcript through `create_message` without metadata and calls the completion **service** directly. The service uses `create_chat_message_with_metadata`; this does not inherit the queue worker's exact attempt-binding guarantee. Both need the same guarded creation rule. |
 | Hosted Room human messages | `core/hosted_room_messages.py::create_human_room_message` directly inserts `ChatMessage` with participant attribution and an empty-metadata value. Preserve participant/authored-role semantics, and guard this direct insert too; account owner and human author are distinct. |
 | Agent coding results and proof helpers | `agents/store.py::_store_source_thread_result` constructs `ChatMessage(kind="coding_result")`; `core/core_loop_proof.py` creates a user row and a synthetic assistant proof-status row without origin metadata. Origin cannot be inferred from assistant role or provider output. |
@@ -469,10 +476,9 @@ remaining implementation prerequisite, not a reason to introduce another store.
 
 The queued worker uses the atomic assistant/attempt helper when available;
 fallback adapters insert first and enrich later. Current canonical route/worker
-enrichment subtracts the reserved origin member from incoming metadata before
-the JSONB merge. That write-side protection does not establish reader-verifiable
-ordinary-user custody. Mutation/fallback paths, import/restore admission and raw
-ORM inserts must be included in the new column's guard inventory. Existing
+enrichment subtracts reserved origin fields from incoming metadata before
+the JSONB merge. Only a guarded creation can insert positive custody. The
+Stage 1B receipt inventories mutation, fallback, admission and raw ORM paths. Existing
 payload/request correlation metadata is not itself creation proof.
 
 For **certain existing assistant records only**, persisted server-owned accepted
@@ -552,15 +558,14 @@ restore must establish preserved custody from an already trusted canonical expor
 and validate exact-record lineage. If it cannot do so, it must refuse admission
 of the purported trusted assertion rather than silently promoting or stripping
 it. Ordinary legacy restore can preserve records as unknown without inventing
-proof. Current generic upload admission refuses the reserved JSON assertion;
-admission for the new custody column remains unimplemented. The accepted rule
-is to refuse non-null untrusted custody claims before any writes, including at
-low-level restore helpers and in every supported archive version. Exported
-custody values are data, not portable authority. Archive ID remapping, hashes
-and owner authentication cannot authorize reinsertion, nor may a canonical-ID
-collision transfer an old row's custody. No generic trusted-custody restore is
-accepted as implemented. This amendment executes no format or restore change
-and introduces no signing service, credentials or key-management dependency.
+proof. The Stage 1B candidate implements generic refusal of reserved JSON assertions
+and non-null custody claims before any writes across supported archive versions.
+Its low-level restore helper also refuses collisions with witnessed rows.
+Account archive v10 carries custody as descriptive data. Archive ID remapping,
+hashes and owner authentication do not authorize reinsertion.
+Cross-installation proof-preserving restore remains a separate unimplemented
+boundary. No signing service, credentials or key management are required here.
+
 
 ### Per-message recall and coverage consequences
 

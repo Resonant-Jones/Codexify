@@ -31,6 +31,7 @@ from guardian.core.account_projects import (
     ensure_account_general_project,
 )
 from guardian.core.db import GuardianDB, load_guardian_db_from_env
+from guardian.core.import_materialization_binding import _ImportMaterialization
 from guardian.core.storage import (
     StorageManager,
     create_import_staging_storage_from_env,
@@ -54,6 +55,7 @@ from guardian.protocol_tokens import (
     AccountImportEventType,
     AccountImportStatus,
 )
+from guardian.services.document_parsers import PdfTextExtractionError, extract_pdf_text
 from guardian.services.media_identity import (
     compute_content_hash,
     compute_identity,
@@ -62,7 +64,6 @@ from guardian.services.media_identity import (
     source_label_from_filename,
     utcnow,
 )
-from guardian.services.document_parsers import PdfTextExtractionError, extract_pdf_text
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ class AccountImportLimits:
     media_batch_size: int = 25
 
     @classmethod
-    def from_env(cls) -> "AccountImportLimits":
+    def from_env(cls) -> AccountImportLimits:
         def value(name: str, default: int) -> int:
             try:
                 return max(1, int(os.getenv(name, str(default))))
@@ -137,9 +138,7 @@ class StagedImportFile:
 def normalize_import_relative_path(value: str) -> str:
     """Return a canonical POSIX relative path or reject unsafe input."""
 
-    raw = unicodedata.normalize(
-        "NFC", str(value or "").replace("\\", "/").strip()
-    )
+    raw = unicodedata.normalize("NFC", str(value or "").replace("\\", "/").strip())
     if not raw or "\x00" in raw:
         raise AccountImportError(
             "Import file path is empty or invalid.", code="invalid_relative_path"
@@ -231,7 +230,9 @@ class OpenAIAccountImportService:
         self.emit_event = emit_event or event_bus.emit_event
         self.limits = limits or AccountImportLimits.from_env()
 
-    def _emit(self, topic: AccountImportEventType, payload: dict[str, Any], user_id: str) -> None:
+    def _emit(
+        self, topic: AccountImportEventType, payload: dict[str, Any], user_id: str
+    ) -> None:
         try:
             self.emit_event(topic.value, payload, tenant_id=user_id)
         except Exception:
@@ -263,9 +264,7 @@ class OpenAIAccountImportService:
         *,
         for_update: bool = False,
     ) -> OpenAIAccountImportJob:
-        job = self._job_query(
-            session, job_id, user_id, for_update=for_update
-        ).first()
+        job = self._job_query(session, job_id, user_id, for_update=for_update).first()
         if job is None:
             raise AccountImportError(
                 "Account import job was not found.",
@@ -356,10 +355,14 @@ class OpenAIAccountImportService:
         )
         with self.db.get_session() as session:
             if openai_import_source_id is not None:
-                source = session.query(OpenAIImportSource.id).filter(
-                    OpenAIImportSource.id == openai_import_source_id,
-                    OpenAIImportSource.user_id == str(user_id),
-                ).first()
+                source = (
+                    session.query(OpenAIImportSource.id)
+                    .filter(
+                        OpenAIImportSource.id == openai_import_source_id,
+                        OpenAIImportSource.user_id == str(user_id),
+                    )
+                    .first()
+                )
                 if source is None:
                     raise AccountImportError(
                         "Selected OpenAI import source was not found.",
@@ -406,12 +409,12 @@ class OpenAIAccountImportService:
                     job.failure_count,
                     job.warning_details,
                     job.error_details,
-                    job.checkpoint["imported_document_count"].as_integer().label(
-                        "imported_document_count"
-                    ),
-                    job.checkpoint["canonical_duplicate_count"].as_integer().label(
-                        "canonical_duplicate_count"
-                    ),
+                    job.checkpoint["imported_document_count"]
+                    .as_integer()
+                    .label("imported_document_count"),
+                    job.checkpoint["canonical_duplicate_count"]
+                    .as_integer()
+                    .label("canonical_duplicate_count"),
                     job.checkpoint["source_summary"].label("source_summary"),
                     job.created_at,
                     job.queued_at,
@@ -436,10 +439,16 @@ class OpenAIAccountImportService:
             }
             return self.serialize_job(SimpleNamespace(**values))
 
-    def get_upload_manifest(self, *, job_id: str, user_id: str, cursor: int = 0) -> dict[str, Any]:
+    def get_upload_manifest(
+        self, *, job_id: str, user_id: str, cursor: int = 0
+    ) -> dict[str, Any]:
         """Owner-only receiving checkpoint. Never expose internal storage locators."""
         if not isinstance(cursor, int) or cursor < 0 or cursor > self.limits.max_files:
-            raise AccountImportError("Invalid manifest page.", code="invalid_manifest_cursor", status_code=422)
+            raise AccountImportError(
+                "Invalid manifest page.",
+                code="invalid_manifest_cursor",
+                status_code=422,
+            )
         with self.db.get_session() as session:
             job = self._require_job(session, job_id, user_id)
             items = job.staged_manifest or []
@@ -455,20 +464,34 @@ class OpenAIAccountImportService:
             # Keep the declared totals unchanged across pages.
             used = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
             next_cursor = cursor
-            for item in items[cursor:cursor + 512]:
-                entry = {"path": item["path"], "size": item["size"], "sha256": item["sha256"]}
-                entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + 1
+            for item in items[cursor : cursor + 512]:
+                entry = {
+                    "path": item["path"],
+                    "size": item["size"],
+                    "sha256": item["sha256"],
+                }
+                entry_bytes = (
+                    len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + 1
+                )
                 if result["files"] and used + entry_bytes > 190 * 1024:
                     break
                 if used + entry_bytes > 190 * 1024:
-                    raise AccountImportError("Manifest entry exceeds response budget.", code="manifest_entry_too_large", status_code=409)
+                    raise AccountImportError(
+                        "Manifest entry exceeds response budget.",
+                        code="manifest_entry_too_large",
+                        status_code=409,
+                    )
                 result["files"].append(entry)
                 used += entry_bytes
                 next_cursor += 1
             if next_cursor < len(items):
                 result["next_cursor"] = next_cursor
             if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 192 * 1024:
-                raise AccountImportError("Manifest page exceeded response budget.", code="manifest_page_too_large", status_code=409)
+                raise AccountImportError(
+                    "Manifest page exceeded response budget.",
+                    code="manifest_page_too_large",
+                    status_code=409,
+                )
             return result
 
     def get_worker_job(self, *, job_id: str, user_id: str) -> dict[str, Any]:
@@ -494,8 +517,7 @@ class OpenAIAccountImportService:
                 .all()
             )
             return [
-                {"job_id": str(job.id), "user_id": str(job.user_id)}
-                for job in jobs
+                {"job_id": str(job.id), "user_id": str(job.user_id)} for job in jobs
             ]
 
     @staticmethod
@@ -573,9 +595,7 @@ class OpenAIAccountImportService:
             )
 
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             if job.status != AccountImportStatus.RECEIVING.value:
                 raise AccountImportError(
                     "Account import is no longer accepting files.",
@@ -661,9 +681,7 @@ class OpenAIAccountImportService:
 
     def finalize_job(self, *, job_id: str, user_id: str) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             if job.status in {
                 AccountImportStatus.QUEUED.value,
                 AccountImportStatus.RUNNING.value,
@@ -677,10 +695,9 @@ class OpenAIAccountImportService:
                     code="account_import_invalid_state",
                     status_code=409,
                 )
-            if (
-                int(job.uploaded_file_count) != int(job.total_file_count)
-                or int(job.uploaded_byte_count) != int(job.total_byte_count)
-            ):
+            if int(job.uploaded_file_count) != int(job.total_file_count) or int(
+                job.uploaded_byte_count
+            ) != int(job.total_byte_count):
                 raise AccountImportError(
                     "All declared files must be staged before queue acceptance.",
                     code="staged_upload_incomplete",
@@ -712,9 +729,7 @@ class OpenAIAccountImportService:
             self.enqueue_task(job_id, user_id=user_id)
         except Exception as exc:
             with self.db.get_session() as session:
-                job = self._require_job(
-                    session, job_id, user_id, for_update=True
-                )
+                job = self._require_job(session, job_id, user_id, for_update=True)
                 if job.status == AccountImportStatus.QUEUED.value:
                     job.status = AccountImportStatus.RECEIVING.value
                     job.queued_at = None
@@ -749,9 +764,7 @@ class OpenAIAccountImportService:
 
     def mark_running(self, *, job_id: str, user_id: str) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             if job.status in {
                 AccountImportStatus.COMPLETED.value,
                 AccountImportStatus.COMPLETED_WITH_WARNINGS.value,
@@ -821,16 +834,17 @@ class OpenAIAccountImportService:
                             break
                         size += len(chunk)
                         digest.update(chunk)
-                if (
-                    digest.hexdigest() == str(item.get("sha256"))
-                    and size == int(item.get("size"))
+                if digest.hexdigest() == str(item.get("sha256")) and size == int(
+                    item.get("size")
                 ):
                     break
                 target.unlink(missing_ok=True)
                 logger.warning(
                     "[account-import] materialized copy failed integrity check "
                     "job_id=%s file_index=%d attempt=%d",
-                    job_id, index, attempt + 1,
+                    job_id,
+                    index,
+                    attempt + 1,
                 )
             else:
                 raise AccountImportError(
@@ -838,6 +852,12 @@ class OpenAIAccountImportService:
                     code="staged_file_integrity_failed",
                     status_code=500,
                 )
+        if (
+            snapshot["status"] == AccountImportStatus.RUNNING.value
+            and snapshot["source_system"] == "openai"
+            and snapshot["openai_import_source_id"] is not None
+        ):
+            snapshot["_materialization"] = _ImportMaterialization(snapshot, root)
         return snapshot
 
     def record_conversation_batch(
@@ -849,12 +869,9 @@ class OpenAIAccountImportService:
             if str(value).strip()
         ]
         conversation_counts = {
-            str(item.get("conversation_id")): max(
-                0, int(item.get("message_count", 0))
-            )
+            str(item.get("conversation_id")): max(0, int(item.get("message_count", 0)))
             for item in batch.get("conversation_counts", [])
-            if isinstance(item, dict)
-            and str(item.get("conversation_id") or "").strip()
+            if isinstance(item, dict) and str(item.get("conversation_id") or "").strip()
         }
         skipped_ids = [
             str(value)
@@ -864,22 +881,20 @@ class OpenAIAccountImportService:
         unresolved_ids = set(batch.get("unresolved_grouping_ids") or [])
         attempted_ids = list(dict.fromkeys([*conversation_ids, *skipped_ids]))
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             checkpoint = dict(job.checkpoint or {})
             completed = list(checkpoint.get("conversation_ids") or [])
-            seen = set(str(value) for value in completed)
-            newly_completed = [
-                value for value in attempted_ids if value not in seen
-            ]
+            seen = {str(value) for value in completed}
+            newly_completed = [value for value in attempted_ids if value not in seen]
             completed.extend(newly_completed)
             checkpoint["conversation_ids"] = completed
             if job.openai_import_source_id is not None:
-                accepted = list(checkpoint.get("accepted_scoped_conversation_ids") or [])
-                checkpoint["accepted_scoped_conversation_ids"] = list(dict.fromkeys(
-                    [*accepted, *conversation_ids]
-                ))
+                accepted = list(
+                    checkpoint.get("accepted_scoped_conversation_ids") or []
+                )
+                checkpoint["accepted_scoped_conversation_ids"] = list(
+                    dict.fromkeys([*accepted, *conversation_ids])
+                )
             job.checkpoint = checkpoint
             newly_imported = [
                 value for value in conversation_ids if value in newly_completed
@@ -895,9 +910,11 @@ class OpenAIAccountImportService:
             message_delta = (
                 sum(conversation_counts.get(value, 0) for value in newly_imported)
                 if conversation_counts
-                else max(0, int(batch.get("messages_imported", 0)))
-                if newly_imported
-                else 0
+                else (
+                    max(0, int(batch.get("messages_imported", 0)))
+                    if newly_imported
+                    else 0
+                )
             )
             duplicate_delta = max(
                 0,
@@ -907,14 +924,13 @@ class OpenAIAccountImportService:
                 message_delta - max(0, int(batch.get("messages_imported", 0))),
             )
             checkpoint["canonical_duplicate_count"] = (
-                int(checkpoint.get("canonical_duplicate_count", 0))
-                + duplicate_delta
+                int(checkpoint.get("canonical_duplicate_count", 0)) + duplicate_delta
             )
             job.checkpoint = checkpoint
-            newly_skipped = [
-                value for value in skipped_ids if value in newly_completed
-            ]
-            job.imported_thread_count = int(job.imported_thread_count or 0) + thread_delta
+            newly_skipped = [value for value in skipped_ids if value in newly_completed]
+            job.imported_thread_count = (
+                int(job.imported_thread_count or 0) + thread_delta
+            )
             job.imported_message_count = (
                 int(job.imported_message_count or 0) + message_delta
             )
@@ -925,11 +941,17 @@ class OpenAIAccountImportService:
                 details.extend(
                     _bounded_detail(
                         {
-                            "code": "openai_project_membership_unresolved"
-                            if value in unresolved_ids else "conversation_not_committed",
+                            "code": (
+                                "openai_project_membership_unresolved"
+                                if value in unresolved_ids
+                                else "conversation_not_committed"
+                            ),
                             "source_thread_id": value,
-                            "message": "OpenAI Project membership is unresolved; conversation was not imported."
-                            if value in unresolved_ids else "Conversation could not be confirmed after ingestion.",
+                            "message": (
+                                "OpenAI Project membership is unresolved; conversation was not imported."
+                                if value in unresolved_ids
+                                else "Conversation could not be confirmed after ingestion."
+                            ),
                         }
                     )
                     for value in newly_skipped
@@ -980,7 +1002,8 @@ class OpenAIAccountImportService:
             openai_import_source_id = getattr(job, "openai_import_source_id", None)
             checkpoint_key = (
                 "accepted_scoped_conversation_ids"
-                if openai_import_source_id is not None else "conversation_ids"
+                if openai_import_source_id is not None
+                else "conversation_ids"
             )
             committed = {
                 str(value)
@@ -1133,9 +1156,7 @@ class OpenAIAccountImportService:
             "conversations_skipped": max(
                 0, int(summary.get("conversations_skipped", 0))
             ),
-            "conversations_failed": max(
-                0, int(summary.get("conversations_failed", 0))
-            ),
+            "conversations_failed": max(0, int(summary.get("conversations_failed", 0))),
             "conversation_transactions_committed": bool(
                 summary.get("conversation_transactions_committed", False)
             ),
@@ -1199,18 +1220,20 @@ class OpenAIAccountImportService:
             if existing is not None:
                 existing_threads = max(0, int(existing.get("threads_imported", 0)))
                 existing_messages = max(0, int(existing.get("messages_imported", 0)))
-                existing_duplicates = max(0, int(existing.get("canonical_duplicate_count", 0)))
+                existing_duplicates = max(
+                    0, int(existing.get("canonical_duplicate_count", 0))
+                )
                 replay_matches_committed_corpus = (
                     threads == 0
                     and messages == 0
                     and duplicates
                     == existing_threads + existing_messages + existing_duplicates
                 )
-                if (
-                    (existing_threads, existing_messages, existing_duplicates)
-                    != (threads, messages, duplicates)
-                    and not replay_matches_committed_corpus
-                ):
+                if (existing_threads, existing_messages, existing_duplicates) != (
+                    threads,
+                    messages,
+                    duplicates,
+                ) and not replay_matches_committed_corpus:
                     raise AccountImportError(
                         "Committed conversation totals conflict with already "
                         f"recorded accounting for phase={normalized_key!r} "
@@ -1249,9 +1272,7 @@ class OpenAIAccountImportService:
                 session.refresh(job)
             return self.serialize_job(job)
 
-    def _resolve_import_project(
-        self, session: Session, *, user_id: str
-    ) -> Project:
+    def _resolve_import_project(self, session: Session, *, user_id: str) -> Project:
         project = (
             session.query(Project)
             .filter(Project.user_id == user_id, Project.name == "Imports")
@@ -1280,7 +1301,10 @@ class OpenAIAccountImportService:
 
     @staticmethod
     def _resolve_source_thread(
-        session: Session, *, user_id: str, source_thread_id: str | None,
+        session: Session,
+        *,
+        user_id: str,
+        source_thread_id: str | None,
         origin_system: str = "openai",
         openai_import_source_id: str | None = None,
     ) -> ChatThread | None:
@@ -1289,15 +1313,18 @@ class OpenAIAccountImportService:
         query = session.query(ChatThread).filter(
             ChatThread.user_id == user_id,
             ChatThread.origin_system == origin_system,
-            session.query(ChatMessage.id).filter(
+            session.query(ChatMessage.id)
+            .filter(
                 ChatMessage.thread_id == ChatThread.id,
-                ChatMessage.extra_meta["source_thread_id"].as_string() == source_thread_id,
-            ).exists(),
+                ChatMessage.extra_meta["source_thread_id"].as_string()
+                == source_thread_id,
+            )
+            .exists(),
         )
         rows = query.order_by(ChatThread.id).with_for_update(of=ChatThread).all()
-        if any(row.openai_import_source_id != openai_import_source_id for row in rows) or (
-            openai_import_source_id is not None and len(rows) > 1
-        ):
+        if any(
+            row.openai_import_source_id != openai_import_source_id for row in rows
+        ) or (openai_import_source_id is not None and len(rows) > 1):
             raise AccountImportError(
                 "Attachment conversation belongs to a different or legacy import source.",
                 code="openai_attachment_source_conflict",
@@ -1306,17 +1333,26 @@ class OpenAIAccountImportService:
         return rows[0] if rows else None
 
     def _resolve_attachment_project(
-        self, session: Session, *, user_id: str, source_thread: ChatThread | None,
+        self,
+        session: Session,
+        *,
+        user_id: str,
+        source_thread: ChatThread | None,
         openai_import_source_id: str | None,
     ) -> Project:
-        query = session.query(Project).filter(
-            Project.id == source_thread.project_id,
-            Project.user_id == user_id,
-        ) if source_thread is not None and source_thread.project_id is not None else None
+        query = (
+            session.query(Project).filter(
+                Project.id == source_thread.project_id,
+                Project.user_id == user_id,
+            )
+            if source_thread is not None and source_thread.project_id is not None
+            else None
+        )
         if openai_import_source_id is not None:
             project = (
                 query.filter(Project.archived_at.is_(None)).with_for_update().first()
-                if query is not None else None
+                if query is not None
+                else None
             )
             if project is None:
                 raise AccountImportError(
@@ -1330,11 +1366,13 @@ class OpenAIAccountImportService:
 
     @staticmethod
     def _require_scoped_attachment_evidence(
-        job: OpenAIAccountImportJob, evidence: OpenAIExportImageEvidence,
+        job: OpenAIAccountImportJob,
+        evidence: OpenAIExportImageEvidence,
     ) -> None:
         if job.openai_import_source_id is not None and (
             not evidence.source_thread_id
-            or evidence.source_thread_id not in (
+            or evidence.source_thread_id
+            not in (
                 (job.checkpoint or {}).get("accepted_scoped_conversation_ids") or []
             )
         ):
@@ -1346,19 +1384,27 @@ class OpenAIAccountImportService:
 
     @staticmethod
     def _refuse_cross_project_asset_replay(
-        session: Session, *, source_thread: ChatThread, project: Project,
-        media_kind: str, content_hash: str,
+        session: Session,
+        *,
+        source_thread: ChatThread,
+        project: Project,
+        media_kind: str,
+        content_hash: str,
     ) -> None:
         # A real user move can outlive the original asset's Project. Never
         # clone that asset into a new Project as a side effect of re-import.
-        earlier = session.query(MediaAsset.id).filter(
-            MediaAsset.user_id == source_thread.user_id,
-            MediaAsset.thread_id == source_thread.id,
-            MediaAsset.project_id != project.id,
-            MediaAsset.media_kind == media_kind,
-            MediaAsset.provenance == "imported",
-            MediaAsset.content_hash == content_hash,
-        ).first()
+        earlier = (
+            session.query(MediaAsset.id)
+            .filter(
+                MediaAsset.user_id == source_thread.user_id,
+                MediaAsset.thread_id == source_thread.id,
+                MediaAsset.project_id != project.id,
+                MediaAsset.media_kind == media_kind,
+                MediaAsset.provenance == "imported",
+                MediaAsset.content_hash == content_hash,
+            )
+            .first()
+        )
         if earlier is not None:
             raise AccountImportError(
                 "Existing attachment remains in another Project after the conversation moved.",
@@ -1409,8 +1455,11 @@ class OpenAIAccountImportService:
             if job.openai_import_source_id is not None:
                 assert source_thread is not None
                 self._refuse_cross_project_asset_replay(
-                    session, source_thread=source_thread, project=project,
-                    media_kind="image", content_hash=content_hash,
+                    session,
+                    source_thread=source_thread,
+                    project=project,
+                    media_kind="image",
+                    content_hash=content_hash,
                 )
             existing = find_existing_asset(
                 session,
@@ -1744,8 +1793,11 @@ class OpenAIAccountImportService:
             if job.openai_import_source_id is not None:
                 assert source_thread is not None
                 self._refuse_cross_project_asset_replay(
-                    session, source_thread=source_thread, project=project,
-                    media_kind="document", content_hash=content_hash,
+                    session,
+                    source_thread=source_thread,
+                    project=project,
+                    media_kind="document",
+                    content_hash=content_hash,
                 )
             asset = find_existing_asset(
                 session,
@@ -1841,10 +1893,14 @@ class OpenAIAccountImportService:
                 alias=filename,
                 alias_type="original_name",
             )
-            document = session.query(UploadedDocument).filter(
-                UploadedDocument.asset_id == asset.id,
-                UploadedDocument.deleted_at.is_(None),
-            ).first()
+            document = (
+                session.query(UploadedDocument)
+                .filter(
+                    UploadedDocument.asset_id == asset.id,
+                    UploadedDocument.deleted_at.is_(None),
+                )
+                .first()
+            )
             document_created = document is None
             if document is None:
                 document = UploadedDocument(
@@ -1873,27 +1929,42 @@ class OpenAIAccountImportService:
                 )
             if source_thread is not None and document.thread_id is None:
                 document.thread_id = source_thread.id
-            if source_thread is not None and session.query(ThreadDocument.id).filter_by(
-                thread_id=source_thread.id,
-                document_id=document.id,
-                relation="attached",
-            ).first() is None:
-                session.add(ThreadDocument(
+            if (
+                source_thread is not None
+                and session.query(ThreadDocument.id)
+                .filter_by(
                     thread_id=source_thread.id,
                     document_id=document.id,
                     relation="attached",
-                ))
-            if session.query(ProjectDocumentLink.id).filter_by(
-                project_id=int(project.id),
-                document_id=document.id,
-                document_type="uploaded",
-            ).first() is None:
-                session.add(ProjectDocumentLink(
+                )
+                .first()
+                is None
+            ):
+                session.add(
+                    ThreadDocument(
+                        thread_id=source_thread.id,
+                        document_id=document.id,
+                        relation="attached",
+                    )
+                )
+            if (
+                session.query(ProjectDocumentLink.id)
+                .filter_by(
                     project_id=int(project.id),
                     document_id=document.id,
                     document_type="uploaded",
-                    attached_by=user_id,
-                ))
+                )
+                .first()
+                is None
+            ):
+                session.add(
+                    ProjectDocumentLink(
+                        project_id=int(project.id),
+                        document_id=document.id,
+                        document_type="uploaded",
+                        attached_by=user_id,
+                    )
+                )
             session.commit()
             return {
                 "path": path,
@@ -1917,12 +1988,10 @@ class OpenAIAccountImportService:
         warnings: Sequence[dict[str, Any]] = (),
     ) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             checkpoint = dict(job.checkpoint or {})
             media_paths = list(checkpoint.get("media_paths") or [])
-            seen = set(str(value) for value in media_paths)
+            seen = {str(value) for value in media_paths}
             credited_results = [
                 item
                 for item in results
@@ -1955,11 +2024,10 @@ class OpenAIAccountImportService:
                 credited_warnings.append(item)
             checkpoint["warning_keys"] = warning_keys[-_DETAIL_LIMIT:]
             job.checkpoint = checkpoint
-            imported_count = sum(
-                1 for item in credited_results if item.get("created")
-            )
+            imported_count = sum(1 for item in credited_results if item.get("created"))
             document_count = sum(
-                1 for item in credited_results
+                1
+                for item in credited_results
                 if item.get("media_kind") == "document" and item.get("created")
             )
             checkpoint["imported_document_count"] = (
@@ -1969,11 +2037,12 @@ class OpenAIAccountImportService:
                 1 for item in credited_results if item.get("duplicate")
             )
             checkpoint["canonical_duplicate_count"] = (
-                int(checkpoint.get("canonical_duplicate_count", 0))
-                + duplicate_count
+                int(checkpoint.get("canonical_duplicate_count", 0)) + duplicate_count
             )
             job.checkpoint = checkpoint
-            job.imported_media_count = int(job.imported_media_count or 0) + imported_count
+            job.imported_media_count = (
+                int(job.imported_media_count or 0) + imported_count
+            )
             job.duplicate_count = int(job.duplicate_count or 0) + duplicate_count
             job.skipped_count = int(job.skipped_count or 0) + len(credited_skips)
             details = list(job.warning_details or [])
@@ -2012,9 +2081,7 @@ class OpenAIAccountImportService:
 
     def complete_job(self, *, job_id: str, user_id: str) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             if job.status in {
                 AccountImportStatus.COMPLETED.value,
                 AccountImportStatus.COMPLETED_WITH_WARNINGS.value,
@@ -2083,9 +2150,7 @@ class OpenAIAccountImportService:
         message: str,
     ) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             if job.status in {
                 AccountImportStatus.COMPLETED.value,
                 AccountImportStatus.COMPLETED_WITH_WARNINGS.value,
@@ -2156,9 +2221,7 @@ class OpenAIAccountImportService:
         user_id: str,
     ) -> dict[str, Any]:
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
 
             if job.status != AccountImportStatus.FAILED.value:
                 raise AccountImportError(
@@ -2210,9 +2273,7 @@ class OpenAIAccountImportService:
             self.enqueue_task(job_id, user_id=user_id)
         except Exception as exc:
             with self.db.get_session() as session:
-                job = self._require_job(
-                    session, job_id, user_id, for_update=True
-                )
+                job = self._require_job(session, job_id, user_id, for_update=True)
                 if job.status == AccountImportStatus.QUEUED.value:
                     job.status = AccountImportStatus.FAILED.value
                     job.queued_at = None
@@ -2227,9 +2288,7 @@ class OpenAIAccountImportService:
                     )
                     job.error_details = details[-_DETAIL_LIMIT:]
                     checkpoint = dict(job.checkpoint or {})
-                    retry_attempts = list(
-                        checkpoint.get("retry_attempts") or []
-                    )
+                    retry_attempts = list(checkpoint.get("retry_attempts") or [])
                     if retry_attempts:
                         retry_attempts[-1]["accepted"] = False
                         retry_attempts[-1]["failed_at"] = _utcnow().isoformat()
@@ -2244,9 +2303,7 @@ class OpenAIAccountImportService:
             ) from exc
 
         with self.db.get_session() as session:
-            job = self._require_job(
-                session, job_id, user_id, for_update=True
-            )
+            job = self._require_job(session, job_id, user_id, for_update=True)
             checkpoint = dict(job.checkpoint or {})
             retry_attempts = list(checkpoint.get("retry_attempts") or [])
             if retry_attempts:
@@ -2305,9 +2362,7 @@ class OpenAIAccountImportService:
             "failure_count": int(job.failure_count or 0),
             "warning_details": list(job.warning_details or [])[-_DETAIL_LIMIT:],
             "error_details": list(job.error_details or [])[-_DETAIL_LIMIT:],
-            "source_summary": dict(
-                (job.checkpoint or {}).get("source_summary") or {}
-            ),
+            "source_summary": dict((job.checkpoint or {}).get("source_summary") or {}),
             "created_at": timestamp(job.created_at),
             "queued_at": timestamp(job.queued_at),
             "started_at": timestamp(job.started_at),

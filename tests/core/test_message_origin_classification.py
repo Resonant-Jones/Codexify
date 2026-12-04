@@ -83,10 +83,11 @@ def _fixture_by_id(fixture_id: str) -> dict:
         ("P05", LABEL_IMPORTED),
         ("P06", LABEL_NATIVE),
         ("P07", LABEL_NATIVE),
-        ("P09", LABEL_NATIVE),
         ("N01", LABEL_UNKNOWN),
         ("N02", LABEL_UNKNOWN),
         ("N03", LABEL_CONFLICTING),
+        ("N04", LABEL_UNKNOWN),
+        ("N09", LABEL_UNKNOWN),
         ("N05", LABEL_IMPORTED),
         ("N06", LABEL_UNKNOWN),
         ("N07", LABEL_UNKNOWN),
@@ -107,44 +108,39 @@ def test_the_documented_fixture_evidence_classifies_as_documented(
     """
 
     fixture = _fixture_by_id(fixture_id)
-    extra_meta = fixture["persisted_evidence"]["message"]["extra_meta"]
-
-    origin = classify_message_origin(extra_meta)
+    message = fixture["persisted_evidence"]["message"]
+    role = message["role"]
+    custody = None
+    if fixture_id in ("P01", "P02", "P06", "P07", "N11"):
+        custody = "native_user_v1" if role == "user" else "native_assistant_attempt_v1"
+    origin = classify_message_origin(
+        message["extra_meta"], native_origin_custody=custody, role=role
+    )
 
     assert origin.label == expected_label, fixture["reason"]
     assert fixture["expected_origin_classification"] == expected_label
 
 
-def test_the_write_side_custody_cases_are_not_read_time_distinguishable():
-    """N04/N09 are decided by write-side custody, not by the stored bytes.
+def test_a_matching_claim_without_same_row_custody_is_unknown():
+    native = _fixture_by_id("P01")["persisted_evidence"]["message"]["extra_meta"]
+    copied = _fixture_by_id("N04")["persisted_evidence"]["message"]["extra_meta"]
+    assert copied == native
+    assert classify_message_origin(copied, role="user").label == LABEL_UNKNOWN
+    assert (
+        classify_message_origin(
+            native, role="user", native_origin_custody="native_user_v1"
+        ).label
+        == LABEL_NATIVE
+    )
 
-    N04 (a client-supplied native-looking claim) and N09 (an unverified
-    uploaded archive claiming native origin) persist *byte-identical*
-    ``extra_meta`` to P01 and P09. The distinguishing fact in each case is the
-    custody of the write, not the shape of the stored JSON: ADR-016's custody
-    boundary in ``guardian/core/db.py`` refuses the reserved member from
-    untrusted payloads, and the restore path refuses an archive carrying it.
 
-    A read-time classifier therefore cannot separate them from the stored
-    bytes alone, and it must not invent a discriminator the contract forbids
-    (no timestamp cutoff, no trusted flag). This test records that boundary
-    rather than pretending the reader can decide it.
-    """
-
-    for unproven, proven in (("N04", "P01"), ("N09", "P09")):
-        unproven_meta = _fixture_by_id(unproven)["persisted_evidence"]["message"][
-            "extra_meta"
-        ]
-        proven_meta = _fixture_by_id(proven)["persisted_evidence"]["message"][
-            "extra_meta"
-        ]
-        assert unproven_meta == proven_meta
-        # Both therefore read the same way, and the write-side custody boundary
-        # is what separates them.
-        assert (
-            classify_message_origin(unproven_meta).label
-            == classify_message_origin(proven_meta).label
-        )
+def test_p09_remains_future_and_unverified_restore_is_unknown():
+    verified_future = _fixture_by_id("P09")["persisted_evidence"]["message"][
+        "extra_meta"
+    ]
+    unverified = _fixture_by_id("N09")["persisted_evidence"]["message"]["extra_meta"]
+    assert unverified == verified_future
+    assert classify_message_origin(unverified).label == LABEL_UNKNOWN
 
 
 def test_the_assistant_witness_supplies_the_native_proof_p08_describes():
@@ -155,7 +151,9 @@ def test_the_assistant_witness_supplies_the_native_proof_p08_describes():
 
     assert classify_message_origin(extra_meta).label == LABEL_UNKNOWN
     assert (
-        classify_message_origin(extra_meta, trusted_native_witness=True).label
+        classify_message_origin(
+            extra_meta, role="assistant", trusted_native_witness=True
+        ).label
         == LABEL_NATIVE
     )
     assert fixture["expected_origin_classification"] == LABEL_NATIVE
@@ -179,7 +177,9 @@ def test_n07_does_not_transfer_an_assistant_attempt_to_another_message():
 
 
 def test_a_trusted_native_assertion_is_native():
-    origin = classify_message_origin(dict(NATIVE_ASSERTION))
+    origin = classify_message_origin(
+        dict(NATIVE_ASSERTION), role="user", native_origin_custody="native_user_v1"
+    )
 
     assert origin.label == LABEL_NATIVE
     assert origin.is_native is True
@@ -295,7 +295,7 @@ def test_a_native_assertion_with_partial_import_lineage_is_conflicting():
 
 
 def test_the_trusted_assistant_witness_proves_an_unmarked_assistant_row():
-    origin = classify_message_origin({}, trusted_native_witness=True)
+    origin = classify_message_origin({}, role="assistant", trusted_native_witness=True)
 
     assert origin.label == LABEL_NATIVE
     assert origin.origin_system == "codexify"
@@ -303,7 +303,7 @@ def test_the_trusted_assistant_witness_proves_an_unmarked_assistant_row():
 
 def test_the_trusted_assistant_witness_conflicts_with_import_evidence():
     origin = classify_message_origin(
-        dict(IMPORTED_META), trusted_native_witness=True
+        dict(IMPORTED_META), role="assistant", trusted_native_witness=True
     )
 
     assert origin.label == LABEL_CONFLICTING
@@ -312,6 +312,7 @@ def test_the_trusted_assistant_witness_conflicts_with_import_evidence():
 def test_the_trusted_assistant_witness_does_not_rescue_a_malformed_claim():
     origin = classify_message_origin(
         {RESERVED_MESSAGE_ORIGIN_KEY: {"version": 99}},
+        role="assistant",
         trusted_native_witness=True,
     )
 

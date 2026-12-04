@@ -1,0 +1,17 @@
+.imported-layout-card {
+  border: 1px solid var(--panel-sheet-border, var(--panel-border));
+  /* Let the content sheet show through the glaze and its lit edge. */
+  background:
+    linear-gradient(150deg, rgb(255 255 255 / 11%), transparent 54%, rgb(0 0 0 / 5%)),
+    color-mix(in oklab, var(--panel-sheet, var(--panel-bg)) 35%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 30%),
+    inset 0 -1px 0 rgb(0 0 0 / 13%),
+    0 1px 2px rgb(0 0 0 / 8%),
+    0 6px 16px -5px rgb(0 0 0 / 24%);
+}
+
+.imported-layout-card__inset {
+  background: var(--surface-soft);
+  box-shadow: inset 0 0 0 1px var(--panel-border);
+}

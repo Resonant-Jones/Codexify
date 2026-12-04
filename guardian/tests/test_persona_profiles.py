@@ -276,9 +276,8 @@ def test_canonical_manifest_revisions_preserve_broad_authored_fields():
         assert revision_two["model"]["temperature"] == 0.6
         for field in ("voice", "capabilities", "retrieval"):
             assert revision_two[field] == revision_one[field]
-        assert (
-            revision_two["identity"]["description"]
-            == (revision_one["identity"]["description"])
+        assert revision_two["identity"]["description"] == (
+            revision_one["identity"]["description"]
         )
 
         canonical_update = deepcopy(authored)
@@ -376,9 +375,7 @@ def test_manifest_contract_rejects_revision_authority_and_unknown_fields():
         )
 
         internal_field_names = deepcopy(manifest)
-        internal_field_names["api_version"] = internal_field_names.pop(
-            "apiVersion"
-        )
+        internal_field_names["api_version"] = internal_field_names.pop("apiVersion")
         assert (
             client.post(
                 "/api/persona-profiles",
@@ -411,3 +408,72 @@ def test_manifest_contract_rejects_revision_authority_and_unknown_fields():
             },
         )
         assert top_level_owner.status_code == 422
+
+
+def test_versioned_model_intent_validates_shapes_and_revision_preconditions():
+    authored = _canonical_manifest("intent")
+    with _build_client() as (client, factory, account):
+        root = "/api/persona-profiles"
+        path = root + "/intent"
+        old = client.post(root, json={"manifest": authored}).json()["profile"][
+            "manifest"
+        ]
+        inherited = {
+            **authored,
+            "apiVersion": "codexify.persona/v2",
+            "model": {"intent": "INHERIT"},
+        }
+        for model in (
+            {},
+            {"intent": "UNKNOWN"},
+            {"intent": "EXPLICIT"},
+            {"intent": "INHERIT", "topK": None},
+            {"intent": "INHERIT", "temperature": 0},
+            authored["model"],
+        ):
+            r = client.patch(
+                path,
+                json={
+                    "manifest": {**inherited, "model": model},
+                    "expected_revision": 1,
+                },
+            )
+            assert r.status_code == 422
+        assert client.patch(path, json={"manifest": inherited}).status_code == 400
+        account["id"] = "account-b"
+        assert (
+            client.patch(
+                path, json={"manifest": inherited, "expected_revision": 1}
+            ).status_code
+            == 404
+        )
+        account["id"] = "account-a"
+        r = client.patch(path, json={"manifest": inherited, "expected_revision": 1})
+        assert r.status_code == 200, r.text
+        profile = client.get(path).json()["profile"]
+        assert profile["manifest"] == {**inherited, "revision": 2}
+        assert not {"model_provider", "model_id", "temperature"}.intersection(profile)
+        assert (
+            client.patch(
+                path, json={"manifest": inherited, "expected_revision": 1}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.patch(path, json={"system_prompt": "old client"}).status_code == 400
+        )
+        assert client.patch(path, json={"manifest": authored}).status_code == 400
+        assert (
+            client.patch(
+                path, json={"manifest": inherited, "expected_revision": 2}
+            ).json()["profile"]["current_revision"]
+            == 2
+        )
+        assert (
+            persona_profile_store.persisted_manifest_dict(
+                persona_profile_store.get_persona_profile_revision_manifest(
+                    "intent", account_id="account-a", revision=1
+                )
+            )
+            == old
+        )

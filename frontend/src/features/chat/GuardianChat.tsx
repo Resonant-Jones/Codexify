@@ -176,7 +176,6 @@ const TURN_LOCK_TOAST =
 const LLM_HEALTH_POLL_MS = 5000;
 const NEW_THREAD_TITLE = "New Thread";
 const DEFAULT_SOURCE_MODE = "project";
-const UNSET_PREFERRED_NAME_VALUES = new Set(["guest", "unknown", "user", "you"]);
 const PERSONALIZED_LANDING_GREETINGS: ReadonlyArray<(name: string) => string> = [
   (name) => `Welcome back, ${name}.`,
   (name) => `Good to see you, ${name}.`,
@@ -193,9 +192,6 @@ function randomLandingGreetingIndex(): number {
 function normalizePreferredName(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   if (!trimmed) {
-    return null;
-  }
-  if (UNSET_PREFERRED_NAME_VALUES.has(trimmed.toLowerCase())) {
     return null;
   }
   return trimmed;
@@ -309,14 +305,29 @@ function RuntimeStatusStrip({
     return null;
   }
 
-  const toneColor =
-    canonical === PROVIDER_RUNTIME_STATES.ERROR || canonical === PROVIDER_RUNTIME_STATES.OFFLINE
-      ? "var(--danger-text)"
-      : canonical === PROVIDER_RUNTIME_STATES.DEGRADED || canonical === PROVIDER_RUNTIME_STATES.MODEL_WARMING
-        ? "rgb(245 158 11)"
-        : canonical === PROVIDER_RUNTIME_STATES.GENERATING || canonical === PROVIDER_RUNTIME_STATES.CONNECTING
-          ? "var(--info-text)"
-          : "var(--muted)";
+  const requestFailed = inferenceState.phase === "failed";
+  const providerNeedsAttention =
+    canonical === PROVIDER_RUNTIME_STATES.ERROR ||
+    canonical === PROVIDER_RUNTIME_STATES.OFFLINE ||
+    canonical === PROVIDER_RUNTIME_STATES.DEGRADED;
+  if (!providerNeedsAttention && !requestFailed) {
+    const label = stripShowsActiveRequestState
+      ? inferenceState.statusText || providerDesc.title
+      : inferenceState.phase === "cancelled" ? "Cancelled" : providerDesc.title;
+    return (
+      <div data-testid="chat-runtime-status" data-provider-state={canonical}
+        data-request-phase={inferenceState.phase} aria-live="polite"
+        className="mx-auto w-full px-[var(--card-pad)] text-[11px] leading-4 text-[var(--muted)]"
+        style={{ maxWidth: CHAT_LANE_MAX_WIDTH }}>
+        <span title={providerDesc.detail}>{label}</span>
+        {canonical === PROVIDER_RUNTIME_STATES.MODEL_WARMING && <span className="sr-only">. {providerDesc.detail}</span>}
+      </div>
+    );
+  }
+
+  const toneColor = requestFailed || canonical !== PROVIDER_RUNTIME_STATES.DEGRADED
+    ? "var(--danger-text)"
+    : "rgb(245 158 11)";
 
   return (
     <div
@@ -330,7 +341,7 @@ function RuntimeStatusStrip({
       <div
         className="rounded-[var(--tile-radius)] border px-3 py-2 text-xs"
         style={{
-          borderColor: "var(--panel-border)",
+          borderColor: toneColor,
           background: "var(--surface-soft)",
         }}
       >
@@ -340,14 +351,14 @@ function RuntimeStatusStrip({
             style={{ background: toneColor }}
           />
           <span className="font-medium truncate" style={{ color: "var(--text)" }}>
-            {providerDesc.title}
+            {requestFailed && !providerNeedsAttention ? "Request failed" : providerDesc.title}
           </span>
           {stripShowsActiveRequestState && (
             <span className="truncate" style={{ color: "var(--muted)" }}>
               {inferenceState.statusText ?? "Working…"}
             </span>
           )}
-          {stripShowsTerminalRequestState && (
+          {stripShowsTerminalRequestState && (!requestFailed || providerNeedsAttention) && (
             <span className="truncate" style={{ color: "var(--muted)" }}>
               {inferenceState.phase === "completed"
                 ? "Completed"
@@ -357,9 +368,9 @@ function RuntimeStatusStrip({
             </span>
           )}
         </div>
-        <div className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
+        {providerNeedsAttention && <div className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
           {providerDesc.detail}
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -393,7 +404,7 @@ type ProfileMode = "local" | "cloud";
 type SystemProfileOption = {
   id: string;
   name: string;
-  mode: ProfileMode;
+  mode: ProfileMode | null;
   providerOverride?: string | null;
   modelOverride?: string | null;
 };
@@ -401,7 +412,7 @@ type SystemProfileOption = {
 type ResolvedProfileState = {
   id: string;
   name: string;
-  mode: ProfileMode;
+  mode: ProfileMode | null;
   providerOverride: string | null;
   modelOverride: string | null;
 };
@@ -716,7 +727,7 @@ function normalizeProfileOption(
   return {
     id,
     name: normalizeProfileName(raw.name, id),
-    mode: profileModeFromValue(raw.mode ?? raw.provider_override),
+    mode: raw.model_intent === "INHERIT" ? null : profileModeFromValue(raw.mode ?? raw.provider_override),
     providerOverride:
       raw.provider_override != null ? String(raw.provider_override) : null,
     modelOverride:
@@ -1005,7 +1016,7 @@ export function GuardianChat({
     projectId: string | null,
     projectName: string | null
   ) => void;
-  onSendMessage: (text: string, options?: ComposerSendOptions) => Promise<void>;
+  onSendMessage: (text: string, options?: ComposerSendOptions) => Promise<number | void>;
   onThreadPersisted?: (
     threadId: number,
     title?: string,
@@ -1446,16 +1457,41 @@ export function GuardianChat({
     [selectedProvider]
   );
 
+  const matchesSavedRoute = !persistedThreadConfig || (
+    selectedProvider?.id === persistedThreadConfig.providerId &&
+    selectedModel?.id === persistedThreadConfig.modelId
+  );
+  const routeEffortLevels = matchesSavedRoute &&
+    selectedProvider?.enabled && selectedProvider.authorized && selectedProvider.available &&
+    selectedProvider.id === activeProviderId && selectedModel?.id === activeModelId
+    ? selectedModel?.thinkingEffortLevels
+    : undefined;
+
   const supportsManualInferenceMode = useMemo(() => {
     if (!selectedProvider || !selectedModel) return false;
+    if (routeEffortLevels?.length) return true;
     if (selectedProvider.id !== "local") return false;
     return Boolean(selectedModel.runtime?.reasoning?.mode) || /qwen|qwq/i.test(selectedModel.id);
-  }, [selectedModel, selectedProvider]);
+  }, [selectedModel, selectedProvider, routeEffortLevels]);
 
   const effectiveInferenceMode = supportsManualInferenceMode
     ? activeInferenceMode
     : DEFAULT_COMPOSER_INFERENCE_MODE;
 
+  const effortLevels = effectiveInferenceMode === "think" ? routeEffortLevels : undefined;
+  const effortRouteKey = JSON.stringify([
+    selectedProvider?.id, selectedModel?.id, effectiveInferenceMode, effortLevels,
+  ]);
+  // Distinguish returning to a route from a send that started on its earlier visit.
+  const effortRoute = useMemo(() => ({ key: effortRouteKey }), [effortRouteKey]);
+  const currentEffortRoute = useRef(effortRoute);
+  useLayoutEffect(() => { currentEffortRoute.current = effortRoute; }, [effortRoute]);
+  const effortScope = JSON.stringify([activeThread.id, effortRouteKey]);
+  const [effortSelection, setEffortSelection] = useState({ scope: effortScope, level: "default" });
+  const consumedEffort = useRef<typeof effortSelection | null>(null);
+  if (effortSelection.scope !== effortScope) {
+    setEffortSelection({ scope: effortScope, level: "default" });
+  }
   const inferenceModeOptions = useMemo(() => {
     const base = [
       {
@@ -1943,9 +1979,16 @@ export function GuardianChat({
   // Helper: ask backend to complete the thread and then refresh
   const completeThread = async (
     tid: number,
-    options: CompletionRequestOptions = {}
+    options: CompletionRequestOptions = {},
+    thinkingEffort?: string,
+    messageId?: number | void,
   ): Promise<CompletionOutcome> => {
     const selection = resolveCompletionSelection(options);
+    if (thinkingEffort !== undefined && (currentEffortRoute.current !== effortRoute ||
+        typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0)) {
+      inferenceRequest.markFailed("Could not confirm the authored turn and model. Review the chat and retry.");
+      return "failed";
+    }
     const contextDirectives =
       options.slashIntent?.contextDirectives ?? null;
     const completionSourceMode =
@@ -1965,6 +2008,7 @@ export function GuardianChat({
         guardianName,
         contextDirectives,
       }),
+      ...(thinkingEffort !== undefined ? { thinking_effort: thinkingEffort, expected_message_id: messageId } : {}),
       source_mode: completionSourceMode,
       ...(completionSlashIntent ? { slashIntent: completionSlashIntent } : {}),
     };
@@ -2440,11 +2484,8 @@ export function GuardianChat({
         fallbackThread?.active_profile_id ??
         "default"
     );
-    const fallbackMode = profileModeFromValue(
-      fallbackThread?.profileMode ??
-        fallbackThread?.providerOverride ??
-        fallbackThread?.provider_override
-    );
+    const mode = fallbackThread?.profileMode ?? fallbackThread?.providerOverride ?? fallbackThread?.provider_override;
+    const fallbackMode = mode ? profileModeFromValue(mode) : PROFILE_FALLBACK_OPTIONS.find(option => option.id === fallbackId)?.mode ?? null;
     setAvailableProfiles(PROFILE_FALLBACK_OPTIONS);
     setResolvedProfile({
       id: fallbackId,
@@ -3824,6 +3865,17 @@ export function GuardianChat({
       await handleCodingLoopDispatch(contentForSend, targetThreadId);
       return;
     }
+    const thinkingEffort = effortLevels?.length
+      ? consumedEffort.current === effortSelection ? "default" : effortSelection.level
+      : undefined;
+    if (thinkingEffort !== undefined && (currentEffortRoute.current !== effortRoute ||
+        (targetThreadId != null && targetThreadId !== effectiveThreadId))) {
+      throw new Error("The selected thread or model changed. Review the chat and retry.");
+    }
+    if (thinkingEffort && thinkingEffort !== "default") {
+      consumedEffort.current = effortSelection;
+      setEffortSelection({ scope: effortScope, level: "default" });
+    }
     if (!targetThreadId) {
       let createdThreadId: number | null = null;
       setPendingTurnLock(true);
@@ -3843,7 +3895,7 @@ export function GuardianChat({
           return;
         }
 
-        await api.post(`/chat/${createdThreadId}/messages`, {
+        const receipt = await api.post(`/chat/${createdThreadId}/messages`, {
           role: "user",
           content: contentForSend,
           project_id: workspaceProjectId ?? undefined,
@@ -3880,7 +3932,7 @@ export function GuardianChat({
         // persistence success with assistant completion.
         setTimeout(() => {
           void (async () => {
-            const completionOutcome = await completeThread(createdThreadId, options);
+            const completionOutcome = await completeThread(createdThreadId, options, thinkingEffort, receipt?.data?.message?.id);
             if (completionOutcome !== "ok" && completionOutcome !== "inflight") {
               setTurnLockForThread(createdThreadId, false);
               if (completionOutcome === "failed") {
@@ -3912,19 +3964,21 @@ export function GuardianChat({
           setTurnLockForThread(targetThreadId, false);
           return;
         }
+        let messageId: number | void;
         if (targetThreadId !== effectiveThreadId) {
-          await api.post(`/chat/${targetThreadId}/messages`, {
+          const receipt = await api.post(`/chat/${targetThreadId}/messages`, {
             role: "user",
             content: contentForSend,
             project_id: workspaceProjectId ?? undefined,
           });
+          messageId = receipt?.data?.message?.id;
           emitThreadsRefresh("refresh", {
             reason: "message",
             id: String(targetThreadId),
           });
           setChatReloadVersion((v) => v + 1);
         } else {
-          await onSendMessage(contentForSend, options);
+          messageId = await onSendMessage(contentForSend, options);
           await refreshSnapshot(targetThreadId, "user-send");
         }
 
@@ -3939,7 +3993,7 @@ export function GuardianChat({
         setTimeout(() => {
           if (targetThreadId == null) return;
           void (async () => {
-            const completionOutcome = await completeThread(targetThreadId, options);
+            const completionOutcome = await completeThread(targetThreadId, options, thinkingEffort, messageId);
             if (completionOutcome !== "ok" && completionOutcome !== "inflight") {
               setTurnLockForThread(targetThreadId, false);
               if (completionOutcome === "failed") {
@@ -4880,6 +4934,9 @@ export function GuardianChat({
                 }}
                 activeInferenceMode={effectiveInferenceMode}
                 inferenceModeOptions={inferenceModeOptions}
+                thinkingEffortLevels={routeEffortLevels}
+                thinkingEffort={effortSelection.level}
+                onThinkingEffortChange={(level) => setEffortSelection({ scope: effortScope, level })}
                 onInferenceModeChange={(mode) => {
                   const nextSnapshot = mergeThreadConfigSnapshot({
                     inferenceMode: threadConfigInferenceModeFromComposer(
