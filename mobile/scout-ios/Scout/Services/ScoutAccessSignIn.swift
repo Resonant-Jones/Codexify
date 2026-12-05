@@ -120,7 +120,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         }
     }
 
-    private func authorize(_ url: URL) async throws -> URL {
+    private func authorize(_ url: URL, prefersFreshBrowserSession: Bool) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: ScoutAccessOAuth.callback.scheme) { callback, error in
                 if let callback, error == nil {
@@ -130,7 +130,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
                 }
             }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
+            session.prefersEphemeralWebBrowserSession = prefersFreshBrowserSession
             browser = session
             if !session.start() {
                 browser = nil
@@ -152,7 +152,9 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         }
         do {
             var attempt = try ScoutAccessOAuth.Attempt(profile: profile)
-            let callback = try await authorize(attempt.authorizationURL)
+            // Keep Air ingress separate from browser state already used to open Air web chat.
+            let callback = try await authorize(attempt.authorizationURL,
+                prefersFreshBrowserSession: ScoutAirAccountConfiguration.applies(to: profile))
             guard operation == identity else { throw ScoutAccessOAuthError.superseded }
             failureStage = "Callback validation"
             let request = try attempt.exchangeRequest(callbackURL: callback)
