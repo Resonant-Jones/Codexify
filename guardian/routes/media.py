@@ -68,7 +68,11 @@ from guardian.db.models import (
 from guardian.image_gen.router import ImageGenRouter
 from guardian.queue.document_embed_queue import enqueue_document_embed
 from guardian.services.document_parsers import (
+    MAX_DOCX_INPUT_BYTES,
+    MAX_PDF_INPUT_BYTES,
+    DocxResourceLimitError,
     DocxTextExtractionError,
+    PdfResourceLimitError,
     PdfTextExtractionError,
     extract_docx_text,
     extract_pdf_text,
@@ -92,6 +96,9 @@ _TRUTHY_VALUES = {"1", "true", "yes", "on"}
 _GENERIC_UPLOAD_ERROR = "Upload failed. Please try again."
 _IMAGE_THREAD_ID_REQUIRED_ERROR = "thread_id_required"
 _IMAGE_THREAD_ID_REQUIRED_MESSAGE = "thread_id is required for image uploads."
+_MAX_IMAGE_UPLOAD_BYTES = 24 * 1024 * 1024
+_MAX_DOCUMENT_UPLOAD_BYTES = 24 * 1024 * 1024
+_UPLOAD_READ_CHUNK_BYTES = 64 * 1024
 
 
 def _is_pytest() -> bool:
@@ -643,6 +650,39 @@ def _upload_error_detail(code: str, message: str) -> dict[str, str]:
     return {"error": code, "message": message}
 
 
+async def _read_bounded_upload(
+    file: UploadFile, *, max_bytes: int
+) -> bytes:
+    content = bytearray()
+    while True:
+        remaining = max_bytes - len(content)
+        chunk = await file.read(
+            min(_UPLOAD_READ_CHUNK_BYTES, remaining + 1)
+        )
+        if not chunk:
+            return bytes(content)
+        content.extend(chunk)
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=_upload_error_detail(
+                    "upload_too_large",
+                    "Upload exceeds the application file-size limit.",
+                ),
+            )
+
+
+def _document_upload_limit(content_type: str) -> int:
+    if content_type == "application/pdf":
+        return MAX_PDF_INPUT_BYTES
+    if (
+        content_type
+        == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ):
+        return MAX_DOCX_INPUT_BYTES
+    return _MAX_DOCUMENT_UPLOAD_BYTES
+
+
 def _request_id_from_request(request: Request | None) -> str | None:
     if request is None:
         return None
@@ -1048,8 +1088,10 @@ async def upload_image(
         )
 
     try:
-        # Read file data
-        file_data = await file.read()
+        # Read only within the application upload budget.
+        file_data = await _read_bounded_upload(
+            file, max_bytes=_MAX_IMAGE_UPLOAD_BYTES
+        )
         filesize = len(file_data)
         filename = file.filename or "upload"
         effective_tag = _normalize_source_tag(tag, source_tag)
@@ -1470,8 +1512,10 @@ async def upload_document(
         )
 
     try:
-        # Read file data
-        file_data = await file.read()
+        # Read only within the per-type application upload budget.
+        file_data = await _read_bounded_upload(
+            file, max_bytes=_document_upload_limit(file.content_type)
+        )
         filesize = len(file_data)
         filename = file.filename or "upload"
         effective_tag = _normalize_source_tag(tag, source_tag)
@@ -1546,14 +1590,7 @@ async def upload_document(
                         requested_thread_id=resolved_thread_id,
                     )
 
-        canonical_path = f"{identity.storage_prefix}{identity.system_name}"
-
-        # Upload to storage
-        src_url = storage.upload_file(
-            file_data, canonical_path, content_type=file.content_type
-        )
-
-        # Extract text for document embedding.
+        # Extract within parser budgets before creating any durable artifact.
         parsed_text = None
         if (
             file.content_type == "text/plain"
@@ -1565,7 +1602,22 @@ async def upload_document(
                 logger.warning(f"Failed to decode text from {file.filename}")
         elif file.content_type == "application/pdf":
             try:
-                parsed_text = extract_pdf_text(file_data)
+                parsed_text = await run_in_threadpool(
+                    extract_pdf_text, file_data
+                )
+            except PdfResourceLimitError as exc:
+                logger.warning(
+                    "PDF resource limit exceeded for %s: %s",
+                    file.filename,
+                    exc,
+                )
+                raise HTTPException(
+                    status_code=413,
+                    detail=_upload_error_detail(
+                        "document_resource_limit_exceeded",
+                        "Document exceeds safe parsing limits.",
+                    ),
+                ) from exc
             except PdfTextExtractionError as exc:
                 logger.warning(
                     "PDF extraction failed for %s: %s", file.filename, exc
@@ -1579,7 +1631,22 @@ async def upload_document(
             == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         ):
             try:
-                parsed_text = extract_docx_text(file_data)
+                parsed_text = await run_in_threadpool(
+                    extract_docx_text, file_data
+                )
+            except DocxResourceLimitError as exc:
+                logger.warning(
+                    "DOCX resource limit exceeded for %s: %s",
+                    file.filename,
+                    exc,
+                )
+                raise HTTPException(
+                    status_code=413,
+                    detail=_upload_error_detail(
+                        "document_resource_limit_exceeded",
+                        "Document exceeds safe parsing limits.",
+                    ),
+                ) from exc
             except DocxTextExtractionError as exc:
                 logger.warning(
                     "DOCX extraction failed for %s: %s", file.filename, exc
@@ -1588,6 +1655,13 @@ async def upload_document(
                 logger.warning(
                     "DOCX extraction errored for %s: %s", file.filename, exc
                 )
+
+        canonical_path = f"{identity.storage_prefix}{identity.system_name}"
+
+        # Persist only after parser resource checks have accepted the document.
+        src_url = storage.upload_file(
+            file_data, canonical_path, content_type=file.content_type
+        )
 
         embedding_status = EmbeddingLifecycleStatus.PENDING.value
         embedding_error = None
