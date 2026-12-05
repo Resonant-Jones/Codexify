@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
@@ -35,6 +36,10 @@ from guardian.cognition.system_profiles.resolver import (
 from guardian.context.broker import ContextBroker
 from guardian.core import chat_completion_service as _chat_completion_service
 from guardian.core import dependencies, event_bus
+from guardian.core.chat_persona_attribution import (
+    corroborate_queue_selection,
+    execution_observation,
+)
 from guardian.core.ai_router import (
     chat_with_ai,
     resolve_local_execution_model,
@@ -1598,6 +1603,10 @@ def _compat_resolve_task(task: ChatCompletionTask) -> ChatCompletionTask:
             raise
         profile = None
 
+    observation = execution_observation.get()
+    if observation is not None:
+        observation.projected = observation.verify(profile)
+
     requested_provider = _normalize_provider_override(task.provider)
     requested_model = _normalize_model_override(task.model)
     temperature = getattr(task, "temperature", None)
@@ -1909,6 +1918,12 @@ def _run_chat_completion_task_compat(
         bundle,
         trace,
     ) = _coerce_build_messages_result(build_result)
+
+    observation = execution_observation.get()
+    if observation is not None and (
+        observation.assembled is None or observation.projected != observation.assembled
+    ):
+        raise ProfileResolutionError()
 
     # Inject structured multimodal content from task payload.
     # Must run BEFORE model resolution below so vision model is selected.
@@ -2574,6 +2589,11 @@ def _run_chat_completion_task_compat(
         **tool_loop_observability,
     }
 
+    if observation is not None and (
+        not task.attempt_id or observation.dispatched_attempt_id != task.attempt_id
+    ):
+        raise ProfileResolutionError()
+
     metadata_persisted_atomically = False
     try:
         atomic_persist = getattr(
@@ -2601,6 +2621,7 @@ def _run_chat_completion_task_compat(
                     **(
                         {"hosted_task": task} if hosted_room_context is not None else {}
                     ),
+                    **({"observed_persona": observation.assembled} if observation else {}),
                     extra_meta=atomic_completion_meta,
                 ),
                 check_cancelled,
@@ -2845,6 +2866,9 @@ def _project_terminal_authority(
     )
 
 
+_worker_attempt: ContextVar[dict | None] = ContextVar("worker_attempt", default=None)
+
+
 def _run_chat_task(task: ChatCompletionTask) -> None:
     try:
         deadline = accepted_chat_deadline_for_task(task)
@@ -2899,7 +2923,11 @@ def _run_chat_task(task: ChatCompletionTask) -> None:
                 invalid=invalid,
             ),
         ):
-            _run_chat_task_with_query_budget(task)
+            token = _worker_attempt.set(attempt if task.request_id else None)
+            try:
+                _run_chat_task_with_query_budget(task)
+            finally:
+                _worker_attempt.reset(token)
     finally:
         if task.request_id:
             # Original task scopes are closed. Only observe an orphan already
@@ -3199,33 +3227,48 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                     },
                 )
 
-        result = run_chat_completion_task(
-            task,
-            user_id=task.user_id,
-            token_callback=lambda token: _safe_publish(
-                task.task_id,
-                "task.progress",
-                {
-                    "run_id": run_id,
-                    "token": (token[:4096] if isinstance(token, str) else token),
-                    "thread_id": task.thread_id,
-                },
-            ),
-            chunk_callback=lambda delta: _safe_publish(
-                task.task_id,
-                "task.chunk",
-                {
-                    "run_id": run_id,
-                    "task_id": task.task_id,
-                    "delta": delta[:4096] if isinstance(delta, str) else delta,
-                    "thread_id": task.thread_id,
-                    "turn_id": turn_id,
-                },
-            ),
-            cancel_check=lambda: is_cancelled(task.task_id),
-            persist_assistant_message=True,
-            state_callback=_state_callback,
+        attempt = _worker_attempt.get()
+        observation = (
+            corroborate_queue_selection(attempt, task.persona_selection_snapshot)
+            if attempt is not None else None
         )
+        if observation is not None and attempt["accepted_account_id"] is not None:
+            if (
+                task.user_id != attempt["accepted_account_id"]
+                or task.user_id != attempt["thread_owner_id"]
+            ):
+                raise ValueError("Queued account differs from accepted thread ownership")
+        token = execution_observation.set(observation)
+        try:
+            result = run_chat_completion_task(
+                task,
+                user_id=task.user_id,
+                token_callback=lambda token: _safe_publish(
+                    task.task_id,
+                    "task.progress",
+                    {
+                        "run_id": run_id,
+                        "token": (token[:4096] if isinstance(token, str) else token),
+                        "thread_id": task.thread_id,
+                    },
+                ),
+                chunk_callback=lambda delta: _safe_publish(
+                    task.task_id,
+                    "task.chunk",
+                    {
+                        "run_id": run_id,
+                        "task_id": task.task_id,
+                        "delta": delta[:4096] if isinstance(delta, str) else delta,
+                        "thread_id": task.thread_id,
+                        "turn_id": turn_id,
+                    },
+                ),
+                cancel_check=lambda: is_cancelled(task.task_id),
+                persist_assistant_message=True,
+                state_callback=_state_callback,
+            )
+        finally:
+            execution_observation.reset(token)
         completion_result = result
         use_postgres_terminal_budget()
         use_redis_terminal_budget()

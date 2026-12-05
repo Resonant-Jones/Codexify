@@ -25,6 +25,7 @@ def test_worker_replaces_blank_output_only_after_successful_terminal(
         "_read_attempt_for_worker",
         lambda task: {
             "backend_task_id": task.task_id,
+            "accepted_persona_attribution": None,
             "request_id": task.request_id,
             "thread_id": task.thread_id,
             "turn_id": chat_worker._extract_turn_id(task),

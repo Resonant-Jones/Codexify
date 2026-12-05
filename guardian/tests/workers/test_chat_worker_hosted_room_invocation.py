@@ -452,6 +452,7 @@ def test_worker_emits_bounded_failure_code_for_invalid_invocation(monkeypatch):
         chat_worker,
         "_read_attempt_for_worker",
         lambda _: {
+            "accepted_persona_attribution": None,
             "request_id": task.request_id,
             "backend_task_id": task.task_id,
             "thread_id": task.thread_id,

@@ -333,6 +333,8 @@ def accepted_runtime(monkeypatch):
             return {}, None
 
         monkeypatch.setattr(service, "_assemble_context_bundle", assemble)
+        # This fixture has a synthetic attempt store with no tool checkpoint.
+        monkeypatch.setattr(service, "get_chat_tool_checkpoint", lambda *a, **kw: None)
         calls = []
 
         def infer(messages, **kwargs):
