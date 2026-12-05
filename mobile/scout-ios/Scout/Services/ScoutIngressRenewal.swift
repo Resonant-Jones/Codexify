@@ -22,7 +22,7 @@ actor ScoutIngressRenewal {
     }
 
     func credential(for profile: ScoutEndpointProfile, now: Date = Date()) async throws -> Credential {
-        try ScoutAccessOAuth.requireHosted(profile)
+        _ = try ScoutAccessOAuth.registration(for: profile)
         let key = try ScoutAccessOAuth.credentialAccount(for: profile)
         if let existing = flights[key] { return try await existing.value }
         guard let current = try load(profile) else { throw ScoutRequestAuthenticationError.ingressRequired }
