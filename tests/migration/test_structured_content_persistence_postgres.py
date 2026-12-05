@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from fastapi import FastAPI
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.exc import DBAPIError
@@ -67,7 +68,8 @@ def test_migration_lineage_legacy_and_empty_downgrade(temporary_postgres):
         command.upgrade(config, "head")
         with engine.connect() as conn:
             assert (
-                conn.scalar(text("SELECT version_num FROM alembic_version")) == REVISION
+                conn.scalar(text("SELECT version_num FROM alembic_version"))
+                == ScriptDirectory.from_config(config).get_current_head()
             )
             assert (
                 dict(
@@ -163,7 +165,10 @@ def test_racing_claims_constraints_downgrade_and_export(live, monkeypatch):
     with pytest.raises(RuntimeError, match="Downgrade would discard"):
         command.downgrade(config, PARENT)
     with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == REVISION
+        assert (
+            conn.scalar(text("SELECT version_num FROM alembic_version"))
+            == ScriptDirectory.from_config(config).get_current_head()
+        )
     engine.dispose()
     cold_storage = StorageManager("local", base_path=str(storage.provider.base_path))
     assert store.read_admission(request, db, "same", storage=cold_storage) == a

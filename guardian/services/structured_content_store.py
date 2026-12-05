@@ -454,7 +454,13 @@ def _existing_snapshot(session, owner, admission_key, fingerprint):
 
 
 def _persist_acquired(
-    request, db, admission_key: str, capture: AcquiredContent, storage: StorageManager
+    request,
+    db,
+    admission_key: str,
+    capture: AcquiredContent,
+    storage: StorageManager,
+    *,
+    on_created=None,
 ):
     """Private trusted handoff from the request's explicit import operation."""
     validate_admission_key(admission_key)
@@ -514,7 +520,10 @@ def _persist_acquired(
                 except Exception:
                     logger.warning("Unpublished structured body awaits cleanup")
     try:
-        return read_snapshot(request, db, snapshot_id, storage=storage)
+        verified = read_snapshot(request, db, snapshot_id, storage=storage)
+        if may_have_committed and on_created is not None:
+            on_created(verified.snapshot_id)
+        return verified
     except PermissionError:
         raise
     except Exception as exc:

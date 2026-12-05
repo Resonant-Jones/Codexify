@@ -221,3 +221,61 @@ class AcquisitionConnection:
         self._binding = binding
         self.workspace_id = workspace
         return token
+
+    def require_current(self, session) -> None:
+        """Fence publication against replacement; never refresh over HTTP here."""
+        owner = self._user_id
+        oauth = None
+        if knowledge_oauth.enabled():
+            oauth = (
+                session.query(db_models.KnowledgeOAuthCredential)
+                .filter_by(user_id=owner, provider="notion")
+                .with_for_update(read=True)
+                .one_or_none()
+            )
+        if oauth is not None:
+            from guardian.core.preview_access import (
+                is_private_preview,
+                role_for_preview_email,
+            )
+
+            user = (
+                session.query(db_models.User)
+                .filter_by(id=owner)
+                .with_for_update(read=True)
+                .one_or_none()
+            )
+            if user is None or (
+                is_private_preview()
+                and not role_for_preview_email(user.email or user.id)
+            ):
+                raise PermissionError("Notion account unavailable")
+            if oauth.status != "connected" or not oauth.encrypted_access_token:
+                raise PermissionError("Notion connection unavailable")
+            if oauth.refresh_claim:
+                raise AcquisitionRefreshPending("Notion credential refresh outstanding")
+            flows = (
+                session.query(db_models.KnowledgeOAuthFlow)
+                .filter_by(user_id=owner, provider="notion")
+                .count()
+            )
+            metadata = oauth.provider_metadata
+            binding = (
+                "oauth",
+                owner,
+                metadata.get("workspace_id"),
+                metadata.get("bot_id"),
+                flows,
+            )
+        else:
+            row = (
+                session.query(db_models.NotionConnectionCredential)
+                .filter_by(user_id=owner)
+                .with_for_update(read=True)
+                .one_or_none()
+            )
+            if row is None or row.validation_status == VALIDATION_AUTHORIZATION_ERROR:
+                raise PermissionError("Notion connection unavailable")
+            binding = ("integration", owner, row.id, row.encrypted_integration_token)
+        if self._binding != binding:
+            raise PermissionError("Notion connection changed during acquisition")

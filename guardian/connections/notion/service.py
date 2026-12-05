@@ -6,6 +6,7 @@ creates embeddings, or calls the historical connector subsystem.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 from collections.abc import Callable
@@ -136,7 +137,9 @@ def _block_text(block: dict[str, Any]) -> str:
 class SourceRead:
     """One fixed-host read. Cursors and property IDs never select a host."""
 
-    kind: Literal["page", "database", "data_source", "children", "records", "property"]
+    kind: Literal[
+        "page", "block", "database", "data_source", "children", "records", "property"
+    ]
     object_id: str
     property_id: str | None = None
 
@@ -256,6 +259,44 @@ class NotionClient:
         if not isinstance(payload, dict):
             raise ValueError("Invalid Notion response")
         return payload
+
+    def read_attachment_owner(self, read: SourceRead, budget, *, open_tls) -> dict:
+        """One authenticated renewal on the fixed API. No URL supplied by a document."""
+        resources = {"page": "pages", "block": "blocks"}
+        path = f"/v1/{resources[read.kind]}/{UUID(read.object_id)}"
+        host = "api.notion.com"
+        # Credentials are server-owned; reject any malformed header value.
+        token = self._integration_token
+        if (
+            not token.isascii()
+            or not token
+            or any(not 33 <= ord(c) <= 126 for c in token)
+        ):
+            raise NotionAuthorizationError("Invalid Notion credential")
+        message = (
+            f"GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n"
+            f"Notion-Version: {NOTION_API_VERSION}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        )
+        with open_tls(host, budget) as tls:
+            tls.sendall(message.encode("ascii"))
+            with http.client.HTTPResponse(tls) as response:
+                response.begin()
+                if response.status != 200:
+                    raise SourceHTTPError(response.status)
+                if response.getheader("Content-Encoding", "identity") != "identity":
+                    raise NotionProviderError("Invalid renewal response")
+                body = bytearray()
+                while chunk := response.read(8192):
+                    budget.charge(len(chunk))
+                    if len(body) + len(chunk) > 1024 * 1024:
+                        raise NotionProviderError("Renewal metadata exceeds limit")
+                    body.extend(chunk)
+                if response.length:
+                    raise NotionProviderError("Incomplete renewal response")
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            raise NotionProviderError("Invalid renewal response")
+        return result
 
     def validate(self) -> None:
         # Search is a low-cost, read-only request that validates the actual

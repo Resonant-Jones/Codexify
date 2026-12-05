@@ -4454,6 +4454,9 @@ class MediaAsset(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
+        UniqueConstraint(
+            "id", "user_id", "project_id", name="uq_media_asset_custody_scope"
+        ),
         CheckConstraint(
             "media_kind IN ('document', 'image', 'audio', 'video', 'other')",
             name="media_assets_media_kind_check",
@@ -4746,6 +4749,9 @@ class StructuredDocumentMapping(Base):
     source_id: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
+        UniqueConstraint(
+            "document_id", "user_id", "project_id", name="uq_structured_mapping_scope"
+        ),
         ForeignKeyConstraint(
             ["snapshot_id", "user_id", "project_id"],
             [
@@ -4766,6 +4772,48 @@ class StructuredDocumentMapping(Base):
         ),
         UniqueConstraint(
             "snapshot_id", "source_kind", "source_id", name="uq_structured_source"
+        ),
+    )
+
+
+class StructuredAttachmentCustody(Base):
+    """Current binding of one admitted occurrence. The receipt stays historical."""
+
+    __tablename__ = "structured_attachment_custody"
+
+    document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    path_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    occurrence_path: Mapped[list] = mapped_column(JSON, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(40))
+    retryable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    asset_id: Mapped[str | None] = mapped_column(String(36))
+    verified_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    source_evidence: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "user_id", "project_id"],
+            [
+                "structured_document_mappings.document_id",
+                "structured_document_mappings.user_id",
+                "structured_document_mappings.project_id",
+            ],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["asset_id", "user_id", "project_id"],
+            ["media_assets.id", "media_assets.user_id", "media_assets.project_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "(state = 'verified' AND asset_id IS NOT NULL AND verified_at IS NOT NULL AND reason IS NULL AND NOT retryable) OR "
+            "(state IN ('unavailable','policy_excluded','failed') AND asset_id IS NULL AND verified_at IS NULL AND reason IS NOT NULL AND "
+            "reason IN ('external_source','unqualified_origin','source_unavailable','source_continuity_unverified','provider_denied',"
+            "'provider_throttled','transfer_failed','integrity_failed','unsupported_media','budget_exhausted','storage_failed'))",
+            name="ck_structured_custody_result",
         ),
     )
 
