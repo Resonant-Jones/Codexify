@@ -48,17 +48,24 @@ final class ScoutConversationState: ObservableObject {
         endpoint: ScoutEndpointProfile,
         threadID: Int,
         apiKey: String?,
-        session: URLSession = .scoutAuthenticated
+        session: URLSession = .scoutAuthenticated,
+        isCurrent: () -> Bool = { true },
+        requiredAssistantID: Int? = nil,
+        willPublish: () -> Void = {}
     ) async -> RefreshOutcome? {
         let requested = Selection(endpoint: endpoint, threadID: threadID)
-        guard selection == requested else { return nil }
+        guard selection == requested, isCurrent() else { return nil }
         revision += 1
         let requestedRevision = revision
         let result = await ScoutGuardianThreadMessagesProbe.probe(
             endpoint: endpoint, threadId: threadID, apiKey: apiKey, session: session
         )
-        guard !Task.isCancelled, selection == requested, revision == requestedRevision else { return nil }
+        guard !Task.isCancelled, selection == requested, revision == requestedRevision, isCurrent() else { return nil }
         guard let persisted = result.messages else { return .failed(result.message) }
+        if let requiredAssistantID, !persisted.contains(where: { $0.id == requiredAssistantID && $0.role == "assistant" }) {
+            return .failed("Waiting for the saved reply.")
+        }
+        willPublish()
         messages = persisted
         return .refreshed
     }

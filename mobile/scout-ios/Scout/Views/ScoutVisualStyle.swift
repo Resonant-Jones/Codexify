@@ -20,20 +20,49 @@ enum ScoutVisualStyle {
 
 struct ScoutPanel: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scoutAccentTheme) private var accentTheme
     var secondary = false
     var selected = false
-    var subtleOutline = false
     var verticalInset = ScoutVisualStyle.inset
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
+        let border = scheme == .dark
+            ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBorder) : Color(uiColor: .separator)
         content.padding(.horizontal, ScoutVisualStyle.inset)
             .padding(.vertical, verticalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(scheme == .dark ? ScoutVisualStyle.color(secondary ? CodexifyDesignTokens.Semantic.panelSheet : CodexifyDesignTokens.Semantic.panelBg) : Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-            .overlay(shape.strokeBorder(selected ? accentTheme.tint : (contrast == .increased && !subtleOutline ? Color.primary : (scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBorder) : Color(uiColor: .separator)))))
+            .overlay(shape.strokeBorder(selected ? accentTheme.sourceColor : border))
+    }
+}
+
+struct ScoutAccentSelection<Shape: InsettableShape>: ViewModifier {
+    let shape: Shape
+    let selected: Bool
+    var inactiveForeground: Color = .primary
+
+    @Environment(\.scoutAccentTheme) private var accentTheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(selected ? accentTheme.textOnSourceColor : inactiveForeground)
+            .background {
+                if selected {
+                    // The halo and rim are separate from the solid accent face.
+                    shape.fill(accentTheme.sourceColor)
+                        .shadow(
+                            color: reduceTransparency || accentTheme.contrast == .increased
+                                ? .clear : accentTheme.sourceColor.opacity(accentTheme.scheme == .dark ? 0.38 : 0.28),
+                            radius: ScoutVisualStyle.inset / 2,
+                            y: 2
+                        )
+                        .overlay {
+                            shape.strokeBorder(accentTheme.textOnSourceColor.opacity(0.2))
+                        }
+                }
+            }
     }
 }
 
@@ -49,7 +78,6 @@ struct ScoutCanvas: ViewModifier {
 
 struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     let shape: Shape
-    let fill: Color?
     let focused: Bool
 
     @Environment(\.colorScheme) private var scheme
@@ -57,18 +85,16 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scoutAccentTheme) private var accentTheme
 
-    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false) {
+    init(_ shape: Shape, focused: Bool = false) {
         self.shape = shape
-        self.fill = fill
         self.focused = focused
     }
 
     var body: some View {
-        let border = contrast == .increased ? Color.primary : focused ? accentTheme.tint : Color(uiColor: .separator)
+        let border = focused
+            ? accentTheme.tint.opacity(contrast == .increased ? 0.55 : 1) : Color(uiColor: .separator)
         Group {
-            if let fill {
-                shape.fill(fill)
-            } else if reduceTransparency || contrast == .increased {
+            if reduceTransparency {
                 shape.fill(scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelSheet) : Color(uiColor: .systemBackground))
             } else {
                 shape.fill(.regularMaterial)
@@ -79,83 +105,45 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     }
 }
 
-/// Token-based native frame for the tablet canvas and the navigation drawer.
-struct ScoutFrameSurface: View {
-    var showAccentBloom = false
-    var subtleOutline = false
-    @Environment(\.colorScheme) private var scheme
+struct ScoutConversationIdentitySurface: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.scoutAccentTheme) private var accentTheme
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
-        let frame = CGFloat(CodexifyDesignTokens.Semantic.frame.logicalUnits)
-        let face = scheme == .dark
-            ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBg)
-            : Color(uiColor: .systemBackground)
-        let bezel = contrast == .increased && !subtleOutline
-            ? Color.primary
-            : ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBezel)
-        ZStack {
-            if reduceTransparency || contrast == .increased {
-                shape.fill(face)
-            } else {
-                shape.fill(.regularMaterial)
-                    .overlay(shape.fill(face.opacity(0.9)))
-                    .overlay {
-                        if showAccentBloom {
-                            shape.fill(LinearGradient(stops: [
-                                .init(color: accentTheme.sourceColor.opacity(scheme == .dark ? 0.10 : 0.07), location: 0),
-                                .init(color: .clear, location: 0.35)
-                            ],
-                                startPoint: scheme == .dark ? .top : .bottom,
-                                endPoint: scheme == .dark ? .bottom : .top
-                            ))
-                        }
-                    }
-            }
-            shape.strokeBorder(bezel, lineWidth: frame)
-            shape.inset(by: frame * 2)
-                .strokeBorder(bezel.opacity(0.6), lineWidth: frame)
-        }
-        .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.14), radius: ScoutVisualStyle.inset / 2, y: frame)
-    }
-}
-
-struct ScoutAdaptiveContentFrame: ViewModifier {
-    private static let minimumFrameWidth: CGFloat = 700
-    let availableWidth: CGFloat
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            let showsFrame = availableWidth >= Self.minimumFrameWidth
-            // Only the decoration branches so resizing keeps the conversation mounted.
-            content
-                .padding(showsFrame ? ScoutVisualStyle.inset : 0)
-                .background {
-                    if showsFrame {
-                        ScoutFrameSurface(showAccentBloom: true)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: showsFrame ? ScoutVisualStyle.radius : 0, style: .continuous))
-                .padding(showsFrame ? ScoutVisualStyle.inset / 2 : 0)
+    func body(content: Content) -> some View {
+        let shape = Capsule()
+        // Native glass adds a contrasting border with Increase Contrast.
+        // Use the composer material to keep the pill's edge similarly subdued.
+        if #available(iOS 26, *), !reduceTransparency, contrast != .increased {
+            content.glassEffect(.regular, in: shape)
         } else {
-            content
+            content.background { ScoutFloatingSurface(shape) }
         }
     }
 }
 
 struct ScoutActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.colorScheme) private var scheme
     var primary = false
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline)
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .frame(minHeight: ScoutVisualStyle.controlMinimum)
-            .modifier(ScoutPanel(secondary: primary, selected: enabled && (primary || configuration.isPressed)))
-            .contentShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
+        let shape = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
+        if primary {
+            configuration.label
+                .font(.headline)
+                .padding(.horizontal, ScoutVisualStyle.inset)
+                .frame(minHeight: ScoutVisualStyle.controlMinimum)
+                .modifier(ScoutAccentSelection(shape: shape, selected: enabled, inactiveForeground: .secondary))
+                .background { if !enabled { ScoutFloatingSurface(shape) } }
+                .contentShape(shape)
+                .scaleEffect(enabled && configuration.isPressed ? 0.97 : 1)
+        } else {
+            configuration.label
+                .font(.headline)
+                .foregroundStyle(enabled ? Color.primary : Color.secondary)
+                .frame(minHeight: ScoutVisualStyle.controlMinimum)
+                .modifier(ScoutPanel(selected: enabled && configuration.isPressed))
+                .contentShape(shape)
+        }
     }
 }
 
@@ -183,7 +171,7 @@ struct GuardianThreadRow: View {
         }
         .frame(minHeight: compact ? ScoutVisualStyle.controlMinimum - ScoutVisualStyle.inset * 4 / 3 : nil,
                alignment: .leading)
-        .modifier(ScoutPanel(selected: selected, subtleOutline: true, verticalInset: compact ? ScoutVisualStyle.inset * 2 / 3 : ScoutVisualStyle.inset))
+        .modifier(ScoutPanel(selected: selected, verticalInset: compact ? ScoutVisualStyle.inset * 2 / 3 : ScoutVisualStyle.inset))
         .contentShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
         .accessibilityElement(children: .combine)
     }
@@ -235,7 +223,7 @@ struct GuardianMessageRow: View {
                 }
             }
             if let content = message.content, !content.isEmpty {
-                ScoutTranscriptView(source: content, markdown: message.role == "assistant")
+                ScoutTranscriptView(source: content, markdown: message.role == "assistant", archived: message.displaysArchivedMarkers)
             }
         }
     }
@@ -303,13 +291,12 @@ struct GuardianStatusRow: View {
 // Native translation of FrameCard/PreviewTile with a shallower chat bezel.
 private struct ScoutRaisedRequestMaterial: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let bezel = CGFloat(CodexifyDesignTokens.Semantic.bezel.logicalUnits) / 2
         let frame = CGFloat(CodexifyDesignTokens.Semantic.frame.logicalUnits)
-        let stroke = contrast == .increased ? frame : frame / 2
+        let stroke = frame / 2
         let zero = CGFloat(CodexifyDesignTokens.Primitives.zero.logicalUnits)
         let outer = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
         let rimInset = max(zero, bezel - stroke)
@@ -330,7 +317,7 @@ private struct ScoutRaisedRequestMaterial: ViewModifier {
                             face.fill(LinearGradient(colors: [highlight, .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
                         }
                     }
-                    .overlay(face.strokeBorder(contrast == .increased ? Color.primary : base, lineWidth: stroke))
+                    .overlay(face.strokeBorder(base, lineWidth: stroke))
             }
             .padding(bezel)
             .background {

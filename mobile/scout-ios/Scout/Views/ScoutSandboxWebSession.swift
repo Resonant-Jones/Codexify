@@ -61,7 +61,7 @@ final class ScoutSandboxWebSession: NSObject, WKNavigationDelegate, WKUIDelegate
         config.userContentController.add(try await resourceRules.value)
         // Lockdown disables network-capable features outside CSP, including
         // WebRTC peer connections. Local JavaScript stays enabled.
-        if #available(iOS 26.5, macOS 26.5, *) {
+        if #available(iOS 26.4, macOS 26.4, *) {
             config.defaultWebpagePreferences.securityRestrictionMode = .lockdown
         } else {
             config.defaultWebpagePreferences.isLockdownModeEnabled = true
@@ -147,7 +147,6 @@ final class ScoutSandboxWebSession: NSObject, WKNavigationDelegate, WKUIDelegate
         let newOutput = ScoutWidgetAudioOutput()
         do {
             try newOutput.prepare()
-            try newOutput.playTestTone()
         } catch {
             newOutput.close()
             logAudioError(error)
@@ -165,7 +164,7 @@ final class ScoutSandboxWebSession: NSObject, WKNavigationDelegate, WKUIDelegate
         receivedAudio = false
         webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         sendAudioControl(enabled: true)
-        Self.audioLog.notice("Widget audio enabled and test tone scheduled")
+        Self.audioLog.notice("Widget audio enabled")
     }
 
     func disableSound() {

@@ -10,12 +10,29 @@ final class ScoutComposerFlow: ObservableObject {
         // A nil thread ID is a new, not-yet-persisted conversation.
         let threadID: Int?
         let accountGeneration: Int
+        let draftID: UUID?
+
+        init(connection: ScoutConnectionIdentity, threadID: Int?, accountGeneration: Int, draftID: UUID? = nil) {
+            self.connection = connection
+            self.threadID = threadID
+            self.accountGeneration = accountGeneration
+            self.draftID = draftID
+        }
     }
-    enum Phase: Equatable { case idle, saving, requesting, pending, messageRejected, responseRejected, unconfirmed }
+    enum Phase: Equatable {
+        case idle, saving, configuringModel, requesting, pending
+        case messageRejected, modelUnconfirmed, responseRejected, unconfirmed
+    }
 
     enum ReplyProgress: String {
         case preparing = "AWAITING_FIRST_TOKEN"
         case writing = "STREAMING"
+    }
+
+    private struct ReplyChunk: Decodable {
+        let task_id: String
+        let thread_id: Int
+        let delta: String
     }
 
     @Published var draft = ""
@@ -23,18 +40,25 @@ final class ScoutComposerFlow: ObservableObject {
     @Published private(set) var phase = Phase.idle
     @Published private(set) var status: String?
     @Published private(set) var replyProgress: ReplyProgress?
+    @Published private(set) var provisionalReply = ""
     @Published private(set) var acceptedMessageID: Int?
     @Published private(set) var taskID: String?
     private(set) var scope: Scope?
     private var revision = 0
     private var finishingResponse: UUID?
+    private(set) var completedReplyMessageID: Int?
+    private var lastReplyChunk: ScoutTaskEvent.StreamID?
+    private var bufferedReply = ""
+    private var replyUpdate: Task<Void, Never>?
 
-    var isWorking: Bool { phase == .saving || phase == .requesting }
+    var isWorking: Bool { phase == .saving || phase == .configuringModel || phase == .requesting }
     var isWaitingForReply: Bool { phase == .requesting || (phase == .pending && status == nil) }
-    var canWrite: Bool { phase == .idle || phase == .messageRejected }
+    var canWrite: Bool { phase == .idle || phase == .messageRejected || phase == .modelUnconfirmed }
     var canSubmit: Bool { canWrite && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canRequestResponse: Bool { phase == .idle || phase == .responseRejected }
-    var isError: Bool { phase == .messageRejected || phase == .responseRejected || phase == .unconfirmed }
+    var isError: Bool {
+        phase == .messageRejected || phase == .modelUnconfirmed || phase == .responseRejected || phase == .unconfirmed
+    }
 
     func select(_ scope: Scope?) {
         guard self.scope != scope else { return }
@@ -46,6 +70,7 @@ final class ScoutComposerFlow: ObservableObject {
         phase = .idle
         status = nil
         replyProgress = nil
+        resetProvisionalReply()
         acceptedMessageID = nil
         taskID = nil
     }
@@ -57,7 +82,7 @@ final class ScoutComposerFlow: ObservableObject {
     @discardableResult
     func promoteDraft(from draftScope: Scope, to threadScope: Scope) -> Bool {
         guard scope == draftScope, draftScope.threadID == nil,
-              let threadID = threadScope.threadID, threadID > 0,
+              let threadID = threadScope.threadID, threadID > 0, threadScope.draftID == nil,
               draftScope.connection == threadScope.connection,
               draftScope.accountGeneration == threadScope.accountGeneration,
               acceptedMessageID != nil, !isWorking else { return false }
@@ -66,9 +91,58 @@ final class ScoutComposerFlow: ObservableObject {
         return true
     }
 
+    /// Freeze draft intent before the first write, then promote the accepted
+    /// thread whether its configuration confirmed or needs reconciliation.
+    func submitDraft(scope: Scope, account: String, modelSelection: ScoutModelSelectionState,
+                     messageOnly: Bool = false, isCurrent: @escaping () -> Bool,
+                     create: (String) async -> ScoutFirstMessageResult,
+                     complete: (Int) async -> ScoutCompleteThreadResult) async -> ScoutFirstMessageResult? {
+        guard self.scope == scope, scope.threadID == nil, scope.draftID != nil,
+              canSubmit, isCurrent(), !Task.isCancelled else { return nil }
+        let draftScope = ScoutModelSelectionScope(composerScope: scope)
+        let intent = modelSelection.draftIntent.flatMap { $0.scope == draftScope ? $0 : nil }
+        guard intent == nil || intent?.account == account else {
+            report("The account changed. Choose a model for the current account before sending.")
+            return nil
+        }
+        var created: ScoutFirstMessageResult?
+        var threadScope: Scope?
+        var confirmation: ScoutThreadModelSnapshot?
+        let configure: (() async -> Bool)? = intent.map { intent in
+            {
+                guard let modelScope = ScoutModelSelectionScope(composerScope: threadScope) else { return false }
+                confirmation = await modelSelection.configureNewThread(intent, scope: modelScope, isCurrent: isCurrent)
+                return confirmation != nil
+            }
+        }
+
+        await submit(scope: scope, messageOnly: messageOnly, isCurrent: isCurrent, save: { text in
+            let result = await create(text)
+            if let threadID = result.threadID, threadID > 0, let messageID = result.messageID, messageID > 0 {
+                created = result
+                threadScope = .init(connection: scope.connection, threadID: threadID, accountGeneration: scope.accountGeneration)
+            }
+            return .init(httpStatus: result.httpStatus, messageId: created?.messageID, message: result.message)
+        }, configure: configure, complete: {
+            guard let threadID = threadScope?.threadID else {
+                return .init(httpStatus: nil, taskId: nil, turnId: nil, messagesUrl: nil, traceUrl: nil,
+                             acceptanceStatus: nil, message: "New thread was not confirmed.")
+            }
+            return await complete(threadID)
+        })
+
+        guard let created, let threadScope, acceptedMessageID == created.messageID, isCurrent(),
+              promoteDraft(from: scope, to: threadScope) else { return nil }
+        if let draftScope, let modelScope = ScoutModelSelectionScope(composerScope: threadScope) {
+            modelSelection.promoteDraft(from: draftScope, to: modelScope, confirmed: confirmation, choice: intent?.choice)
+        }
+        return created
+    }
+
     func submit(scope: Scope, messageOnly: Bool = false,
                 isCurrent: () -> Bool,
                 save: (String) async -> ScoutSendMessageResult,
+                configure: (() async -> Bool)? = nil,
                 complete: () async -> ScoutCompleteThreadResult) async {
         guard self.scope == scope, canSubmit, isCurrent(), !Task.isCancelled else { return }
         let text = draft, ticket = revision
@@ -85,6 +159,17 @@ final class ScoutComposerFlow: ObservableObject {
         }
         acceptedMessageID = id
         if draft == text { draft = "" }
+        if let configure {
+            phase = .configuringModel
+            status = "Message saved. Confirming model…"
+            let confirmed = await configure()
+            guard stillCurrent(scope, ticket: ticket, isCurrent: isCurrent, allowCancelled: true) else { return }
+            guard confirmed else {
+                phase = .modelUnconfirmed
+                status = "Message saved. Model configuration isn’t confirmed. Open Model to continue."
+                return
+            }
+        }
         if messageOnly {
             phase = .idle
             status = "Message saved. No response requested."
@@ -96,6 +181,12 @@ final class ScoutComposerFlow: ObservableObject {
             return
         }
         await request(scope: scope, ticket: ticket, isCurrent: isCurrent, complete: complete)
+    }
+
+    func modelConfigurationConfirmed(scope: Scope) {
+        guard self.scope == scope, phase == .modelUnconfirmed else { return }
+        phase = .idle
+        status = "Message saved. Model confirmed."
     }
 
     /// Existing completion-only operation. Recovery never calls the message writer.
@@ -111,6 +202,7 @@ final class ScoutComposerFlow: ObservableObject {
         phase = .requesting
         status = nil
         replyProgress = nil
+        resetProvisionalReply()
         let result = await complete()
         guard stillCurrent(scope, ticket: ticket, isCurrent: isCurrent, allowCancelled: true) else { return }
         if let code = result.httpStatus, (200..<300).contains(code),
@@ -148,6 +240,43 @@ final class ScoutComposerFlow: ObservableObject {
         replyProgress = progress
     }
 
+    func observeReplyChunk(_ event: ScoutTaskEvent, taskID: String, scope: Scope) {
+        guard isPending(taskID: taskID, scope: scope), finishingResponse == nil,
+              completedReplyMessageID == nil, event.eventType == "task.chunk",
+              let id = event.eventId.flatMap(ScoutTaskEvent.StreamID.init),
+              lastReplyChunk.map({ id > $0 }) ?? true,
+              let data = event.data, let chunk = try? JSONDecoder().decode(ReplyChunk.self, from: Data(data.utf8)),
+              chunk.task_id == taskID, chunk.thread_id == scope.threadID, !chunk.delta.isEmpty else { return }
+        lastReplyChunk = id
+        if provisionalReply.isEmpty {
+            provisionalReply = chunk.delta
+            return
+        }
+        bufferedReply += chunk.delta
+        guard replyUpdate == nil else { return }
+        // Publish the first chunk immediately, then coalesce small deltas.
+        replyUpdate = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            guard let self else { return }
+            provisionalReply += bufferedReply
+            bufferedReply = ""
+            replyUpdate = nil
+        }
+    }
+
+    private func resetProvisionalReply() {
+        discardProvisionalReply()
+        lastReplyChunk = nil
+        completedReplyMessageID = nil
+    }
+
+    func discardProvisionalReply() {
+        replyUpdate?.cancel()
+        replyUpdate = nil
+        bufferedReply = ""
+        provisionalReply = ""
+    }
+
     func observationEnded(taskID: String, scope: Scope) {
         guard self.scope == scope, self.taskID == taskID, phase == .pending else { return }
         status = "Response outcome is unconfirmed. Check response status; nothing was retried."
@@ -182,11 +311,12 @@ final class ScoutComposerFlow: ObservableObject {
 
     @discardableResult
     func finishResponse(
-        _ event: String, taskID: String, scope: Scope, isCurrent: () -> Bool,
+        _ event: String, taskID: String, scope: Scope, messageID: Int? = nil, isCurrent: () -> Bool,
         refreshMessages: () async -> ScoutConversationState.RefreshOutcome?
     ) async -> Bool {
         guard isPending(taskID: taskID, scope: scope), isCurrent(), !Task.isCancelled else { return false }
         guard event == "task.completed" else { return terminal(event, taskID: taskID, scope: scope) }
+        if let messageID, messageID > 0 { completedReplyMessageID = messageID }
         guard finishingResponse == nil else { return false }
         let ticket = UUID()
         finishingResponse = ticket
@@ -207,6 +337,7 @@ final class ScoutComposerFlow: ObservableObject {
         default: return false
         }
         replyProgress = nil
+        resetProvisionalReply()
         phase = .idle
         return true
     }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsAuthView: View {
     @Binding var systemAccent: Int
+    var onGreetingSaved: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -12,6 +13,7 @@ struct SettingsAuthView: View {
     @State private var probeGeneration = 0
     @State private var connectionMessage: String?
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
+    @AppStorage("scout.savedServerPresets") private var savedPresetData: Data = Data()
     @AppStorage("scout.accountSessionGeneration") private var sessionGeneration = 0
     @State private var saveMessage: String?
     @State private var loadError: String?
@@ -27,6 +29,11 @@ struct SettingsAuthView: View {
 
     private let keychainStore = ScoutKeychainStore()
 
+    private struct GreetingIdentity: Hashable {
+        let scope: String
+        let generation: Int
+    }
+
     private var accentSelection: Binding<Color> {
         Binding {
             ScoutAccentTheme(rgb: systemAccent, scheme: scheme, contrast: contrast).sourceColor
@@ -41,9 +48,74 @@ struct SettingsAuthView: View {
         return (try? session.validate(for: draftProfile)) != nil
     }
 
+    private var savedProfile: ScoutEndpointProfile? {
+        try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData)
+    }
+
+    private var activePreset: ScoutServerPreset? {
+        guard let savedProfile else { return nil }
+        return ScoutServerPreset.allCases.first { $0.matches(savedProfile) }
+    }
+
+    private var isSavedAirProfile: Bool {
+        guard let savedProfile, ScoutAirAccountConfiguration.isAir(draftProfile),
+              draftProfile.authenticationMode == .localAPIKey,
+              ScoutAccessOAuth.isRootEndpoint(draftProfile) else { return false }
+        return ScoutConnectionIdentity(endpoint: savedProfile) == ScoutConnectionIdentity(endpoint: draftProfile)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                Section("Server Profile") {
+                    Picker("Server", selection: Binding(get: { activePreset }, set: { preset in
+                        if let preset { activatePreset(preset) }
+                    })) {
+                        if activePreset == nil { Text("Custom connection").tag(Optional<ScoutServerPreset>.none) }
+                        ForEach(ScoutServerPreset.allCases) { preset in
+                            Text(preset.title).tag(Optional(preset))
+                        }
+                    }
+                    .disabled(loadError != nil || isSigningIn || isSigningOut || accessSignIn.isWorking || accountSignIn.isWorking)
+                    if let activePreset {
+                        Text(activePreset.url.host ?? "")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+
+                if isSavedAirProfile {
+                    Section("MacBook Air Access") {
+                        if accessSignIn.isWorking {
+                            ProgressView("Checking Air access…")
+                        } else {
+                            Button("Sign in to the Air") {
+                                let profile = draftProfile
+                                Task {
+                                    await accessSignIn.signIn(profile: profile)
+                                    if accessSignIn.airReadVerified { sessionGeneration += 1 }
+                                }
+                            }
+                            if (try? ScoutAccessCredentialStore().load(for: draftProfile)) != nil {
+                                Button("Check Air connection") {
+                                    let profile = draftProfile
+                                    Task {
+                                        await accessSignIn.checkStoredIngress(profile: profile)
+                                        if accessSignIn.airReadVerified { sessionGeneration += 1 }
+                                    }
+                                }
+                                Button("Sign out from the Air", role: .destructive) {
+                                    let profile = draftProfile
+                                    Task {
+                                        await accessSignIn.revoke(profile: profile)
+                                        sessionGeneration += 1
+                                    }
+                                }
+                            }
+                        }
+                        if let message = accessSignIn.message { Text(message).font(.footnote) }
+                    }
+                }
+
                 if draftProfile.authenticationMode == .remoteSession {
                     Section("Account") {
                         Text(hasUsableAccount ? "Signed in on this device" : "Not signed in")
@@ -94,12 +166,51 @@ struct SettingsAuthView: View {
                                 }
                             }.disabled(!isSavedHostedProfile)
                         }
+                        if isSavedHostedProfile, ScoutAirAccountConfiguration.applies(to: draftProfile) {
+                            let profile = draftProfile
+                            let ids = (try? ScoutAccountSessionStore().airAccountIDs(for: profile)) ?? []
+                            let selected = (try? ScoutAccountSessionStore().load(for: profile))?.userID
+                            if !ids.isEmpty {
+                                Picker("Saved Air account", selection: Binding(get: { selected ?? "" }, set: { id in
+                                    guard !id.isEmpty else { return }
+                                    do {
+                                        accountSignIn.cancel()
+                                        try ScoutAccountSessionStore().selectAirAccount(id, for: profile)
+                                        Task { await accountSignIn.check(profile: profile) }
+                                    } catch {
+                                        signInResult = "This Air account session could not be selected."
+                                    }
+                                })) {
+                                    if selected == nil { Text("Choose an account").tag("") }
+                                    ForEach(ids, id: \.self) { Text($0).tag($0) }
+                                }
+                                .disabled(isSigningIn || isSigningOut || accountSignIn.isWorking)
+                            }
+                            if hasUsableAccount {
+                                Button("Sign in to another Air account") {
+                                    Task {
+                                        guard await accessSignIn.ensureAuthorized(profile: profile),
+                                              isSavedHostedProfile,
+                                              ScoutConnectionIdentity(endpoint: profile) == ScoutConnectionIdentity(endpoint: draftProfile)
+                                        else { return }
+                                        await accountSignIn.signIn(profile: profile)
+                                    }
+                                }
+                                .disabled(isSigningIn || isSigningOut || accountSignIn.isWorking || accessSignIn.isWorking)
+                            }
+                        }
                         if !isSavedHostedProfile {
                             Text("Choose and save a hosted connection to sign in.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         if let signInResult { Text(signInResult).font(.footnote) }
                     }
+                }
+
+                if isSavedHostedProfile, !ScoutAirAccountConfiguration.applies(to: draftProfile), let context = try? ScoutThreadActionContext.selected() {
+                    ScoutGreetingNameSection(context: context, onSaved: onGreetingSaved)
+                        .id(GreetingIdentity(scope: context.scope, generation: sessionGeneration))
+                        .disabled(isSigningIn || isSigningOut)
                 }
 
                 Section {
@@ -139,15 +250,6 @@ struct SettingsAuthView: View {
                     Picker("Transport", selection: transportBinding) {
                         ForEach(ScoutEndpointTransportType.allCases) { transport in
                             Text(transport.title).tag(transport)
-                        }
-                    }
-                    if !isSavedHostedProfile {
-                        Button("Use hosted Codexify") {
-                            accessSignIn.cancel()
-                            accountSignIn.cancel()
-                            let saved = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData)
-                            draftProfile = ScoutAccessOAuth.hostedProfile(preserving: saved ?? draftProfile)
-                            persistDraft()
                         }
                     }
                 }
@@ -289,7 +391,7 @@ struct SettingsAuthView: View {
                     .disabled(loadError != nil)
                 }
 
-                if draftProfile.authenticationMode == .localAPIKey {
+                if draftProfile.authenticationMode == .localAPIKey && !ScoutServerPreset.air.matches(draftProfile) {
                     Section("API Key") {
                         SecureField("Vault API Key", text: $apiKeyInput)
                             .disabled(isKeyStored && apiKeyInput.isEmpty)
@@ -475,7 +577,7 @@ struct SettingsAuthView: View {
             .onAppear {
                 loadProfile()
                 isKeyStored = draftProfile.authenticationMode == .localAPIKey && keychainStore.hasAPIKey(for: draftProfile)
-                if isSavedHostedProfile { accessSignIn.restoreStatus(profile: draftProfile) }
+                if isSavedHostedProfile || isSavedAirProfile { accessSignIn.restoreStatus(profile: draftProfile) }
                 if draftProfile.authenticationMode == .remoteSession { accountSignIn.restoreStatus(profile: draftProfile) }
             }
         }
@@ -536,6 +638,23 @@ struct SettingsAuthView: View {
         showValidationResults = false
     }
 
+    private func activatePreset(_ preset: ScoutServerPreset) {
+        var saved = (try? JSONDecoder().decode([ScoutServerPreset: ScoutEndpointProfile].self,
+                                               from: savedPresetData)) ?? [:]
+        let next = preset.activate(current: savedProfile, saved: &saved)
+        guard let savedData = try? JSONEncoder().encode(saved),
+              let activeData = try? JSONEncoder().encode(next) else { return }
+        resetCurrentConnectionEvidence()
+        signInResult = nil
+        keychainMessage = nil
+        draftProfile = next
+        savedPresetData = savedData
+        storedProfileData = activeData
+        sessionGeneration += 1
+        if isSavedHostedProfile || isSavedAirProfile { accessSignIn.restoreStatus(profile: next) }
+        if next.authenticationMode == .remoteSession { accountSignIn.restoreStatus(profile: next) }
+    }
+
     private func loadProfile() {
         guard !storedProfileData.isEmpty else { return }
         do {
@@ -559,6 +678,104 @@ struct SettingsAuthView: View {
     private func autoSave() {
         if let data = try? JSONEncoder().encode(draftProfile) {
             storedProfileData = data
+        }
+    }
+}
+
+private struct ScoutGreetingNameSection: View {
+    let context: ScoutThreadActionContext
+    let onSaved: () -> Void
+
+    private enum Operation { case loading, saving }
+    @State private var operation: Operation?
+    @State private var profile: ScoutWelcome.Profile?
+    @State private var draft = ""
+    @State private var didSave = false
+    @State private var error: String?
+
+    private let service = ScoutWelcome.ProfileService()
+
+    private var draftName: String? { ScoutWelcome.normalizedGreetingName(draft) }
+    private var canEdit: Bool { profile != nil && operation == nil }
+    private var isDirty: Bool { draftName != profile?.name }
+    private var inputMessage: String? { ScoutWelcome.validateGreetingName(draftName)?.inputMessage }
+
+    var body: some View {
+        Section {
+            TextField("Greeting name", text: $draft)
+                .textContentType(.nickname)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .disabled(!canEdit)
+            Button("Save greeting") { save(draftName) }
+                .disabled(!canEdit || !isDirty || inputMessage != nil)
+            Button("Use neutral greeting") {
+                if profile?.name == nil {
+                    draft = ""
+                } else {
+                    save(nil)
+                }
+            }
+            .disabled(!canEdit || (profile?.name == nil && draft.isEmpty))
+
+            if let operation {
+                ProgressView(operation == .loading ? "Loading greeting…" : "Saving greeting…")
+            }
+            if let inputMessage {
+                Text(inputMessage).foregroundStyle(.secondary)
+            }
+            if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Refresh saved greeting") { Task { await refresh() } }
+                    .disabled(operation != nil)
+            } else if didSave && !isDirty {
+                Label("Saved to your account", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Your profile")
+        } footer: {
+            Text("Your greeting name follows your account across Web and Scout. Leave it empty for a neutral welcome.")
+        }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        guard operation == nil else { return }
+        let preserveDraft = profile != nil && isDirty
+        operation = .loading
+        defer { operation = nil }
+        error = nil
+        do {
+            let latest = try await service.read(for: context)
+            guard latest.includesGreetingName else { throw ScoutWelcome.ProfileError.unavailable }
+            profile = latest
+            if !preserveDraft { draft = latest.name ?? "" }
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = "Couldn’t load the saved greeting. Check your connection and try again."
+        }
+    }
+
+    private func save(_ name: String?) {
+        guard canEdit else { return }
+        operation = .saving
+        error = nil
+        didSave = false
+        Task {
+            defer { operation = nil }
+            do {
+                let confirmed = try await service.saveGreetingName(name, for: context)
+                profile = confirmed
+                draft = confirmed.name ?? ""
+                didSave = true
+                onSaved()
+            } catch ScoutWelcome.ProfileError.updateRejected {
+                error = "Guardian couldn’t accept this greeting change. Your draft is still here."
+            } catch {
+                self.error = "Couldn’t confirm the change. Refresh the saved greeting to check it."
+            }
         }
     }
 }

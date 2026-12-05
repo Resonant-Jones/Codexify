@@ -1,6 +1,15 @@
 import Foundation
 
 struct ScoutCatalogModel: Codable, Equatable {
+    struct Effort: Codable, Equatable {
+        let requires_mode: String
+        let levels: [String]
+    }
+
+    let thinking_effort: Effort?
+    let supports_text_input: Bool?
+    let selectable: Bool?
+    let available: Bool?
     let id: String?
     let displayName: String?
     let supports_chat: Bool?

@@ -10,14 +10,21 @@ struct ScoutCompleteThreadResult {
     let message: String
 }
 
+struct ScoutThinkingRequest: Encodable, Equatable {
+    let provider: String
+    let model: String
+    let reasoning_mode = "think"
+    let thinking_effort: String
+    let expected_message_id: Int
+}
+
 struct ScoutGuardianCompleteThreadService {
 
     static func complete(
         endpoint: ScoutEndpointProfile,
         threadId: Int,
         apiKey: String? = nil,
-        accountSession: ScoutAccountSession? = nil,
-        beforeDispatch: () throws -> Void = {},
+        thinking: ScoutThinkingRequest? = nil,
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutCompleteThreadResult {
         var urlString = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -58,12 +65,14 @@ struct ScoutGuardianCompleteThreadService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 5
 
-        let body: [String: String] = [:]
-        request.httpBody = try? JSONEncoder().encode(body)
+        if let thinking {
+            request.httpBody = try? JSONEncoder().encode(thinking)
+        } else {
+            request.httpBody = Data("{}".utf8)
+        }
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
-            try beforeDispatch()
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)

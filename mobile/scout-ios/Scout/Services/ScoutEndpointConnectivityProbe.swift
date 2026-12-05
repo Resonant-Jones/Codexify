@@ -45,7 +45,15 @@ struct ScoutEndpointConnectivityResult {
 
 struct ScoutEndpointConnectivityProbe {
 
-    static func probe(endpoint: ScoutEndpointProfile, apiKey: String? = nil, session: URLSession = .scoutAuthenticated) async -> ScoutEndpointConnectivityResult {
+    static func probe(
+        endpoint: ScoutEndpointProfile,
+        apiKey: String? = nil,
+        session: URLSession = .scoutAuthenticated,
+        prepareRequest: (inout URLRequest, ScoutEndpointProfile, String?) async throws -> Void = { request, endpoint, apiKey in
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+        }
+    ) async -> ScoutEndpointConnectivityResult {
+        let isAirAccount = ScoutAirAccountConfiguration.isAir(endpoint) && endpoint.authenticationMode == .remoteSession
         var urlString = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !urlString.isEmpty else {
@@ -62,13 +70,16 @@ struct ScoutEndpointConnectivityProbe {
         if urlString.hasSuffix("/") {
             urlString = String(urlString.dropLast())
         }
-        urlString += "/health"
+        // Air account connections qualify a scoped read through the same route as the sidebar.
+        urlString += isAirAccount ? "/api/chat/threads?limit=1" : "/health"
 
         guard let url = URL(string: urlString), let scheme = url.scheme, !scheme.isEmpty, url.host != nil else {
             return ScoutEndpointConnectivityResult(
                 validationState: .invalidConfiguration,
                 authenticationState: endpoint.authenticationState,
-                message: "Malformed health-check URL. Check the base URL.",
+                message: isAirAccount
+                    ? "Malformed Air connection-test URL. Check the base URL."
+                    : "Malformed health-check URL. Check the base URL.",
                 connectedAt: nil,
                 snapshot: nil,
                 latencyMilliseconds: nil
@@ -80,10 +91,14 @@ struct ScoutEndpointConnectivityProbe {
         request.timeoutInterval = 5
 
         let requestStart = Date()
+        let accountGeneration = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await prepareRequest(&request, endpoint, apiKey)
             let (data, response) = try await session.data(for: request)
+            if isAirAccount && UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") != accountGeneration {
+                throw ScoutRequestAuthenticationError.wrongConnection
+            }
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)
             }
@@ -104,6 +119,29 @@ struct ScoutEndpointConnectivityProbe {
 
             switch statusCode {
             case 200..<300:
+                if isAirAccount {
+                    guard httpResponse.url == url,
+                          let result = try? JSONDecoder().decode(ScoutChatThreadsResponse.self, from: data),
+                          result.ok == true, result.threads != nil else {
+                        return ScoutEndpointConnectivityResult(
+                            validationState: .unreachable,
+                            authenticationState: .unconfigured,
+                            message: "Air responded without a valid Guardian thread response.",
+                            connectedAt: nil,
+                            snapshot: nil,
+                            latencyMilliseconds: latencyMs
+                        )
+                    }
+
+                    return ScoutEndpointConnectivityResult(
+                        validationState: .reachable,
+                        authenticationState: .authenticated,
+                        message: "Air is connected. Your Guardian account can read threads.",
+                        connectedAt: Date(),
+                        snapshot: nil,
+                        latencyMilliseconds: latencyMs
+                    )
+                }
                 guard let healthResponse = try? JSONDecoder().decode(GuardianHealthResponse.self, from: data),
                       healthResponse.isVerifiedGuardian else {
                     return ScoutEndpointConnectivityResult(
@@ -128,7 +166,9 @@ struct ScoutEndpointConnectivityProbe {
                 return ScoutEndpointConnectivityResult(
                     validationState: .unreachable,
                     authenticationState: .authRequired,
-                    message: "Endpoint requires authentication (HTTP \(statusCode)); Guardian identity was not verified.",
+                    message: isAirAccount
+                        ? "Air requires authentication (HTTP \(statusCode)). Check hosted ingress and Guardian sign-in."
+                        : "Endpoint requires authentication (HTTP \(statusCode)); Guardian identity was not verified.",
                     connectedAt: nil,
                     snapshot: nil,
                     latencyMilliseconds: latencyMs
@@ -144,9 +184,11 @@ struct ScoutEndpointConnectivityProbe {
                 )
             }
         } catch let error as ScoutRequestAuthenticationError {
+            let authRequired = isAirAccount
+                && [.sessionRequired, .expiredSession, .invalidSession, .ingressRequired].contains(error)
             return ScoutEndpointConnectivityResult(
-                validationState: .invalidConfiguration,
-                authenticationState: .unconfigured,
+                validationState: authRequired ? .unconfigured : .invalidConfiguration,
+                authenticationState: authRequired ? .authRequired : .unconfigured,
                 message: error.localizedDescription,
                 connectedAt: nil,
                 snapshot: nil,

@@ -18,11 +18,13 @@ private struct ThreadNav {
 private let ScoutThreadRenamedNotification = Notification.Name("ScoutThreadRenamedNotification")
 
 struct GuardianChatView: View {
+    var greetingRevision = 0
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
     @AppStorage("scout.accountSessionGeneration") private var accountGeneration = 0
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scoutAccentTheme) private var accentTheme
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var searchFocused: Bool
     @State private var selectedThread: ThreadNav?
     @State private var selectedRoute: ScoutAppRoute = .guardian
@@ -31,41 +33,53 @@ struct GuardianChatView: View {
     @State private var isSidebarOpen = false
     @State private var isNavigationExpanded = false
     @AccessibilityFocusState private var historyButtonFocused: Bool
-    @AccessibilityFocusState private var sidebarCloseFocused: Bool
+    @AccessibilityFocusState private var sidebarTitleFocused: Bool
     @StateObject private var conversation = ScoutConversationState()
     @StateObject private var composer = ScoutComposerFlow()
-    @StateObject private var shortcutRouter = ScoutShortcutRouter.shared
-    @State private var shortcutConflict: ScoutShortcutRouter.Request?
-    @State private var showShortcutConflict = false
-    @State private var shortcutError: String?
-    @State private var shortcutProjectName: String?
-    @State private var shortcutLibraryItem: ScoutLibraryReference?
+    @StateObject private var modelSelection = ScoutModelSelectionState()
     @State private var threads: [ScoutChatThreadSummary]?
     @State private var projects: [ScoutProject]?
-    @State private var selectedProjectID: Int?
+    @State private var projectSelection = ScoutProjectSelection()
     @State private var sidebarTab = 0
     @State private var searchText = ""
     @State private var source = "all"
     @State private var projectsError: String?
     @State private var showNewProject = false
     @State private var newProjectName = ""
+    @State private var projectIconInput = ""
+    @State private var projectEditor: ScoutProjectEditorSession?
+    @State private var projectWriteRevision = 0
     @State private var projectCreateError: String?
     @State private var isCreatingProject = false
+    @State private var showProjectPicker = false
+    @State private var confirmGuardianHome = false
     @State private var message: String?
     @State private var keychainError: String?
     @State private var isLoading = false
-    @State private var isNewThread = false
     @State private var draftID = UUID()
-    @State private var draftProjectID: Int?
+    @State private var draftFocusRequest: UUID?
+    @State private var welcomeName: String?
+    @State private var previousVisit: Date?
+    @State private var welcomeDate = Date()
 
     private let keychainStore = ScoutKeychainStore()
 
+    private var airReadOnly: Bool {
+        guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return false }
+        return ScoutAirAccountConfiguration.isAir(profile) && profile.authenticationMode == .remoteSession
+    }
+
     var body: some View {
         GeometryReader { geometry in
+            let usesWidePadLayout = UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 700
+            let workspaceInset = usesWidePadLayout ? ScoutVisualStyle.inset * 1.5 : 0
+            let showsTranscript = selectedRoute == .guardian && selectedThread != nil
             ZStack(alignment: .leading) {
                 NavigationStack(path: $navigationPath) {
                     workspaceContent
-                        .modifier(ScoutAdaptiveContentFrame(availableWidth: geometry.size.width))
+                        .padding([.horizontal, .bottom], workspaceInset)
+                        .padding(.top, showsTranscript ? 0 : workspaceInset)
+                        .safeAreaPadding(.top, showsTranscript ? workspaceInset : 0)
                         .modifier(ScoutCanvas())
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbarBackground(.hidden, for: .navigationBar)
@@ -74,7 +88,9 @@ struct GuardianChatView: View {
                                 Button("Show sidebar", systemImage: "sidebar.left") { openSidebar() }
                                     .accessibilityFocused($historyButtonFocused)
                             }
-                            ScoutAuxiliaryMenu()
+                            if !showsTranscript {
+                                ToolbarItem(placement: .topBarTrailing) { ScoutAuxiliaryMenu() }
+                            }
                         }
                         .navigationDestination(for: TaskNav.self) { nav in
                             TaskEventsView(taskId: nav.taskId, threadId: nav.threadId, conversation: conversation)
@@ -82,18 +98,33 @@ struct GuardianChatView: View {
                         .navigationDestination(for: DocumentDetailNav.self) { nav in
                             DocumentDetailView(documentId: nav.documentId)
                         }
-                        .sheet(isPresented: $showNewProject) {
+                        .sheet(isPresented: $showNewProject, onDismiss: {
+                            projectIconInput = ""
+                            projectCreateError = nil
+                        }) {
                             NavigationStack {
                                 Form {
                                     TextField("Project name", text: $newProjectName)
+                                        .disabled(isCreatingProject)
+                                    Section {
+                                        TextField("Project icon", text: $projectIconInput, prompt: Text("📁"))
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                            .disabled(isCreatingProject)
+                                    } footer: {
+                                        Text("Enter one emoji, or leave this blank to use the default folder.")
+                                    }
                                     if let error = projectCreateError { Text(error).foregroundStyle(.red) }
                                     Button("Create") { Task { await createProject() } }
-                                        .disabled(newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingProject)
+                                        .disabled(isCreatingProject ||
+                                            newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                     Button("Cancel", role: .cancel) {
                                         showNewProject = false; projectCreateError = nil
                                     }
+                                    .disabled(isCreatingProject)
                                 }.navigationTitle("New Project")
                             }
+                            .interactiveDismissDisabled(isCreatingProject)
                         }
                 }
                 .allowsHitTesting(!isSidebarOpen)
@@ -105,50 +136,50 @@ struct GuardianChatView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { closeSidebar() }
                         .accessibilityHidden(true)
-                    historyPanel
-                        .frame(width: min(360, geometry.size.width * 0.9))
-                        .frame(maxHeight: .infinity)
+                    historyPanel(bottomInset: geometry.safeAreaInsets.bottom)
+                        .frame(width: min(330, geometry.size.width * 0.82) - ScoutVisualStyle.inset / 2)
+                        .frame(height: geometry.size.height + geometry.safeAreaInsets.bottom - ScoutVisualStyle.inset / 2,
+                               alignment: .top)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background {
+                            GeometryReader { panel in
+                                // Extend only the surface; content retains its safe-area layout.
+                                let padding = ScoutVisualStyle.inset / 2
+                                ScoutDrawerSurface()
+                                    .frame(width: panel.size.width + padding,
+                                           height: panel.size.height + geometry.safeAreaInsets.top
+                                               + padding)
+                                    .offset(x: -padding, y: -geometry.safeAreaInsets.top - padding)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .padding(ScoutVisualStyle.inset / 2)
+                        .frame(height: geometry.size.height, alignment: .top)
                         .simultaneousGesture(sidebarDismissGesture)
                 }
             }
             .simultaneousGesture(sidebarOpenGesture)
         }
         .task { await loadThreads() }
-        .task(id: shortcutRouter.pending?.id) { handleShortcut() }
-        .sheet(item: $shortcutLibraryItem) { reference in
-            if let context = try? ScoutThreadActionContext.selected(), context.scope == reference.scope {
-                switch reference.item {
-                case .resource(let resource):
-                    ScoutLibraryPreview(resource: resource, service: context.library())
-                case .widget(let widget):
-                    ScoutSavedWidgetLaunch(widget: widget, service: ScoutSavedWidgets(transport: context.library()))
-                }
-            } else {
-                ContentUnavailableView("Library item unavailable", systemImage: "books.vertical")
-            }
-        }
-        .onChange(of: composer.phase) { _, _ in handleShortcut() }
-        .alert("Replace your current draft?", isPresented: $showShortcutConflict, presenting: shortcutConflict) { request in
-            Button("Keep Current Draft", role: .cancel) { shortcutConflict = nil; handleShortcut() }
-            Button("Replace Draft", role: .destructive) {
-                shortcutConflict = nil
-                applyShortcut(request)
-                handleShortcut()
-            }
-        } message: { _ in
-            Text("The shortcut will open a different destination or fill the composer with new text.")
+        .task(id: GreetingRefresh(phase: scenePhase, revision: greetingRevision)) {
+            if scenePhase == .active { await loadWelcome() }
         }
         .onReceive(NotificationCenter.default.publisher(for: ScoutThreadRenamedNotification)) { _ in
             Task { await loadThreads() }
         }
         .onChange(of: sidebarTab) { _, _ in searchText = "" }
-        .alert("Unable to Open Shortcut", isPresented: Binding(
-            get: { shortcutError != nil }, set: { if !$0 { shortcutError = nil } }
-        )) {
-            Button("OK") { shortcutError = nil }
+        .sheet(isPresented: $showProjectPicker) { draftProjectPicker }
+        .sheet(item: $projectEditor) { editor in
+            ScoutProjectEditorView(editor: editor) { edit in
+                await saveProjectEdit(edit, in: editor)
+            }
+        }
+        .confirmationDialog("Start a new General thread?", isPresented: $confirmGuardianHome,
+                            titleVisibility: .visible) {
+            Button("Discard Draft and Go Home", role: .destructive) { openGuardianHome() }
+            Button("Cancel", role: .cancel) { }
         } message: {
-            Text(shortcutError ?? "")
+            Text("Your unsent message will be discarded.")
         }
     }
 
@@ -178,39 +209,38 @@ struct GuardianChatView: View {
 
     @ViewBuilder
     private var conversationPane: some View {
-        if isNewThread {
+        if let thread = selectedThread {
+            let project = ScoutProject.forConversation(threadID: thread.id, threads: threads, projects: projects)
+            ThreadMessagesView(threadId: thread.id, threadTitle: thread.title, project: project, conversation: conversation,
+                composer: composer, isActive: selectedRoute == .guardian,
+                modelSelection: modelSelection, airReadOnly: airReadOnly,
+                modelScope: airReadOnly ? nil : modelScope(for: thread.id),
+                isSelectedThread: { selectedThread?.id == thread.id && selectedRoute == .guardian })
+                .id(thread.id)
+        } else if airReadOnly {
+            ContentUnavailableView("Select an Air thread", systemImage: "bubble.left.and.bubble.right",
+                description: Text("Open the sidebar to read your conversations."))
+        } else {
             let selectedDraftID = draftID
-            DraftThreadView(projectID: draftProjectID,
-                projectName: projects?.first(where: { $0.id == draftProjectID })?.name ?? shortcutProjectName ?? "General",
-                composer: composer,
-                isDraftCurrent: { isNewThread && draftID == selectedDraftID },
+            DraftThreadView(draftID: selectedDraftID, projectName: draftProjectName,
+                captureProject: { projectSelection.captureDraftSubmission(in: projects) },
+                greeting: ScoutWelcome.greeting(name: welcomeName, previousVisit: previousVisit, now: welcomeDate),
+                focusRequest: draftFocusRequest, composer: composer, modelSelection: modelSelection,
+                isActive: selectedRoute == .guardian,
+                canSelectProject: projects != nil && !composer.isWorking,
+                chooseProject: {
+                    guard selectedThread == nil, draftID == selectedDraftID, selectedRoute == .guardian else { return }
+                    showProjectPicker = true
+                },
+                isDraftCurrent: { selectedThread == nil && draftID == selectedDraftID },
                 onCreated: { id, title in
                     openCreatedThread(id, title: title, draftID: selectedDraftID)
                 })
                 .id(selectedDraftID)
-        } else if let thread = selectedThread {
-            ThreadMessagesView(threadId: thread.id, threadTitle: thread.title, conversation: conversation,
-                               composer: composer, isActive: selectedRoute == .guardian)
-                .id(thread.id)
-        } else {
-            ContentUnavailableView {
-                Label("Choose a conversation", systemImage: "bubble.left.and.bubble.right")
-            } description: {
-                Text("Select a thread from your conversation history.")
-            } actions: {
-                Button("Show conversations") { openSidebar() }
-                    .buttonStyle(.bordered)
-
-                if !storedProfileData.isEmpty {
-                    Button("New Thread") { startNewThread() }
-                        .buttonStyle(.bordered)
-                        .disabled(projects == nil || isLoading)
-                }
-            }
         }
     }
 
-    private var historyPanel: some View {
+    private func historyPanel(bottomInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             sidebarHeader
             Divider().padding(.horizontal, ScoutVisualStyle.inset)
@@ -240,7 +270,7 @@ struct GuardianChatView: View {
                     .overlay(searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color(uiColor: .separator)))
                     if !storedProfileData.isEmpty || sidebarTab == 0 {
                         HStack(spacing: ScoutVisualStyle.inset / 2) {
-                            if !storedProfileData.isEmpty {
+                            if !storedProfileData.isEmpty && !airReadOnly {
                                 Button("New Thread", systemImage: "square.and.pencil") {
                                     startNewThread()
                                 }
@@ -275,10 +305,10 @@ struct GuardianChatView: View {
                     if storedProfileData.isEmpty {
                         Text("Set up a connection in Settings to load conversations.").font(.subheadline).foregroundStyle(.secondary)
                     } else if sidebarTab == 0, let threads {
-                        let visible =
-                            projects == nil
-                            ? ScoutSidebarThreadFilter.withoutProjects(threads, source: source, searchText: searchText)
-                            : visibleThreads(threads)
+                        let visible = projects.map {
+                            ScoutSidebarThreadFilter.inProject(threads, projectID: projectSelection.sidebarProjectID,
+                                projects: $0, source: source, searchText: searchText)
+                        } ?? ScoutSidebarThreadFilter.withoutProjects(threads, source: source, searchText: searchText)
                         if projects == nil {
                             Text("Showing threads without project grouping because projects could not be loaded.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -302,35 +332,36 @@ struct GuardianChatView: View {
                             let visible = projects.filter { $0.archived_at == nil && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
                             if visible.isEmpty && !isLoading { Text("No matching projects.").foregroundStyle(.secondary) }
                             ForEach(visible) { project in
-                                Button {
-                                    selectProject(project.id); searchText = ""; sidebarTab = 0
-                                } label: {
-                                    HStack {
-                                        Label(project.name, systemImage: "folder"); Spacer(); if project.id == selectedProjectID { Image(systemName: "checkmark") }
-                                    }
-                                }
-                                .disabled(isNewThread && composer.isWorking)
+                                sidebarProjectTile(project)
                             }
                         }
-                        Button {
-                            closeSidebar()
-                            showNewProject = true
-                        } label: {
-                            Label("New Project", systemImage: "plus.circle")
-                        }.disabled(isLoading || (isNewThread && composer.isWorking))
+                        if !airReadOnly {
+                            Button {
+                                closeSidebar()
+                                showNewProject = true
+                            } label: {
+                                Label("New Project", systemImage: "plus.circle")
+                                    .font(.body.weight(.semibold))
+                                    .padding(.horizontal, ScoutVisualStyle.inset)
+                                    .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum + ScoutVisualStyle.inset,
+                                           alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }.disabled(isLoading || (selectedThread == nil && composer.isWorking))
+                                .buttonStyle(.plain)
+                        }
                     }
                 }
-                .padding(ScoutVisualStyle.inset)
+                .padding(.vertical, ScoutVisualStyle.inset)
+                .padding(.leading, 2)
+                .padding(.trailing, 8)
             }
-        }
-        .background {
-            ScoutFrameSurface(subtleOutline: true)
+            .contentMargins(.bottom, bottomInset, for: .scrollContent)
         }
         .clipShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Application navigation and conversations")
         .accessibilityAction(.escape) { closeSidebar() }
-        .onAppear { sidebarCloseFocused = true }
+        .onAppear { sidebarTitleFocused = true }
     }
 
     private var sidebarHeader: some View {
@@ -338,21 +369,20 @@ struct GuardianChatView: View {
             Button {
                 isNavigationExpanded.toggle()
             } label: {
-                Image("CodexifyMark")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 28, height: 28)
-                    .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-                    .contentShape(Rectangle())
+                HStack(spacing: ScoutVisualStyle.inset / 2) {
+                    Text("Codexify")
+                        .font(.title.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, ScoutVisualStyle.inset / 2)
+                .frame(minHeight: ScoutVisualStyle.controlMinimum)
+                .contentShape(Rectangle())
             }
-            .accessibilityLabel(isNavigationExpanded ? "Collapse application navigation" : "Expand application navigation")
+            .accessibilityLabel(isNavigationExpanded ? "Codexify, collapse application navigation" : "Codexify, expand application navigation")
             .accessibilityValue(isNavigationExpanded ? "Expanded" : "Collapsed")
+            .accessibilityFocused($sidebarTitleFocused)
+            .accessibilityAction(named: Text("Close sidebar")) { closeSidebar() }
             Spacer()
-            Button("Close sidebar", systemImage: "xmark") { closeSidebar() }
-                .labelStyle(.iconOnly)
-                .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-                .accessibilityFocused($sidebarCloseFocused)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, ScoutVisualStyle.inset)
@@ -364,33 +394,51 @@ struct GuardianChatView: View {
         VStack(alignment: .leading, spacing: ScoutVisualStyle.inset / 2) {
             ForEach(ScoutAppRoute.allCases) { route in
                 Button {
-                    visitedRoutes.insert(route)
-                    if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-                    selectedRoute = route
-                    closeSidebar()
+                    if route == .guardian && !airReadOnly {
+                        requestGuardianHome()
+                    } else {
+                        visitedRoutes.insert(route)
+                        if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+                        selectedRoute = route
+                        closeSidebar()
+                    }
                 } label: {
-                    Text(route.title)
+                    HStack(spacing: ScoutVisualStyle.inset / 2) {
+                        Image(systemName: route.systemImage)
+                            .frame(width: ScoutVisualStyle.inset * 1.5)
+                            .accessibilityHidden(true)
+                        Text(route.title)
+                    }
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
                         .padding(.horizontal, ScoutVisualStyle.inset)
-                        .background {
-                            if selectedRoute == route {
-                                RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
-                                    .fill(accentTheme.tint.opacity(0.24))
-                            }
-                        }
+                        .modifier(ScoutAccentSelection(
+                            shape: RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous),
+                            selected: selectedRoute == route
+                        ))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(route == .guardian && composer.isWorking)
+                .accessibilityHint(route == .guardian && !airReadOnly ? "Home. Starts a new thread in General." : "")
                 .accessibilityAddTraits(selectedRoute == route ? .isSelected : [])
             }
             Divider()
-            Button("Settings") {
+            Button {
                 closeSidebar()
                 openAuxiliary(.settings)
+            } label: {
+                HStack(spacing: ScoutVisualStyle.inset / 2) {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(width: ScoutVisualStyle.inset * 1.5)
+                        .accessibilityHidden(true)
+                    Text("Settings")
+                }
+                .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
+                .padding(.horizontal, ScoutVisualStyle.inset)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
-            .padding(.horizontal, ScoutVisualStyle.inset)
+            .buttonStyle(.plain)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Application destinations")
@@ -416,13 +464,15 @@ struct GuardianChatView: View {
 
     private var sidebarProjectMenu: some View {
         Menu {
-            Button("General") { selectProject(generalProject?.id) }
-            ForEach((projects ?? []).filter { !$0.isGeneral && $0.archived_at == nil }) { project in
-                Button(project.name) { selectProject(project.id) }
+            if let generalProject {
+                Button(generalProject.name) { projectSelection.selectSidebarProject(generalProject.id) }
+            }
+            ForEach((projects ?? []).filter { $0.id != generalProject?.id && $0.archived_at == nil }) { project in
+                Button(project.name) { projectSelection.selectSidebarProject(project.id) }
             }
         } label: {
             HStack(spacing: ScoutVisualStyle.inset / 2) {
-                Text(selectedProjectName)
+                Text(sidebarProjectName)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
@@ -434,8 +484,111 @@ struct GuardianChatView: View {
         }
         .menuIndicator(.hidden)
         .accessibilityLabel("Project")
-        .accessibilityValue(Text(selectedProjectName))
-        .disabled(projects == nil || (isNewThread && composer.isWorking))
+        .accessibilityValue(Text(sidebarProjectName))
+        .disabled(projects == nil)
+    }
+
+    @ViewBuilder
+    private func sidebarProjectTile(_ project: ScoutProject) -> some View {
+        let selected = project.id == projectSelection.sidebarProjectID
+        let select = {
+            projectSelection.selectSidebarProject(project.id)
+            searchText = ""
+            sidebarTab = 0
+        }
+        if airReadOnly {
+            projectTile(project, selected: selected)
+                .onTapGesture(perform: select)
+                .focusable(interactions: .activate)
+                .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                    select()
+                    return .handled
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: project.name))
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { select() }
+        } else {
+            let edit = { openProjectEditor(project) }
+            projectTile(project, selected: selected)
+                .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { gesture in
+                    switch gesture {
+                    case .first(true): edit()
+                    case .second: select()
+                    case .first(false): break
+                    }
+                })
+                .focusable(interactions: .activate)
+                .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                    if press.key == .return, press.modifiers == .shift {
+                        edit()
+                    } else if press.modifiers.isEmpty {
+                        select()
+                    } else {
+                        return .ignored
+                    }
+                    return .handled
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: project.name))
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { select() }
+                .accessibilityAction(named: Text("Edit Project")) { edit() }
+        }
+    }
+
+    private func projectTile(_ project: ScoutProject, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
+        return HStack(spacing: ScoutVisualStyle.inset) {
+            if let icon = project.icon, !icon.isEmpty {
+                Text(verbatim: icon).accessibilityHidden(true)
+            } else {
+                Image(systemName: "folder").accessibilityHidden(true)
+            }
+            Text(verbatim: project.name).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+        }
+        .font(.body.weight(.semibold))
+        .padding(.horizontal, ScoutVisualStyle.inset)
+        .padding(.vertical, ScoutVisualStyle.inset / 2)
+        .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum + ScoutVisualStyle.inset,
+               alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: shape)
+        .modifier(ScoutAccentSelection(shape: shape, selected: selected))
+        .contentShape(Rectangle())
+    }
+
+    private var draftProjectPicker: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: ScoutVisualStyle.inset / 2) {
+                    ForEach((projects ?? []).filter { $0.archived_at == nil }) { project in
+                        let selected = project.id == projectSelection.draftProject(in: projects)?.id
+                        Button {
+                            guard selectedThread == nil, selectedRoute == .guardian, !composer.isWorking else { return }
+                            projectSelection.selectDraftProject(project.id)
+                            showProjectPicker = false
+                        } label: {
+                            projectTile(project, selected: selected)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .disabled(composer.isWorking)
+                    }
+                }
+                .padding(ScoutVisualStyle.inset)
+            }
+            .navigationTitle("Choose Project")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { showProjectPicker = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     @ViewBuilder
@@ -481,9 +634,8 @@ struct GuardianChatView: View {
                     Text(title).font(.caption.weight(.semibold))
                 }
             }
-            .foregroundStyle(selected ? accentTheme.textOnTint : Color.primary)
             .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-            .background { if selected { Capsule().fill(accentTheme.tint) } }
+            .modifier(ScoutAccentSelection(shape: Capsule(), selected: selected))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -495,11 +647,8 @@ struct GuardianChatView: View {
         let selected = sidebarTab == value
         return Button(title) { sidebarTab = value }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selected ? accentTheme.textOnTint : Color.primary)
             .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
-            .background {
-                if selected { Capsule().fill(accentTheme.tint) }
-            }
+            .modifier(ScoutAccentSelection(shape: Capsule(), selected: selected))
             .contentShape(Capsule())
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -539,81 +688,14 @@ struct GuardianChatView: View {
         historyButtonFocused = true
     }
 
-    private func handleShortcut() {
-        guard shortcutConflict == nil, !composer.isWorking,
-              let id = shortcutRouter.pending?.id, let request = shortcutRouter.take(id) else { return }
-        guard request.scope == (try? ScoutThreadActionContext.selected().scope) else {
-            shortcutError = "The Scout account or connection changed. Run the shortcut again on the selected connection."
-            return
-        }
-
-        if !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            switch request.destination {
-            case .thread(let thread) where !isNewThread && selectedThread?.id == thread.threadID:
-                break
-            case .library:
-                break
-            default:
-                shortcutConflict = request
-                showShortcutConflict = true
-                return
-            }
-        }
-        applyShortcut(request)
-    }
-
-    private func applyShortcut(_ request: ScoutShortcutRouter.Request) {
-        guard let context = try? ScoutThreadActionContext.selected(), request.scope == context.scope else {
-            shortcutError = "The Scout account or connection changed. Run the shortcut again on the selected connection."
-            return
-        }
-
-        switch request.destination {
-        case .thread(let thread):
-            selectThread(thread.threadID, title: thread.title)
-        case .project(let project):
-            composer.select(nil)
-            selectedThread = nil
-            isNewThread = false
-            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-            selectProject(project.project.id)
-            shortcutProjectName = project.project.name
-            selectedRoute = .guardian
-            sidebarTab = 0
-            searchText = ""
-            openSidebar()
-        case .library(let reference):
-            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-            visitedRoutes.insert(.library)
-            selectedRoute = .library
-            if isSidebarOpen { closeSidebar() }
-            shortcutLibraryItem = reference
-        case .draft(let text, let thread, let project):
-            if let thread {
-                selectThread(thread.threadID, title: thread.title)
-                composer.select(.init(connection: .init(endpoint: context.endpoint), threadID: thread.threadID,
-                                      accountGeneration: accountGeneration))
-            } else {
-                isNewThread = false
-                selectProject(project?.project.id ?? generalProject?.id)
-                startNewThread()
-                shortcutProjectName = project?.project.name
-                composer.select(.init(connection: .init(endpoint: context.endpoint), threadID: nil,
-                                      accountGeneration: accountGeneration))
-            }
-            composer.draft = text
-        }
-    }
-
     private func selectThread(_ id: Int, title: String?) {
         if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-        if isNewThread || selectedThread?.id != id {
+        if selectedThread?.id != id {
             composer.select(nil)
-            isNewThread = false
             if let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) {
                 conversation.select(.init(endpoint: profile, threadID: id))
             }
-            selectedThread = ThreadNav(id: id, title: title)
+            setSelectedThread(ThreadNav(id: id, title: title))
         }
         selectedRoute = .guardian
         if isSidebarOpen { closeSidebar() }
@@ -621,49 +703,101 @@ struct GuardianChatView: View {
 
     private func startNewThread() {
         if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-        if !isNewThread {
+        if selectedThread != nil {
             composer.select(nil)
-            selectedThread = nil
-            draftID = UUID()
-            draftProjectID = selectedProjectID
-            shortcutProjectName = nil
-            isNewThread = true
+            setSelectedThread(nil)
+            beginDraft()
         }
+        draftFocusRequest = UUID()
         selectedRoute = .guardian
         if isSidebarOpen { closeSidebar() }
     }
 
-    private func selectProject(_ id: Int?) {
-        if selectedProjectID != id { shortcutProjectName = nil }
-        selectedProjectID = id
-        if isNewThread {
-            draftProjectID = id
+    private func requestGuardianHome() {
+        guard !composer.isWorking else { return }
+        if !composer.draft.isEmpty {
+            confirmGuardianHome = true
+        } else {
+            openGuardianHome()
         }
+    }
+
+    private func openGuardianHome() {
+        guard !composer.isWorking else { return }
+        if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+        composer.select(nil)
+        composer.draft = ""
+        setSelectedThread(nil)
+        projectSelection.selectSidebarProject(generalProject?.id)
+        beginDraft()
+        draftFocusRequest = nil
+        source = "all"
+        searchText = ""
+        sidebarTab = 0
+        selectedRoute = .guardian
+        closeSidebar()
+    }
+
+    private func beginDraft() {
+        draftID = UUID()
+        projectSelection.beginDraft(in: projects)
+    }
+
+    private func modelScope(for threadID: Int?) -> ScoutModelSelectionScope? {
+        guard let threadID,
+              let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return nil }
+        return .init(composerScope: .init(connection: .init(endpoint: profile), threadID: threadID,
+                                          accountGeneration: accountGeneration))
+    }
+
+    private func setSelectedThread(_ thread: ThreadNav?) {
+        modelSelection.activate(modelScope(for: thread?.id))
+        selectedThread = thread
     }
 
     private func openCreatedThread(_ id: Int, title: String?, draftID: UUID) {
-        guard isNewThread, self.draftID == draftID,
+        guard selectedThread == nil, self.draftID == draftID,
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         conversation.select(.init(endpoint: profile, threadID: id))
-        selectedThread = ThreadNav(id: id, title: title)
-        isNewThread = false
+        setSelectedThread(ThreadNav(id: id, title: title))
         Task { await loadThreads() }
     }
 
-    private var generalProject: ScoutProject? { projects?.first { $0.isGeneral && $0.archived_at == nil } }
-    private var selectedProjectName: String {
-        projects?.first { $0.id == selectedProjectID }?.name ?? shortcutProjectName ?? "General"
+    private struct GreetingRefresh: Equatable {
+        let phase: ScenePhase
+        let revision: Int
     }
 
-    private func visibleThreads(_ rows: [ScoutChatThreadSummary]) -> [ScoutChatThreadSummary] {
-        let knownIDs = Set((projects ?? []).map(\.id))
-        let generalID = generalProject?.id
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return rows.filter { thread in
-            let bucket = thread.project_id.flatMap { knownIDs.contains($0) ? $0 : nil } ?? generalID
-            return thread.archived_at == nil && bucket == selectedProjectID && (source == "all" || thread.origin_system == source) &&
-                (query.isEmpty || (thread.title ?? "Untitled").localizedCaseInsensitiveContains(query))
-        }
+    private func loadWelcome() async {
+        let now = Date()
+        welcomeDate = now
+        guard let context = try? ScoutThreadActionContext.selected(),
+              context.endpoint.authenticationMode == .remoteSession else { return }
+
+        // The existing scope binds the visit dates to this connection and Guardian account.
+        let key = "scout.welcome.visits." + context.scope
+        let defaults = UserDefaults.standard
+        var visits = defaults.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode(ScoutWelcome.Visits.self, from: $0) } ?? ScoutWelcome.Visits()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        visits.record(now, calendar: calendar)
+        if let encoded = try? JSONEncoder().encode(visits) { defaults.set(encoded, forKey: key) }
+        previousVisit = visits.previous
+
+        guard let profile = try? await ScoutWelcome.ProfileService().read(for: context), !Task.isCancelled,
+              let current = try? ScoutThreadActionContext.selected(), context.isCurrent(current) else { return }
+        welcomeName = profile.name
+    }
+
+    private var generalProject: ScoutProject? { ScoutProject.sidebarDefault(in: projects) }
+    private var sidebarProjectName: String {
+        ScoutProject.active(projectSelection.sidebarProjectID, in: projects)?.name ?? "Project unavailable"
+    }
+
+    private var draftProjectName: String {
+        projectSelection.draftProject(in: projects)?.name
+            ?? (projectSelection.draftProjectID == nil ? "Guardian default" : "Project unavailable")
     }
 
     private func loadThreads() async {
@@ -672,6 +806,8 @@ struct GuardianChatView: View {
         defer { isLoading = false }
         keychainError = nil; message = nil; projectsError = nil
         let profileData = storedProfileData
+        let generation = accountGeneration
+        let writeRevision = projectWriteRevision
         guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: profileData) else {
             message = "Could not load saved endpoint profile."; return
         }
@@ -689,49 +825,210 @@ struct GuardianChatView: View {
             guard result.hasMore == true, !page.isEmpty else { break }
             offset += page.count
         }
-        guard !Task.isCancelled, storedProfileData == profileData else { return }
-        if let fetched = projectResult.projects {
-            var seenGeneral = false
-            let loaded = fetched.filter { project in
-                guard project.isGeneral else { return true }
-                if seenGeneral { return false }
-                seenGeneral = true; return true
-            }
-            projects = loaded
-            if selectedProjectID == nil || (shortcutProjectName == nil &&
-                !loaded.contains(where: { $0.id == selectedProjectID && $0.archived_at == nil })) {
-                selectProject(loaded.first(where: { $0.isGeneral && $0.archived_at == nil })?.id)
-            }
-        } else { projectsError = projectResult.message }
+        guard !Task.isCancelled, storedProfileData == profileData, accountGeneration == generation else { return }
+        if writeRevision == projectWriteRevision {
+            if let loaded = projectResult.projects {
+                projects = loaded
+                projectSelection.reconcileSidebar(in: loaded)
+                projectSelection.resolveDraftDefaultIfNeeded(in: loaded)
+            } else { projectsError = projectResult.message }
+        }
         if let error = threadError { message = error } else { threads = allThreads }
     }
 
     private func createProject() async {
         let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
+        let input = projectIconInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let icon = input.isEmpty ? nil : input
+        let profileData = storedProfileData
+        let generation = accountGeneration
+        guard !airReadOnly, !isCreatingProject, projectEditor == nil, !name.isEmpty,
+              let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: profileData) else { return }
         isCreatingProject = true
         defer { isCreatingProject = false }
         projectCreateError = nil
         let apiKey: String?
         do { apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil }
         catch { projectCreateError = "Could not load API key from Keychain."; return }
-        let result = await ScoutProjectsService.request(endpoint: profile, apiKey: apiKey, name: name)
-        if let project = result.projects?.first {
-            showNewProject = false; newProjectName = ""
-            projects = (projects ?? []).filter { $0.id != project.id } + [project]
-            selectProject(project.id); sidebarTab = 0; searchText = ""
-            await loadThreads()
-        } else { projectCreateError = result.message }
+
+        let result = await ScoutProjectsService.request(endpoint: profile, apiKey: apiKey, name: name, icon: icon)
+        guard !Task.isCancelled, storedProfileData == profileData, accountGeneration == generation else { return }
+        guard let project = result.projects?.first else {
+            projectCreateError = result.message
+            return
+        }
+        projectWriteRevision += 1
+        showNewProject = false
+        newProjectName = ""
+        projects = (projects ?? []).filter { $0.id != project.id } + [project]
+        projectSelection.selectSidebarProject(project.id)
+        sidebarTab = 0
+        searchText = ""
+        await loadThreads()
+        if let warning = result.message, storedProfileData == profileData, accountGeneration == generation {
+            projectsError = warning
+        }
     }
 
+    private func openProjectEditor(_ project: ScoutProject) {
+        guard !airReadOnly, isSidebarOpen, sidebarTab == 1, !showNewProject, !isCreatingProject,
+              projectEditor == nil, let current = ScoutProject.active(project.id, in: projects) else { return }
+        projectEditor = ScoutProjectEditorSession(project: current,
+            canEditIcon: current.system_role == nil && current.id != generalProject?.id,
+            profileData: storedProfileData, accountGeneration: accountGeneration)
+    }
+
+    private func saveProjectEdit(_ edit: ScoutProjectEdit, in editor: ScoutProjectEditorSession) async -> String? {
+        guard !airReadOnly else { return "Project changes are unavailable for this Air account." }
+        let writeRevision = projectWriteRevision
+        let isCurrent: @MainActor () -> Bool = {
+            projectEditor?.id == editor.id && projectWriteRevision == writeRevision
+                && UserDefaults.standard.data(forKey: "scout.activeEndpointProfile") == editor.profileData
+                && UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == editor.accountGeneration
+        }
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: editor.profileData) else {
+            return "Could not load the saved endpoint profile."
+        }
+        let apiKey: String?
+        do { apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil }
+        catch { return "Could not load API key from Keychain." }
+
+        let result = await ScoutProjectsService.update(edit,
+            endpoint: profile, apiKey: apiKey, isCurrent: isCurrent)
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        guard let saved = result.projects?.first else {
+            return result.message ?? "Could not confirm the Project update."
+        }
+        projectWriteRevision += 1
+        if let index = projects?.firstIndex(where: { $0.id == saved.id }) {
+            projects?[index] = saved
+        } else {
+            projects = (projects ?? []) + [saved]
+        }
+        projectEditor = nil
+        return nil
+    }
+}
+
+private struct ScoutProjectEditorSession: Identifiable {
+    let id = UUID()
+    let project: ScoutProject
+    let canEditIcon: Bool
+    let profileData: Data
+    let accountGeneration: Int
+}
+
+private struct ScoutProjectEditorView: View {
+    let editor: ScoutProjectEditorSession
+    let save: (ScoutProjectEdit) async -> String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var icon: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    init(editor: ScoutProjectEditorSession, save: @escaping (ScoutProjectEdit) async -> String?) {
+        self.editor = editor
+        self.save = save
+        _name = State(initialValue: editor.project.name)
+        _icon = State(initialValue: editor.project.icon ?? "")
+    }
+
+    var body: some View {
+        let edit = ScoutProjectEdit(project: editor.project, name: name, iconInput: editor.canEditIcon ? icon : nil)
+        NavigationStack {
+            Form {
+                TextField("Project name", text: $name)
+                    .disabled(isSaving)
+                if editor.canEditIcon {
+                    Section {
+                        TextField("Project emoji", text: $icon, prompt: Text("📁"))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(isSaving)
+                    } footer: {
+                        Text("Enter one emoji, or leave this blank to use the folder icon.")
+                    }
+                }
+                if isSaving { ProgressView("Saving Project…") }
+                if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+            }
+            .navigationTitle("Edit Project")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard !isSaving else { return }
+                        isSaving = true
+                        errorMessage = nil
+                        Task {
+                            errorMessage = await save(edit)
+                            isSaving = false
+                        }
+                    }
+                    .disabled(isSaving || edit.isEmpty)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSaving)
+    }
+}
+
+private struct ScoutProjectBadge: View {
+    let project: ScoutProject?
+
+    private var name: Text {
+        if let project { Text(verbatim: project.name) }
+        else { Text("Project unavailable") }
+    }
+
+    // Read the full name on the stable menu control, even while the badge fades.
+    var accessibilityProject: Text {
+        if let project { Text("Project: \(project.name)") }
+        else { Text("Project unavailable") }
+    }
+
+    var body: some View {
+        HStack(spacing: ScoutVisualStyle.inset / 2) {
+            Group {
+                if let icon = project?.icon, !icon.isEmpty {
+                    Text(verbatim: icon)
+                } else {
+                    Image(systemName: "folder")
+                }
+            }
+            .fixedSize()
+            name
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, ScoutVisualStyle.inset)
+        .padding(.vertical, ScoutVisualStyle.inset / 2)
+        .modifier(ScoutConversationIdentitySurface())
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 // MARK: - New Thread Draft
 
 private struct DraftThreadView: View {
-    let projectID: Int?
+    let draftID: UUID
     let projectName: String
+    let captureProject: () -> ScoutProjectSelection.DraftSubmission?
+    let greeting: String
+    let focusRequest: UUID?
     @ObservedObject var composer: ScoutComposerFlow
+    @ObservedObject var modelSelection: ScoutModelSelectionState
+    let isActive: Bool
+    let canSelectProject: Bool
+    let chooseProject: () -> Void
     let isDraftCurrent: () -> Bool
     let onCreated: (Int, String?) -> Void
 
@@ -741,73 +1038,113 @@ private struct DraftThreadView: View {
 
     private var composerScope: ScoutComposerFlow.Scope? {
         guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return nil }
-        return .init(connection: .init(endpoint: profile), threadID: nil, accountGeneration: accountGeneration)
+        return .init(connection: .init(endpoint: profile), threadID: nil, accountGeneration: accountGeneration, draftID: draftID)
+    }
+
+    private var modelScope: ScoutModelSelectionScope? {
+        guard let scope = composerScope else { return nil }
+        return .init(composerScope: scope)
+    }
+
+    private var modelControl: ((Binding<Bool>) -> ScoutThreadModelControl)? {
+        guard let modelScope else { return nil }
+        return { inputFocus in
+            ScoutThreadModelControl(selection: modelSelection, scope: modelScope, inputFocus: inputFocus,
+                isActive: isActive, isCurrent: isDraftCurrent,
+                canChange: { composer.scope == composerScope && composer.canWrite })
+        }
     }
 
     var body: some View {
-        VStack(spacing: ScoutVisualStyle.inset) {
-            Spacer()
-            ContentUnavailableView("New Thread", systemImage: "bubble.left.and.bubble.right",
-                                   description: Text("Send a message to start the conversation."))
-            Text("Project: \(projectName)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if composer.isWaitingForReply {
-                GuardianReplyProgress()
-            } else if let status = composer.status {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(composer.isError ? Color.primary : Color.secondary)
-                    .padding(.horizontal, ScoutVisualStyle.inset)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: ScoutVisualStyle.inset) {
+                    Text(greeting)
+                        .font(.largeTitle.bold())
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    if composer.isWaitingForReply {
+                        GuardianReplyProgress()
+                    } else if let status = composer.status {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(composer.isError ? Color.primary : Color.secondary)
+                    } else if composerScope == nil {
+                        Text("Connect to Guardian in Settings to start a conversation.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(ScoutVisualStyle.inset)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            Spacer()
+            .scrollDismissesKeyboard(.interactively)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ScoutConversationBar(flow: composer, available: composerScope != nil, focusOnAppear: true,
+            ScoutConversationBar(flow: composer, available: composerScope != nil, focusRequest: focusRequest,
                 send: { Task { await submitMessage() } },
-                sendOnly: { Task { await submitMessage(messageOnly: true) } })
+                sendOnly: { Task { await submitMessage(messageOnly: true) } },
+                modelControl: modelControl,
+                draftProject: composerScope.map { _ in
+                    .init(name: projectName, canSelect: canSelectProject, choose: chooseProject)
+                })
         }
-        .task { composer.select(composerScope) }
-        .onChange(of: composerScope) { _, scope in composer.select(scope) }
+        .task(id: composerScope) {
+            guard isDraftCurrent(), !Task.isCancelled else { return }
+            composer.select(composerScope)
+            modelSelection.activate(modelScope)
+        }
     }
 
     private func submitMessage(messageOnly: Bool = false) async {
-        guard let scope = composerScope,
+        guard let scope = composerScope, composer.scope == scope, composer.canSubmit,
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         do {
             let context = try ScoutThreadActionContext.selected()
+            guard ScoutConnectionIdentity(endpoint: context.endpoint) == scope.connection else { return }
             let apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil
             let current = {
                 composerScope == scope && isDraftCurrent() &&
+                    UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == scope.accountGeneration &&
                     (try? ScoutThreadActionContext.selected()).map { context.isCurrent($0) } == true
             }
-            var created: ScoutFirstMessageResult?
-            await composer.submit(scope: scope, messageOnly: messageOnly, isCurrent: current,
-                save: { text in
-                    let result = await ScoutGuardianFirstMessageService.send(
-                        endpoint: profile, content: text, projectID: projectID, apiKey: apiKey
+            guard current(), !Task.isCancelled else { return }
+            guard let assignment = captureProject() else {
+                composer.report("Nothing was sent. Choose an available Project from the composer.")
+                return
+            }
+            let effort = messageOnly ? nil : modelSelection.pendingEffort(scope: modelScope)
+            if !messageOnly, modelSelection.effort != "default", effort == nil {
+                composer.report("Refresh Models before sending with thinking effort.")
+                return
+            }
+            let created = await composer.submitDraft(scope: scope, account: context.scope, modelSelection: modelSelection,
+                messageOnly: messageOnly, isCurrent: current,
+                create: { text in
+                    await ScoutGuardianFirstMessageService.send(
+                        endpoint: profile, content: text, projectID: assignment.projectID, apiKey: apiKey
                     )
-                    if result.threadID != nil, result.messageID != nil { created = result }
-                    return .init(httpStatus: result.httpStatus, messageId: result.messageID, message: result.message)
                 },
-                complete: {
-                    guard let id = created?.threadID else {
-                        return .init(httpStatus: nil, taskId: nil, turnId: nil, messagesUrl: nil,
-                                     traceUrl: nil, acceptanceStatus: nil, message: "New thread was not confirmed.")
-                    }
-                    return await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: id, apiKey: apiKey)
+                complete: { id in
+                    let threadScope = ScoutModelSelectionScope(composerScope: .init(
+                        connection: scope.connection, threadID: id, accountGeneration: scope.accountGeneration))
+                    return await modelSelection.completeWithEffort(effort, scope: threadScope,
+                        messageID: composer.acceptedMessageID, endpoint: profile, threadID: id,
+                        apiKey: apiKey, isCurrent: current)
                 })
-            guard let created, let id = created.threadID, let messageID = created.messageID,
-                  composer.acceptedMessageID == messageID, current() else { return }
-            let threadScope = ScoutComposerFlow.Scope(connection: scope.connection, threadID: id,
-                                                       accountGeneration: scope.accountGeneration)
-            guard composer.promoteDraft(from: scope, to: threadScope) else { return }
+            guard let created, let id = created.threadID, current() else { return }
             onCreated(id, created.threadTitle)
         } catch {
             composer.report("Nothing was sent. \(error.localizedDescription)")
         }
     }
+}
+
+struct ScoutDraftProjectControl {
+    let name: String
+    let canSelect: Bool
+    let choose: () -> Void
 }
 
 private struct GuardianReplyProgress: View {
@@ -839,11 +1176,16 @@ private struct GuardianReplyProgress: View {
 private struct ThreadMessagesView: View {
     let threadId: Int
     let threadTitle: String?
+    let project: ScoutProject?
     @ObservedObject var conversation: ScoutConversationState
     @ObservedObject var composer: ScoutComposerFlow
     let isActive: Bool
+    @ObservedObject var modelSelection: ScoutModelSelectionState
+    let airReadOnly: Bool
+    let modelScope: ScoutModelSelectionScope?
+    let isSelectedThread: () -> Bool
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
     @State private var displayedTitle: String?
@@ -872,13 +1214,19 @@ private struct ThreadMessagesView: View {
     @State private var tasksMessage: String?
     @State private var isLoadingTasks = false
     @State private var showThreadDetails = false
-    @AccessibilityFocusState private var detailsActionFocused: Bool
+    @State private var badgeVisibility: ScoutProjectBadgeVisibility = .hidden
+    @AccessibilityFocusState private var moreOptionsFocused: Bool
 
     private let keychainStore = ScoutKeychainStore()
 
+    private var showsIdentity: Bool {
+        guard scenePhase == .active else { return false }
+        if #available(iOS 18, *) { return badgeVisibility.showsBadge }
+        return true
+    }
+
     var body: some View {
-        conversationList
-        .scrollContentBackground(.hidden)
+        scrollResponsiveTranscript
         .overlay(alignment: .top) {
             if refreshNotice != nil {
                 Label("Messages refreshed", systemImage: "checkmark")
@@ -895,40 +1243,53 @@ private struct ThreadMessagesView: View {
                     .accessibilityHidden(true)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            threadTitleHeader
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ScoutConversationBar(flow: composer, available: composerScope != nil,
-                hasMessages: messages?.isEmpty == false || composer.acceptedMessageID != nil,
-                send: { Task { await submitMessage() } },
-                sendOnly: { Task { await submitMessage(messageOnly: true) } },
-                requestResponse: { Task { await submitMessage(responseOnly: true) } },
-                checkResponse: { requestResponseRecovery() })
+            if !airReadOnly {
+                ScoutConversationBar(flow: composer, available: composerScope != nil,
+                    hasMessages: messages?.isEmpty == false || composer.acceptedMessageID != nil,
+                    send: { Task { await submitMessage() } },
+                    sendOnly: { Task { await submitMessage(messageOnly: true) } },
+                    requestResponse: { Task { await submitMessage(responseOnly: true) } },
+                    checkResponse: { requestResponseRecovery() },
+                    responsesAvailable: modelSelection.allowsResponse(for: modelScope),
+                    modelControl: modelControl)
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if isActive {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        showThreadDetails = true
-                    } label: {
-                        Label("Thread details", systemImage: "info.circle")
+                let badge = ScoutProjectBadge(project: project)
+                ToolbarItem(placement: .principal) {
+                    badge
+                        .opacity(showsIdentity ? 1 : 0)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: showsIdentity ? 0.18 : 0.3), value: showsIdentity)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ScoutAuxiliaryMenu {
+                        Section {
+                            if !airReadOnly {
+                                Button("Thread details", systemImage: "info.circle") {
+                                    showThreadDetails = true
+                                }
+                                .accessibilityHint("Opens documents, retrieval evidence, and task receipts for this thread")
+                                Button("Rename thread", systemImage: "pencil") {
+                                    renameTitle = displayedTitle ?? threadTitle ?? ""
+                                    renameError = nil
+                                    showRename = true
+                                }
+                            }
+                            Button("Refresh messages", systemImage: "arrow.clockwise") {
+                                Task { await refreshMessages() }
+                            }
+                        }
                     }
-                    .accessibilityFocused($detailsActionFocused)
-                    .accessibilityHint("Opens documents, retrieval evidence, and task receipts for this thread")
-                    Button {
-                        renameTitle = displayedTitle ?? ""
-                        renameError = nil
-                        showRename = true
-                    } label: {
-                        Label("Rename thread", systemImage: "pencil")
-                    }
+                    .accessibilityValue(badge.accessibilityProject)
+                    .accessibilityFocused($moreOptionsFocused)
                 }
             }
         }
-        .sheet(isPresented: $showThreadDetails, onDismiss: { detailsActionFocused = true }) {
+        .sheet(isPresented: $showThreadDetails, onDismiss: { moreOptionsFocused = true }) {
             GuardianThreadDetailsSheet {
                 inspectorList
                     .navigationDestination(for: DocumentDetailNav.self) { nav in
@@ -945,6 +1306,19 @@ private struct ThreadMessagesView: View {
             await loadMessages()
         }
         .onChange(of: composerScope) { _, scope in composer.select(scope) }
+        .task(id: isActive ? modelScope : nil) {
+            guard let modelScope, isSelectedThread() else { return }
+            modelSelection.activate(modelScope)
+            if modelSelection.threadRead == .idle, modelSelection.writeStatus(for: modelScope).allowsSelection {
+                await modelSelection.refreshThread(scope: modelScope, isCurrent: isSelectedThread)
+            }
+        }
+        .onChange(of: modelSelection.allowsResponse(for: modelScope), initial: true) { _, allowed in
+            if allowed, let scope = composerScope, let modelScope,
+               modelSelection.scope == modelScope, isSelectedThread() {
+                composer.modelConfigurationConfirmed(scope: scope)
+            }
+        }
         .task(id: refreshNotice) { [refreshNotice] in
             guard let refreshNotice, !Task.isCancelled else { return }
             AccessibilityNotification.Announcement("Messages refreshed").post()
@@ -952,7 +1326,19 @@ private struct ThreadMessagesView: View {
             guard !Task.isCancelled, self.refreshNotice == refreshNotice else { return }
             self.refreshNotice = nil
         }
-        .onDisappear { refreshNotice = nil }
+        .onAppear { orientProjectBadge() }
+        .onChange(of: isActive) { _, _ in orientProjectBadge() }
+        .onDisappear {
+            refreshNotice = nil
+            badgeVisibility = .hidden
+        }
+        .task(id: badgeVisibility) { [scheduled = badgeVisibility] in
+            guard let deadline = scheduled.deadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled, scenePhase == .active, isSelectedThread() else { return }
+            badgeVisibility.advance(from: scheduled, now: .now)
+        }
         .task(id: composer.taskID) { await observeResponse() }
         .task(id: pendingResponseID) {
             if pendingResponseID != nil { await watchResponseConnectivity() }
@@ -961,6 +1347,7 @@ private struct ThreadMessagesView: View {
             if let recovery = responseRecoveryKey { await recoverResponse(recovery) }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { badgeVisibility = .hidden }
             if phase == .active {
                 if pendingResponseID != nil {
                     requestResponseRecovery()
@@ -969,7 +1356,7 @@ private struct ThreadMessagesView: View {
                 }
             }
         }
-        .sheet(isPresented: $showRename) {
+        .sheet(isPresented: $showRename, onDismiss: { moreOptionsFocused = true }) {
             NavigationStack {
                 Form {
                     Section {
@@ -1011,27 +1398,52 @@ private struct ThreadMessagesView: View {
         }
     }
 
-    private var threadTitleHeader: some View {
-        let title = displayedTitle ?? threadTitle
-        let label = title.flatMap { $0.isEmpty ? nil : $0 } ?? "Thread \(threadId)"
+    @ViewBuilder
+    private var scrollResponsiveTranscript: some View {
+        if #available(iOS 26, *) {
+            transcriptObservingScrollPhase
+                .scrollEdgeEffectHidden(true, for: .top)
+        } else if #available(iOS 18, *) {
+            transcriptObservingScrollPhase
+        } else {
+            conversationList
+        }
+    }
 
-        return Text(label)
-            .font(.headline)
-            .multilineTextAlignment(.center)
-            .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
-            .accessibilityLabel(label)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityAction(named: Text("Refresh messages")) {
-                Task { await refreshMessages() }
+    private func orientProjectBadge() {
+        guard #available(iOS 18, *) else { return }
+        badgeVisibility = .orientation(threadID: isActive && scenePhase == .active ? threadId : nil, now: .now)
+    }
+
+    private struct TranscriptScrollSample: Equatable {
+        let offset: CGFloat
+        let contentSize: CGSize
+        let containerSize: CGSize
+        let insets: EdgeInsets
+    }
+
+    @available(iOS 18, *)
+    private var transcriptObservingScrollPhase: some View {
+        conversationList
+            .onScrollPhaseChange { _, phase in
+                guard isActive, scenePhase == .active else { return }
+                switch phase {
+                case .interacting, .decelerating: badgeVisibility.scrollBegan()
+                case .idle: badgeVisibility.scrollEnded(now: .now)
+                default: break
+                }
             }
-            .padding(.horizontal, ScoutVisualStyle.inset)
-            .padding(.vertical, ScoutVisualStyle.inset / 2)
-            .background {
-                ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
+            .onScrollGeometryChange(for: TranscriptScrollSample.self, of: { geometry in
+                TranscriptScrollSample(offset: (geometry.contentOffset.y + geometry.contentInsets.top).rounded(),
+                                       contentSize: geometry.contentSize, containerSize: geometry.containerSize,
+                                       insets: geometry.contentInsets)
+            }) { previous, current in
+                // Track wheel/trackpad movement without treating a relayout as a scroll.
+                guard isActive, scenePhase == .active, previous.offset != current.offset,
+                      previous.contentSize == current.contentSize, previous.containerSize == current.containerSize,
+                      previous.insets == current.insets else { return }
+                badgeVisibility.indirectScrollMoved(now: .now)
             }
-            .frame(maxWidth: 520)
-            .padding(.horizontal, ScoutVisualStyle.inset)
-            .padding(.vertical, ScoutVisualStyle.inset / 2)
     }
 
     private var conversationList: some View {
@@ -1087,7 +1499,23 @@ private struct ThreadMessagesView: View {
                 }
             }
 
-            if composer.isWaitingForReply {
+            if let scope = composerScope, composer.scope == scope, isSelectedThread(),
+               composer.phase == .pending, !composer.provisionalReply.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: ScoutVisualStyle.inset) {
+                        Text("Guardian").font(.headline)
+                        Text("Reply in progress").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: composer.provisionalReply)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, ScoutVisualStyle.inset)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            }
+
+            if composer.isWaitingForReply && composer.provisionalReply.isEmpty {
                 Section {
                     GuardianReplyProgress(stage: composer.replyProgress)
                         .listRowBackground(Color.clear)
@@ -1104,6 +1532,8 @@ private struct ThreadMessagesView: View {
                 }
             }
         }
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable { await refreshMessages() }
@@ -1111,6 +1541,8 @@ private struct ThreadMessagesView: View {
 
     private var inspectorList: some View {
         GuardianThreadDetailsContent(
+            threadTitle: (displayedTitle ?? threadTitle).flatMap { $0.isEmpty ? nil : $0 } ?? "Thread \(threadId)",
+            projectName: project?.name ?? "Project unavailable",
             documents: documents, docMessage: docMessage, isLoadingDocs: isLoadingDocs,
             ragResult: ragResult, ragMessage: ragMessage, isLoadingRAG: isLoadingRAG,
             taskReceipts: taskReceipts, tasksMessage: tasksMessage, isLoadingTasks: isLoadingTasks,
@@ -1124,6 +1556,17 @@ private struct ThreadMessagesView: View {
     private var composerScope: ScoutComposerFlow.Scope? {
         guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return nil }
         return .init(connection: .init(endpoint: profile), threadID: threadId, accountGeneration: accountGeneration)
+    }
+
+    private var modelControl: ((Binding<Bool>) -> ScoutThreadModelControl)? {
+        guard let modelScope else { return nil }
+        return { inputFocus in
+            ScoutThreadModelControl(selection: modelSelection, scope: modelScope, inputFocus: inputFocus,
+                isActive: isActive, isCurrent: isSelectedThread,
+                canChange: {
+                    composer.scope == composerScope && (composer.canWrite || composer.canRequestResponse)
+                })
+        }
     }
 
     private struct ResponseRecoveryKey: Equatable {
@@ -1165,7 +1608,8 @@ private struct ThreadMessagesView: View {
     }
 
     private func submitMessage(messageOnly: Bool = false, responseOnly: Bool = false) async {
-        guard let scope = composerScope,
+        guard messageOnly || modelSelection.allowsResponse(for: modelScope),
+              let scope = composerScope,
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         do {
             let context = try ScoutThreadActionContext.selected()
@@ -1174,7 +1618,16 @@ private struct ThreadMessagesView: View {
                 composerScope == scope && conversation.selection == .init(endpoint: profile, threadID: threadId) &&
                     (try? ScoutThreadActionContext.selected()).map { context.isCurrent($0) } == true
             }
-            let complete = { await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: threadId, apiKey: apiKey) }
+            let effort = messageOnly ? nil : modelSelection.pendingEffort(scope: modelScope)
+            if !messageOnly, modelSelection.effort != "default", effort == nil {
+                composer.report("Refresh Models before sending with thinking effort.")
+                return
+            }
+            let complete = {
+                await modelSelection.completeWithEffort(effort, scope: modelScope,
+                    messageID: composer.acceptedMessageID, endpoint: profile, threadID: threadId,
+                    apiKey: apiKey, isCurrent: current)
+            }
             if responseOnly {
                 await composer.requestResponse(scope: scope, isCurrent: current, complete: complete)
             } else {
@@ -1209,6 +1662,7 @@ private struct ThreadMessagesView: View {
                 guard !Task.isCancelled, isCurrent() else { return }
                 if event.isTerminal {
                     let finished = await composer.finishResponse(event.eventType ?? "", taskID: taskID, scope: scope,
+                                                                 messageID: event.parsedData?["message_id"] as? Int,
                                                                  isCurrent: isCurrent) {
                         await readRecoveredMessages(profile: profile, apiKey: apiKey, isCurrent: isCurrent)
                     }
@@ -1216,6 +1670,7 @@ private struct ThreadMessagesView: View {
                     return
                 }
                 composer.observeProgress(event, taskID: taskID, scope: scope)
+                composer.observeReplyChunk(event, taskID: taskID, scope: scope)
             }
         } catch { /* Observation failure cannot change execution truth or replay work. */ }
         guard !Task.isCancelled, composerScope == scope, composer.isPending(taskID: taskID, scope: scope) else { return }
@@ -1246,12 +1701,18 @@ private struct ThreadMessagesView: View {
 
     private func readRecoveredMessages(profile: ScoutEndpointProfile, apiKey: String?,
                                        isCurrent: () -> Bool) async -> ScoutConversationState.RefreshOutcome? {
-        let outcome = await conversation.refresh(endpoint: profile, threadID: threadId, apiKey: apiKey)
+        let outcome = await conversation.refresh(endpoint: profile, threadID: threadId, apiKey: apiKey,
+            isCurrent: isCurrent, requiredAssistantID: composer.completedReplyMessageID,
+            willPublish: { composer.discardProvisionalReply() })
         if case .refreshed? = outcome, isCurrent(), !Task.isCancelled { statusMessage = nil }
         return outcome
     }
 
     private func refreshMessages() async {
+        if pendingResponseID != nil {
+            requestResponseRecovery()
+            return
+        }
         guard !isLoading, !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -1863,6 +2324,8 @@ struct GuardianThreadDetailsSheet<Content: View>: View {
 }
 
 struct GuardianThreadDetailsContent: View {
+    var threadTitle: String? = nil
+    var projectName: String? = nil
     var documents: [ScoutThreadDocumentSummary]? = nil
     var docMessage: String? = nil
     var isLoadingDocs = false
@@ -1878,6 +2341,16 @@ struct GuardianThreadDetailsContent: View {
     var loadTasks: () async -> Void
     var body: some View {
         List {
+            if let threadTitle {
+                Section("Title") {
+                    Text(threadTitle)
+                        .textSelection(.enabled)
+                    if let projectName {
+                        LabeledContent("Project") { Text(verbatim: projectName) }
+                    }
+                }
+            }
+
             // Thread Documents section
             if isLoadingDocs {
                 Section {
@@ -2155,18 +2628,10 @@ struct GuardianGenUIMessageRow: View {
     var body: some View {
         let presentation = ScoutGenerativeUI.presentation(for: message, enabled: renderingEnabled)
         let visible = ScoutChatMessageSummary(id: message.id, role: message.role,
-            content: presentation.text, created_at: message.created_at, updated_at: message.updated_at)
+            content: presentation.text, created_at: message.created_at, updated_at: message.updated_at, metadata: message.metadata)
         VStack(alignment: .leading, spacing: ScoutVisualStyle.inset) {
             if !presentation.text.isEmpty || presentation.artifacts.isEmpty {
                 GuardianMessageRow(message: visible)
-            }
-            if let url = message.photoURL, let image = ScoutChatPhoto.thumbnail(from: url) {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 420, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
-                    .accessibilityHidden(true)
             }
             if let threadId, renderingEnabled { ScoutWidgetSaveControls(message: message, thread: threadId) }
             ForEach(Array(presentation.artifacts.enumerated()), id: \.offset) { _, artifact in
@@ -2190,67 +2655,44 @@ struct ScoutConversationBar: View {
     @ObservedObject var flow: ScoutComposerFlow
     var available = true
     var hasMessages = false
-    var focusOnAppear = false
+    var focusRequest: UUID?
     var send: () -> Void = {}
     var sendOnly: () -> Void = {}
     var requestResponse: () -> Void = {}
     var checkResponse: () -> Void = {}
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.scoutAccentTheme) private var accentTheme
+    var responsesAvailable = true
+    var modelControl: ((Binding<Bool>) -> ScoutThreadModelControl)?
+    var draftProject: ScoutDraftProjectControl?
     @Environment(\.dynamicTypeSize) private var textSize
-    @FocusState private var inputFocused: Bool
+    @State private var choosingDraftProject = false
+    @State private var inputFocused = false
     @AccessibilityFocusState private var optionsFocused: Bool
 
-    private var canSend: Bool { available && flow.canSubmit }
+    private var canSend: Bool { available && responsesAvailable && flow.canSubmit }
+
+    private func submitDraft() {
+        guard canSend else { return }
+        send()
+    }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: ScoutVisualStyle.inset) {
-            Button {
-                inputFocused = false
-                flow.optionsPresented = true
-            } label: {
-                Image(systemName: "plus").font(.title3)
-                    .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-                    .background { ScoutFloatingSurface(Circle()) }
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("Composer options")
-            .accessibilityHint("Opens message and response options without sending")
-            .accessibilityFocused($optionsFocused)
-
-            TextField("Message Guardian…", text: $flow.draft, axis: .vertical)
-                .lineLimit(1...5)
-                .font(.body)
-                .focused($inputFocused)
-                .disabled(!available || flow.isWorking)
-                .accessibilityLabel("Message Guardian")
-                .padding(.horizontal, ScoutVisualStyle.inset)
-                .padding(.vertical, ScoutVisualStyle.inset * 0.75)
-                .frame(minHeight: ScoutVisualStyle.controlMinimum)
-                .background {
-                    ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius), focused: inputFocused)
-                }
-
-            Button(action: send) {
-                Group {
-                    if flow.isWorking { ProgressView().accessibilityLabel("Sending") }
-                    else { Image(systemName: "arrow.up").font(.headline) }
-                }
-                .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-                .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
-                .background { ScoutFloatingSurface(Circle(), fill: canSend ? accentTheme.tint : nil) }
-                .contentShape(Circle())
-            }
-            .accessibilityLabel(flow.isWorking ? "Sending message" : "Send message and request Guardian response")
-            .disabled(!canSend)
+        messageInput
+        .onChange(of: focusRequest, initial: true) { _, request in
+            if request != nil, available { inputFocused = true }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
-        .padding(ScoutVisualStyle.inset)
-        .onAppear { if focusOnAppear { inputFocused = true } }
-        .sheet(isPresented: $flow.optionsPresented, onDismiss: { optionsFocused = true }) {
+        .sheet(isPresented: $flow.optionsPresented, onDismiss: optionsDismissed) {
             NavigationStack {
                 List {
+                    if let draftProject {
+                        Button {
+                            choosingDraftProject = true
+                            flow.optionsPresented = false
+                        } label: {
+                            LabeledContent("Choose project", value: draftProject.name)
+                        }
+                        .disabled(!draftProject.canSelect)
+                        .accessibilityHint("Choose where this new thread will be saved. Keeps your message draft.")
+                    }
                     Button("Send message only") {
                         flow.optionsPresented = false
                         sendOnly()
@@ -2261,7 +2703,7 @@ struct ScoutConversationBar: View {
                         flow.optionsPresented = false
                         requestResponse()
                     }
-                    .disabled(!available || !hasMessages || !flow.canRequestResponse)
+                    .disabled(!available || !responsesAvailable || !hasMessages || !flow.canRequestResponse)
                     .accessibilityHint("Requests a response to saved conversation content; does not send your draft")
                     if flow.phase == .pending {
                         Button("Check response status") {
@@ -2280,8 +2722,638 @@ struct ScoutConversationBar: View {
                     }
                 }
             }
-            .presentationDetents(textSize.isAccessibilitySize ? [.medium, .large] : [.height(240), .medium])
+            .presentationDetents(textSize.isAccessibilitySize ? [.large] :
+                [.height(draftProject == nil ? 240 : 300), .medium, .large])
             .presentationDragIndicator(.visible)
         }
+    }
+
+    private func optionsDismissed() {
+        if choosingDraftProject {
+            choosingDraftProject = false
+            draftProject?.choose()
+        } else {
+            optionsFocused = true
+        }
+    }
+
+    private var messageInput: some View {
+        ScoutComposerLayout {
+            optionsButton
+            draftInput
+            HStack(spacing: 0) {
+                if let modelControl {
+                    modelControl($inputFocused)
+                        .disabled(flow.optionsPresented)
+                }
+                sendButton
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, ScoutVisualStyle.inset / 3)
+        .background {
+            ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius), focused: inputFocused)
+        }
+        .padding(ScoutVisualStyle.inset)
+    }
+
+    private var optionsButton: some View {
+        Button {
+            inputFocused = false
+            flow.optionsPresented = true
+        } label: {
+            Image(systemName: "plus").font(.title3)
+                .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Composer options")
+        .accessibilityHint("Opens message and response options without sending")
+        .accessibilityFocused($optionsFocused)
+    }
+
+    private var draftInput: some View {
+        ScoutComposerTextInput(text: $flow.draft, isFocused: $inputFocused, submit: submitDraft)
+            .overlay(alignment: .topLeading) {
+                if flow.draft.isEmpty {
+                    Text("Message Guardian…")
+                        .font(.body)
+                        .lineLimit(1)
+                        .foregroundStyle(.tertiary)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .disabled(!available || flow.isWorking)
+            .padding(.horizontal, ScoutVisualStyle.inset / 2)
+            .padding(.vertical, ScoutVisualStyle.inset * 0.75)
+    }
+
+    private var sendButton: some View {
+        let faceSize = ScoutVisualStyle.controlMinimum - ScoutVisualStyle.inset
+        return Button(action: submitDraft) {
+            Group {
+                if flow.isWorking { ProgressView() }
+                else { Image(systemName: "arrow.up").font(.headline) }
+            }
+            .frame(width: faceSize, height: faceSize)
+            .modifier(ScoutAccentSelection(
+                shape: RoundedRectangle(cornerRadius: ScoutVisualStyle.inset),
+                selected: canSend, inactiveForeground: .secondary
+            ))
+            .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(flow.isWorking ? "Sending message" : "Send message and request Guardian response")
+        .disabled(!canSend)
+    }
+}
+
+/// Reposition the controls around the same editor so wrapping never replaces
+/// the first responder or changes the text selection.
+private struct ScoutComposerLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = measure(width: proposal.width, subviews: subviews)
+        return CGSize(width: layout.width, height: layout.controlsBelow
+            ? layout.input.height + layout.controlsHeight : layout.controlsHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = measure(width: bounds.width, subviews: subviews)
+        let controlsY = bounds.minY + (layout.controlsBelow ? layout.input.height : 0)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: controlsY), anchor: .topLeading, proposal: .unspecified)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + (layout.controlsBelow ? 0 : layout.leadingWidth),
+                        y: bounds.minY + (layout.controlsBelow ? 0 : (layout.controlsHeight - layout.input.height) / 2)),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(layout.input)
+        )
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: controlsY), anchor: .topTrailing, proposal: .unspecified)
+    }
+
+    private func measure(width proposedWidth: CGFloat?, subviews: Subviews)
+        -> (width: CGFloat, leadingWidth: CGFloat, controlsHeight: CGFloat, input: CGSize, controlsBelow: Bool) {
+        let leading = subviews[0].sizeThatFits(.unspecified)
+        let trailing = subviews[2].sizeThatFits(.unspecified)
+        let controlsWidth = leading.width + trailing.width
+        let controlsHeight = max(leading.height, trailing.height)
+        let width = max(controlsWidth, proposedWidth.flatMap { $0.isFinite ? $0 : nil }
+            ?? (controlsWidth + subviews[1].sizeThatFits(.unspecified).width))
+        let inlineWidth = width - controlsWidth
+        let inlineHeight = subviews[1].sizeThatFits(ProposedViewSize(width: inlineWidth, height: nil)).height
+        let controlsBelow = inlineWidth < controlsHeight || inlineHeight > controlsHeight
+        let inputWidth = controlsBelow ? width : inlineWidth
+        let inputHeight = controlsBelow
+            ? subviews[1].sizeThatFits(ProposedViewSize(width: inputWidth, height: nil)).height : inlineHeight
+        return (width, leading.width, controlsHeight, CGSize(width: inputWidth, height: inputHeight), controlsBelow)
+    }
+}
+
+struct ScoutThreadModelControl: View {
+    @ObservedObject var selection: ScoutModelSelectionState
+    let scope: ScoutModelSelectionScope
+    let inputFocus: Binding<Bool>
+    let isActive: Bool
+    let isCurrent: () -> Bool
+    let canChange: () -> Bool
+
+    @Environment(\.dynamicTypeSize) private var textSize
+    // Allow room for “Anthropic,” the two header controls, and their spacing.
+    @ScaledMetric(relativeTo: .headline) private var providerTitleWidth = 92.0
+    @State private var pickerRowsHeight: CGFloat = 0
+    @State private var isPresented = false
+    @State private var providerID: String?
+    @State private var isEffortPresented = false
+    @State private var restoreInput = false
+    @AccessibilityFocusState private var triggerFocused: Bool
+
+    private var saved: ScoutThreadModelSnapshot? {
+        selection.scope == scope ? selection.confirmed : nil
+    }
+
+    private var catalog: ScoutModelSelectionState.Catalog {
+        selection.scope == scope ? selection.catalog : .idle
+    }
+
+    private var staged: ScoutModelChoice? {
+        guard selection.draftIntent?.scope == scope else { return nil }
+        return selection.draftIntent?.choice
+    }
+
+    private var write: ScoutModelSelectionState.Write { selection.writeStatus(for: scope) }
+
+    private var changeUnconfirmed: Bool {
+        write.blocksResponse && write != .pending
+    }
+
+    private var choices: [ScoutModelChoice] {
+        guard case .loaded(let snapshot) = catalog, snapshot.inventoryState == .available else { return [] }
+        return snapshot.models
+    }
+
+    private var providerGroups: [ScoutModelProviderGroup] {
+        guard case .loaded(let snapshot) = catalog, snapshot.inventoryState == .available else { return [] }
+        return snapshot.providerGroups
+    }
+
+    private var activeProvider: ScoutModelProviderGroup? {
+        providerGroups.first { $0.id == providerID }
+    }
+
+    private var pickerListHeight: CGFloat {
+        let heightLimit: CGFloat = textSize.isAccessibilitySize ? 300 : 220
+        return min(max(pickerRowsHeight, ScoutVisualStyle.controlMinimum), heightLimit)
+    }
+
+    private var modelLabel: String {
+        if scope.isDraft { return staged?.displayName ?? "Default model" }
+        guard let saved else {
+            if case .failed = selection.threadRead { return "Saved model unavailable" }
+            return "Checking saved model…"
+        }
+        guard let binding = saved.binding else { return "Default model" }
+        if case .loaded(let snapshot) = catalog,
+           let model = snapshot.models.first(where: { $0.binding == binding }) {
+            return model.displayName
+        }
+        return selection.confirmedDisplayName ?? binding.modelId
+    }
+
+    private var modelAccessibilityValue: String {
+        if staged != nil { return "\(modelLabel), selected for the first message" }
+        if write == .pending { return "\(modelLabel), saving model change" }
+        return changeUnconfirmed ? "\(modelLabel), change unconfirmed" : modelLabel
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            modelTrigger
+            if let model = selection.effortChoice(for: scope) {
+                Button {
+                    restoreInput = inputFocus.wrappedValue
+                    inputFocus.wrappedValue = false
+                    isEffortPresented = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Thinking effort")
+                .accessibilityValue(ScoutSolarEffort.label(selection.effort))
+                .disabled(!canChange())
+                .popover(isPresented: $isEffortPresented, arrowEdge: .bottom) {
+                    ScoutSolarEffort(levels: ["default"] + model.effortLevels, level: selection.effort) { level in
+                        if isCurrent(), canChange() { selection.setEffort(level, scope: scope) }
+                    }
+                    .padding(20)
+                    .frame(idealWidth: 320, maxWidth: 390)
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(200), .large])
+                }
+                .onChange(of: isEffortPresented) { _, shown in
+                    if !shown { restoreFocus() }
+                }
+            }
+        }
+            .task(id: scope) {
+                // Load capabilities once the parent has activated this scope.
+                if scope.isPersonal, isActive {
+                    selection.activate(scope)
+                    await selection.refreshThread(scope: scope, isCurrent: isCurrent)
+                    if isCurrent() { await selection.refreshCatalog(scope: scope, isCurrent: isCurrent) }
+                }
+            }
+            .onChange(of: isActive) { _, active in
+                if !active { leavePicker() }
+            }
+            .onChange(of: selection.scope) { _, active in
+                if active != scope { leavePicker() }
+            }
+    }
+
+    private var modelTrigger: some View {
+        trigger
+            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+                picker
+                    .frame(width: min(providerTitleWidth + 2 * ScoutVisualStyle.controlMinimum
+                                      + 2 * ScoutVisualStyle.inset + 16, 300))
+                    .presentationCompactAdaptation(.none)
+            }
+            .onChange(of: isPresented) { _, presented in
+                if !presented { restoreFocus() }
+            }
+    }
+
+    private var trigger: some View {
+        Button {
+            guard isCurrent(), selection.scope == scope else { return }
+            restoreInput = inputFocus.wrappedValue
+            inputFocus.wrappedValue = false
+            providerID = nil
+            pickerRowsHeight = 0
+            isPresented = true
+        } label: {
+            Image(systemName: changeUnconfirmed ? "exclamationmark.circle" : "brain")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model configuration")
+        .accessibilityValue(modelAccessibilityValue)
+        .accessibilityHint("Opens available models for this conversation")
+        .accessibilityFocused($triggerFocused)
+    }
+
+    private func restoreFocus() {
+        defer { restoreInput = false }
+        guard isActive, isCurrent(), selection.scope == scope else { return }
+        if restoreInput {
+            inputFocus.wrappedValue = true
+        } else {
+            triggerFocused = true
+        }
+    }
+
+    private func leavePicker() {
+        restoreInput = false
+        isPresented = false
+        isEffortPresented = false
+    }
+
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                if activeProvider != nil {
+                    Button {
+                        providerID = nil
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back to providers")
+                }
+                Text(activeProvider?.name ?? "Providers")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Button("Done") { isPresented = false }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: ScoutVisualStyle.controlMinimum, minHeight: ScoutVisualStyle.controlMinimum)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, ScoutVisualStyle.inset)
+            .padding(.vertical, ScoutVisualStyle.inset / 2)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let provider = activeProvider {
+                        ForEach(provider.models, id: \.binding) { choice in
+                            modelChoice(choice)
+                            if choice.binding != provider.models.last?.binding { Divider() }
+                        }
+                    } else {
+                        ForEach(providerGroups) { provider in
+                            providerRow(provider)
+                            if provider.id != providerGroups.last?.id { Divider() }
+                        }
+                        if scope.isDraft, staged != nil {
+                            Divider()
+                            Button {
+                                guard isCurrent(), canChange() else { return }
+                                selection.clearDraftChoice(scope: scope)
+                                isPresented = false
+                            } label: {
+                                Text("Default model").frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum,
+                                                            alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canChange())
+                        }
+                    }
+                    pickerStatus
+                    if case .failed = catalog { refreshButton }
+                    else if write.blocksResponse && write != .pending { refreshButton }
+                    else if case .failed = selection.threadRead { refreshButton }
+                }
+                .padding(.horizontal, ScoutVisualStyle.inset)
+                .padding(.bottom, ScoutVisualStyle.inset)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    pickerRowsHeight = height
+                }
+            }
+            .frame(idealHeight: pickerListHeight, maxHeight: pickerListHeight)
+            .id(activeProvider?.id)
+        }
+        .task { await selection.refreshCatalog(scope: scope, isCurrent: isCurrent) }
+    }
+
+    private func providerRow(_ provider: ScoutModelProviderGroup) -> some View {
+        let binding = staged?.binding ?? saved?.binding
+        return Button {
+            guard isCurrent(), selection.scope == scope else { return }
+            providerID = provider.id
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.name).font(.subheadline.weight(.semibold))
+                    if let binding, binding.providerId == provider.id {
+                        Text(modelLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows models from this provider")
+    }
+
+    private var refreshButton: some View {
+        Button("Refresh", systemImage: "arrow.clockwise") {
+            Task {
+                await selection.refreshThread(scope: scope, isCurrent: isCurrent)
+                await selection.refreshCatalog(scope: scope, isCurrent: isCurrent)
+            }
+        }
+        .frame(minHeight: ScoutVisualStyle.controlMinimum)
+        .disabled(write == .pending || selection.threadRead == .loading || isLoadingCatalog)
+    }
+
+    private var isLoadingCatalog: Bool {
+        if case .loading = catalog { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var pickerStatus: some View {
+        switch write {
+        case .pending:
+            ProgressView("Saving model…")
+        case .rejected:
+            notice("Guardian declined the model change.")
+        case .uncertain:
+            notice("Model change unconfirmed. Refresh to check the saved model before requesting a response.")
+        case .initialSelectionRequired:
+            notice("Choose an available model or refresh the saved model before requesting a response.")
+        case .idle:
+            if !canChange() { notice("Model changes are available when the conversation is ready.") }
+        }
+
+        switch catalog {
+        case .idle, .loading:
+            ProgressView("Loading models…")
+        case .failed(.authenticationRequired):
+            notice("Sign in to Guardian in Settings to see available models.")
+        case .failed(.denied):
+            notice("This account doesn’t have access to model selection on this connection.")
+        case .failed:
+            notice("Couldn’t load models. Refresh to try again.")
+        case .loaded(let catalog):
+            if catalog.inventoryState == .unavailable {
+                notice("The local model runtime is unavailable.")
+            } else {
+                if let binding = saved?.binding, !catalog.models.contains(where: { $0.binding == binding }) {
+                    notice("This thread’s saved model is outside the available choices.")
+                }
+                if let staged, !catalog.models.contains(where: { $0.binding == staged.binding }) {
+                    notice("Your selected model is outside the available choices.")
+                }
+                if catalog.models.isEmpty { notice("There are no models available to select.") }
+            }
+            if selection.threadRead == .loading {
+                ProgressView("Checking the saved model…")
+            } else if case .failed = selection.threadRead {
+                notice("Couldn’t check the saved model. Refresh to try again.")
+            }
+        }
+    }
+
+    private func notice(_ message: String) -> some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
+    }
+
+    private func modelChoice(_ choice: ScoutModelChoice) -> some View {
+        let selected = (staged?.binding ?? saved?.binding) == choice.binding
+        return Button {
+            Task {
+                if await selection.select(choice, scope: scope, isCurrent: isCurrent, canChange: canChange),
+                   isCurrent() {
+                    let announcement = scope.isDraft ? "\(choice.displayName) selected for the first message"
+                        : "Model set to \(choice.displayName)"
+                    isPresented = false
+                    AccessibilityNotification.Announcement(announcement).post()
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Text(choice.displayName).font(.subheadline).multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(!canChange() || !selection.canSelect(choice, scope: scope))
+    }
+}
+
+
+// Native counterpart to WebUI SolarEffortControl: recessed rail, warm stepped
+// illumination, and a brushed-metal thumb. Default is the leftmost detent.
+private struct ScoutSolarEffort: View {
+    let levels: [String]
+    let level: String
+    let select: (String) -> Void
+
+    static func label(_ level: String) -> String {
+        level == "xhigh" ? "Extra high" : level.capitalized
+    }
+
+    private var index: Int { levels.firstIndex(of: level) ?? 0 }
+
+    private var tone: Color {
+        switch level {
+        case "low": Color(red: 0.89, green: 0.84, blue: 0.49)
+        case "medium": Color(red: 0.95, green: 0.75, blue: 0.31)
+        case "high": Color(red: 0.96, green: 0.63, blue: 0.27)
+        case "xhigh": Color(red: 0.94, green: 0.53, blue: 0.44)
+        case "max": Color(red: 0.91, green: 0.49, blue: 0.62)
+        default: Color(white: 0.61)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Thinking effort").font(.headline)
+                Spacer()
+                Text(Self.label(level)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            GeometryReader { geometry in
+                let inset = CGFloat(18)
+                let width = max(1, geometry.size.width - 2 * inset)
+                let intervals = CGFloat(max(1, levels.count - 1))
+                let offset = width * CGFloat(index) / intervals
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color(white: 0.10).shadow(.inner(color: .black, radius: 4, y: 2)))
+                        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.18)) }
+                    Capsule().fill(.black.opacity(0.6)).frame(width: width, height: 9).offset(x: inset)
+                    Capsule().fill(tone.gradient).frame(width: offset, height: 9)
+                        .shadow(color: tone.opacity(0.65), radius: 5).offset(x: inset)
+                    ForEach(levels.indices, id: \.self) { step in
+                        Circle().fill(step <= index ? tone : .white.opacity(0.32))
+                            .frame(width: 4, height: 4)
+                            .offset(x: inset + width * CGFloat(step) / intervals - 2)
+                    }
+                    Circle()
+                        .fill(AngularGradient(colors: [.gray, .white, .gray, Color(white: 0.88), .gray], center: .center))
+                        .overlay { Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1) }
+                        .frame(width: 26, height: 26)
+                        .shadow(color: .black.opacity(0.65), radius: 2, y: 2)
+                        .offset(x: inset + offset - 13)
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    let point = min(1, max(0, (drag.location.x - inset) / width))
+                    let step = Int((point * intervals).rounded())
+                    if levels.indices.contains(step) { select(levels[step]) }
+                })
+            }
+            .frame(height: 44)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Thinking effort")
+            .accessibilityValue(Self.label(level))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: select(levels[min(index + 1, levels.count - 1)])
+                case .decrement: select(levels[max(index - 1, 0)])
+                @unknown default: break
+                }
+            }
+            HStack {
+                Text("Default")
+                Spacer()
+                Text(Self.label(levels.last ?? "default"))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+// The display supplies the attached edges; only the exposed edge carries trim.
+private struct ScoutDrawerSurface: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let face = scheme == .dark
+            ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBg)
+            : Color(uiColor: .systemBackground)
+        let frame = CGFloat(CodexifyDesignTokens.Semantic.frame.logicalUnits)
+        let rim = scheme == .light
+            ? Color(uiColor: contrast == .increased ? .systemGray2 : .systemGray3)
+            : ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBezel)
+        ZStack(alignment: .trailing) {
+            if reduceTransparency || contrast == .increased {
+                Rectangle().fill(face)
+            } else {
+                Rectangle().fill(.regularMaterial)
+                    .overlay(Rectangle().fill(face.opacity(0.9)))
+            }
+            ScoutDrawerRightEdge(inset: frame / 2)
+                .stroke(rim, lineWidth: frame)
+            ScoutDrawerRightEdge(inset: frame * 2.5)
+                .stroke(rim.opacity(0.6), lineWidth: frame)
+        }
+        .clipShape(ScoutDrawerRightEdge(closed: true))
+        .accessibilityHidden(true)
+    }
+}
+
+
+// Most of each corner lies beyond the display; only its turn into the rim shows.
+private struct ScoutDrawerRightEdge: Shape {
+    var inset: CGFloat = 0
+    var closed = false
+
+    func path(in rect: CGRect) -> Path {
+        let radius: CGFloat = 22
+        let overflow: CGFloat = 6
+        let right = rect.maxX - inset
+        let top = rect.minY - overflow + inset
+        let bottom = rect.maxY + overflow - inset
+        let bend = max(0, radius - inset)
+        var path = Path()
+        path.move(to: CGPoint(x: right - bend, y: top))
+        path.addQuadCurve(to: CGPoint(x: right, y: top + bend),
+                          control: CGPoint(x: right, y: top))
+        path.addLine(to: CGPoint(x: right, y: bottom - bend))
+        path.addQuadCurve(to: CGPoint(x: right - bend, y: bottom),
+                          control: CGPoint(x: right, y: bottom))
+        if closed {
+            path.addLine(to: CGPoint(x: rect.minX, y: bottom))
+            path.addLine(to: CGPoint(x: rect.minX, y: top))
+            path.closeSubpath()
+        }
+        return path
     }
 }

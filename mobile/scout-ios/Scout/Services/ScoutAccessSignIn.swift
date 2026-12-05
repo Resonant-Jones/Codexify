@@ -7,6 +7,7 @@ import SwiftUI
 final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     @Published private(set) var isWorking = false
     @Published private(set) var message: String?
+    @Published private(set) var airReadVerified = false
     private var browser: ASWebAuthenticationSession?
     private var operation: UUID?
     private let store = ScoutAccessCredentialStore()
@@ -31,6 +32,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         browser = nil
         isWorking = false
         message = nil
+        airReadVerified = false
     }
 
     func restoreStatus(profile: ScoutEndpointProfile) {
@@ -38,6 +40,10 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         do {
             guard let credential = try store.load(for: profile) else {
                 message = "No ingress credential is stored for this connection. Authorize hosted ingress to continue."
+                return
+            }
+            if ScoutAirAccountConfiguration.isAir(profile), profile.authenticationMode == .localAPIKey {
+                message = "This Air profile has a saved Cloudflare credential."
                 return
             }
             message = credential.expiresAt > Date()
@@ -50,14 +56,32 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
 
     private func qualify(credential: ScoutAccessOAuth.Credential, profile: ScoutEndpointProfile,
                          session: URLSession, identity: UUID) async throws {
-        try ScoutAccessOAuth.requireHosted(profile)
-        var probe = URLRequest(url: ScoutAccessOAuth.resource.appendingPathComponent("api/chat/threads"))
+        if ScoutAirAccountConfiguration.applies(to: profile) {
+            let request = try ScoutAirAccountConfiguration.configurationRequest(profile: profile, ingress: credential)
+            let (data, response) = try await session.data(for: request)
+            guard operation == identity else { throw ScoutAccessOAuthError.superseded }
+            try ScoutAirAccountConfiguration.validateConfiguration(data, response: response)
+            message = "Air ingress verified. Continue to Guardian account sign-in."
+            return
+        }
+        let registration = try ScoutAccessOAuth.registration(for: profile)
+        var url = URLComponents(url: registration.resource.appendingPathComponent("api/chat/threads"),
+                                resolvingAgainstBaseURL: false)!
+        url.queryItems = [URLQueryItem(name: "limit", value: "1")]
+        var probe = URLRequest(url: url.url!)
         probe.setValue("application/json", forHTTPHeaderField: "Accept")
         probe.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await session.data(for: probe)
+        let (data, response) = try await session.data(for: probe)
         guard operation == identity else { throw ScoutAccessOAuthError.superseded }
         guard let http = response as? HTTPURLResponse else { throw ScoutAccessOAuthError.invalidResponse }
-        message = ScoutIngressQualification(response: http).message(response: http)
+        if ScoutAirAccountConfiguration.isAir(profile) {
+            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            airReadVerified = http.statusCode == 200 && payload?["threads"] is [Any]
+            message = airReadVerified ? "Connected to Guardian on the MacBook Air."
+                : "Guardian on the Air could not be verified (HTTP \(http.statusCode))."
+        } else {
+            message = ScoutIngressQualification(response: http).message(response: http)
+        }
     }
 
     func checkStoredIngress(profile: ScoutEndpointProfile) async {
@@ -65,6 +89,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         let identity = UUID()
         operation = identity
         isWorking = true
+        airReadVerified = false
         message = "Checking this connection's stored ingress authorization…"
         defer { if operation == identity { isWorking = false } }
         do {
@@ -95,7 +120,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         }
     }
 
-    private func authorize(_ url: URL) async throws -> URL {
+    private func authorize(_ url: URL, prefersFreshBrowserSession: Bool) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: ScoutAccessOAuth.callback.scheme) { callback, error in
                 if let callback, error == nil {
@@ -105,7 +130,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
                 }
             }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
+            session.prefersEphemeralWebBrowserSession = prefersFreshBrowserSession
             browser = session
             if !session.start() {
                 browser = nil
@@ -119,15 +144,17 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         let identity = UUID()
         operation = identity
         isWorking = true
-        message = "Continue in the system browser to authorize hosted ingress."
+        airReadVerified = false
+        message = "Continue in the system browser to sign in to Cloudflare Access."
         var failureStage = "System-browser authorization"
         defer {
             if operation == identity { isWorking = false; browser = nil }
         }
         do {
-            try ScoutAccessOAuth.requireHosted(profile)
-            var attempt = try ScoutAccessOAuth.Attempt()
-            let callback = try await authorize(attempt.authorizationURL)
+            var attempt = try ScoutAccessOAuth.Attempt(profile: profile)
+            // Keep Air ingress separate from browser state already used to open Air web chat.
+            let callback = try await authorize(attempt.authorizationURL,
+                prefersFreshBrowserSession: ScoutAirAccountConfiguration.applies(to: profile))
             guard operation == identity else { throw ScoutAccessOAuthError.superseded }
             failureStage = "Callback validation"
             let request = try attempt.exchangeRequest(callbackURL: callback)
@@ -150,7 +177,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         } catch {
             guard operation == identity else { return }
             // Never display raw callback URLs, response bodies, or system errors containing credential material.
-            message = failureStage + " did not finish. Retry sign-in; no Guardian account session was created."
+            message = failureStage + " did not finish. Try signing in again."
         }
     }
 
@@ -173,9 +200,10 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
             }
             let session = networkSession()
             defer { session.invalidateAndCancel() }
+            let registration = try ScoutAccessOAuth.registration(for: profile)
             let token = credential.refreshToken ?? credential.accessToken
-            let request = ScoutAccessOAuth.formRequest(url: ScoutAccessOAuth.revocationEndpoint,
-                fields: ["client_id": ScoutAccessOAuth.clientID, "token": token,
+            let request = ScoutAccessOAuth.formRequest(url: registration.revocationEndpoint,
+                fields: ["client_id": registration.clientID, "token": token,
                          "token_type_hint": credential.refreshToken == nil ? "access_token" : "refresh_token"])
             let (_, response) = try await session.data(for: request)
             guard operation == identity else { return }
@@ -184,6 +212,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
                 return
             }
             try store.delete(for: profile)
+            airReadVerified = false
             message = "Ingress revocation accepted; connection credential removed from Keychain. Guardian logout is a separate operation."
         } catch {
             guard operation == identity else { return }
