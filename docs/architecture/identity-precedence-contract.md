@@ -175,6 +175,18 @@ predates snapshot support. Revisionless built-in, environment, and Flow profile
 classes may be captured with `profile_revision = null`; they are compatibility
 runtime classes, not canonical account-owned Persona revisions.
 
+The shared service also commits the captured pair on `ChatCompletionAttempt`
+before queue publication. For a revisioned selection with authenticated
+ordinary-account custody, it verifies the exact owned revision and records
+the canonical Persona subject and the open `persona_profile` binding covering
+the attempt's `created_at`. Hosted Room and account-less admissions record
+only descriptive selection. A SQL NULL record preserves historical uncertainty.
+
+Canonical attempt readers return this immutable admission evidence even after
+reselection or later authoring. Queue acknowledgement has its own receipt.
+Attributing an executed configuration to a completed result requires separate
+worker corroboration.
+
 ### Executed request state
 
 Executed request state is what the worker actually resolves and supplies to the

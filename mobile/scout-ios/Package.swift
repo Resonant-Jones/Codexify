@@ -13,12 +13,15 @@ let package = Package(
             path: "Scout",
             exclude: [
                 "Views/",
+                "Models/ScoutTaskActivity.swift",
+                "Services/ScoutTaskPush.swift",
                 "Resources/",
                 "ScoutApp.swift",
                 "ContentView.swift",
             ],
             sources: [
                 "Models/ScoutAppRoute.swift",
+                "Models/ScoutPushWatch.swift",
                 "Models/ScoutSidebarGesture.swift",
                 "Models/ScoutEndpointProfile.swift",
                 "Models/ScoutHealthSnapshot.swift",
