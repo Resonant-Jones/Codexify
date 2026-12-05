@@ -5990,6 +5990,19 @@ def fetch_account_export_bundle_for_user(
         with conn.cursor() as cur:
             # The upgrade decision and all rows must come from one snapshot.
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            # The account ZIP reader opts into import-state checks. Detect
+            # retained receipts even after their documents have been deleted.
+            if read_import_state:
+                cur.execute("SELECT to_regclass('structured_snapshots') AS relation")
+                if cur.fetchone()["relation"] is not None:
+                    cur.execute(
+                        "SELECT 1 FROM structured_snapshots WHERE user_id = %s LIMIT 1",
+                        (user_id,),
+                    )
+                    if cur.fetchone() is not None:
+                        raise RuntimeError(
+                            "Account archive cannot preserve structured snapshots"
+                        )
             sources, groups = [], []
             if read_import_state:
                 sources = _export_rows(

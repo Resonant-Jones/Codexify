@@ -1,4 +1,4 @@
-"""Internal, request-scoped structured acquisition. No content is persisted."""
+"""Internal structured acquisition and explicitly admitted snapshot persistence."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ from typing import Any
 from fastapi import Request, routing
 
 from guardian.connections.notion import acquisition, credentials, normalization
-from guardian.core.dependencies import get_request_user_scope, verify_account_session
-from guardian.core.project_ownership import classify_project_ownership
-from guardian.db.models import Project
+from guardian.core.storage import create_storage_from_env
+from guardian.services import structured_content_store as store
 from guardian.services.structured_content import NormalizedContent
 
 
@@ -55,11 +54,7 @@ def _now() -> str:
 
 
 def _authorized_account(request: Request, db: Any, project_id: int) -> str:
-    auth = request.headers.get("authorization")
-    cookie = request.cookies.get("gc_session")
-    verify_account_session(request, request.headers.get("x-api-key"), auth, cookie)
-    scope = get_request_user_scope(request, None, auth, cookie)
-    owner = scope.account_id if scope.multi_user_enabled else scope.user_id
+    owner = store.authenticated_owner(request)
     # Use the actual mounted operation and launch posture, including flag and
     # beta-core quarantine. Setup-only access cannot satisfy this check.
     manifest = getattr(request.app.state, "supported_profile_manifest", None)
@@ -72,17 +67,7 @@ def _authorized_account(request: Request, db: Any, project_id: int) -> str:
     ):
         raise PermissionError("Notion read operation is unavailable")
     with db.get_session() as session:
-        project = (
-            session.query(Project)
-            .filter_by(id=project_id, user_id=owner, archived_at=None)
-            .one_or_none()
-        )
-        if (
-            project is None
-            or not owner
-            or classify_project_ownership(project).has_authority_conflict
-        ):
-            raise PermissionError("Destination Project is unavailable")
+        store.require_project(session, owner, project_id)
     return owner
 
 
@@ -127,4 +112,32 @@ def acquire_notion_content(
         finished_at=_now(),
         coverage=capture.coverage,
         normalized=normalized,
+    )
+
+
+def persist_selected_notion_content(
+    request: Request,
+    db: Any,
+    selection: NotionSelection,
+    admission_key: str,
+    *,
+    limits=acquisition.Limits(),
+    storage=None,
+):
+    """Internal explicit import. G3 portability gates any future user entry point."""
+    store.validate_admission_key(admission_key)
+    capture = acquire_notion_content(request, db, selection, limits=limits)
+    # Revision strings and property IDs are observed outside the G1 body
+    # sanitizer. Decline unsafe lineage instead of storing a signed locator.
+    metadata = [admission_key, selection.namespace, capture.source_workspace_id]
+    for revision in capture.coverage.revisions:
+        metadata.extend((revision.revision, revision.last_edited_time))
+    metadata.extend(read.source.property_id for read in capture.coverage.reads)
+    if any(
+        isinstance(value, str) and normalization._secret_url(value)
+        for value in metadata
+    ):
+        raise ValueError("Credential-bearing snapshot lineage")
+    return store._persist_acquired(
+        request, db, admission_key, capture, storage or create_storage_from_env()
     )

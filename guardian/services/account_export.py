@@ -1870,6 +1870,13 @@ def build_account_export_zip(
             for row in rows_by_family["chat_messages"]
         ):
             raise RuntimeError("imported_origin_custody_requires_account_export_v11")
+    # Compatibility readers can return document rows without the canonical
+    # receipt query. A reserved internal body locator requires structured export.
+    if any(
+        str(row.get("src_url") or "").startswith("documents/structured/")
+        for row in rows_by_family.get("uploaded_documents", [])
+    ):
+        raise RuntimeError("Account archive cannot preserve structured snapshots")
     if resolved_schema_version != IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
         for row in rows_by_family["chat_messages"]:
             row.pop("imported_origin_custody", None)

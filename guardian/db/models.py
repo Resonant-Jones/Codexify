@@ -4697,12 +4697,77 @@ class UploadedDocument(Base):
     user: Mapped[User] = relationship("User")
 
     __table_args__ = (
+        UniqueConstraint("id", "user_id", "project_id", name="uq_uploaded_doc_scope"),
         CheckConstraint(
             UPLOADED_DOCUMENT_EMBEDDING_STATUS_CHECK,
             name="uploaded_documents_embedding_status_check",
         ),
     )
     __mapper_args__ = {"eager_defaults": True}
+
+
+class StructuredSnapshot(Base):
+    """Immutable admission evidence. The Project and document rows govern access."""
+
+    __tablename__ = "structured_snapshots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    admission_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    document_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    receipt: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "user_id"],
+            ["projects.id", "projects.user_id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("user_id", "admission_key", name="uq_structured_admission"),
+        UniqueConstraint(
+            "id", "user_id", "project_id", name="uq_structured_snapshot_scope"
+        ),
+        CheckConstraint("document_count > 0", name="ck_structured_snapshot_nonempty"),
+    )
+
+
+class StructuredDocumentMapping(Base):
+    __tablename__ = "structured_document_mappings"
+
+    document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_id: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["snapshot_id", "user_id", "project_id"],
+            [
+                "structured_snapshots.id",
+                "structured_snapshots.user_id",
+                "structured_snapshots.project_id",
+            ],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "user_id", "project_id"],
+            [
+                "uploaded_documents.id",
+                "uploaded_documents.user_id",
+                "uploaded_documents.project_id",
+            ],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "snapshot_id", "source_kind", "source_id", name="uq_structured_source"
+        ),
+    )
 
 
 class TTSOutput(Base):
