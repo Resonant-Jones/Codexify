@@ -335,7 +335,7 @@ struct GuardianChatView: View {
     }
 
     private var sidebarHeader: some View {
-        HStack {
+        ZStack(alignment: .trailing) {
             Button {
                 isNavigationExpanded.toggle()
             } label: {
@@ -351,7 +351,7 @@ struct GuardianChatView: View {
             }
             .accessibilityLabel(isNavigationExpanded ? "Collapse application navigation" : "Expand application navigation")
             .accessibilityValue(isNavigationExpanded ? "Expanded" : "Collapsed")
-            Spacer()
+            .frame(maxWidth: .infinity)
             Button("Close sidebar", systemImage: "xmark") { closeSidebar() }
                 .labelStyle(.iconOnly)
                 .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
