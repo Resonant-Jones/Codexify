@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import SegmentedThemeControl from "@/components/controls/SegmentedThemeControl";
 import { ThemeMode, ExtColors } from "@/types/ui";
-import { ChevronRight, ImagePlus } from "lucide-react";
+import { ChevronRight, FileText, ImagePlus } from "lucide-react";
 import { useConnectors } from "@/features/connectors/useConnectors";
 import { ConnectorCard } from "@/features/connectors/ConnectorCard";
 import {
@@ -399,7 +399,6 @@ export function SettingsView({
     }
     return storedTab ?? "appearance";
   });
-  const [advancedAppearanceOpen, setAdvancedAppearanceOpen] = useState(false);
   const tabButtonRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
     appearance: null,
     feedback: null,
@@ -1105,22 +1104,91 @@ export function SettingsView({
               <div className="text-xs" style={{ color: "var(--muted)" }}>Resolved: {resolved}</div>
             </fieldset>
 
-            <fieldset disabled={!accountAppearance.ready || (accountAppearance.saving && !accountAppearance.wallpaperPending)} className="space-y-[calc(var(--radius-micro)/2)]">
-              <div style={SETTINGS_DENSITY.sectionTitle}>Wallpaper</div>
-              <div className="flex items-center gap-2">
-                <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onUpload} />
-                <Button type="button" variant="ghost" size="sm" className="rounded-[var(--tile-radius,19px)] flex items-center gap-2" onClick={triggerFile}>
-                  <ImagePlus className="h-4 w-4" />
-                  Choose Image
-                </Button>
-                {(wallpaper || accountAppearance.wallpaperPending) && (
-                  <Button type="button" variant="ghost" className="rounded-[var(--tile-radius,19px)]" onClick={clearWallpaper}>
-                    Clear
+            <section aria-label="Wallpaper &amp; Background" className="space-y-[var(--radius-micro)]">
+              <fieldset disabled={!accountAppearance.ready || (accountAppearance.saving && !accountAppearance.wallpaperPending)} className="space-y-[calc(var(--radius-micro)/2)]">
+                <div style={SETTINGS_DENSITY.sectionTitle}>Wallpaper &amp; Background</div>
+                <div className="flex items-center gap-2">
+                  <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onUpload} />
+                  <Button type="button" variant="ghost" size="sm" className="rounded-[var(--tile-radius,19px)] flex items-center gap-2" onClick={triggerFile}>
+                    <ImagePlus className="h-4 w-4" />
+                    Choose Image
                   </Button>
-                )}
-                <span className="text-xs" style={{ color: "var(--muted)" }}>{fileLabel}</span>
-              </div>
-            </fieldset>
+                  {(wallpaper || accountAppearance.wallpaperPending) && (
+                    <Button type="button" variant="ghost" className="rounded-[var(--tile-radius,19px)]" onClick={clearWallpaper}>
+                      Clear
+                    </Button>
+                  )}
+                  <span className="text-xs" style={{ color: "var(--muted)" }}>{fileLabel}</span>
+                </div>
+              </fieldset>
+              <fieldset
+                disabled={!accountAppearance.ready || accountAppearance.saving}
+                className="space-y-[calc(var(--radius-micro)/2)]"
+                aria-labelledby="settings-background-treatment-title"
+                data-testid="background-treatment-section"
+              >
+                <div id="settings-background-treatment-title" style={SETTINGS_DENSITY.sectionTitle}>Background Treatment</div>
+                <p className="text-xs" style={{ color: "var(--muted)" }}>
+                  Adjust the backdrop behind the interface. With a wallpaper, Light adds a white wash and Dark adds a black wash.
+                </p>
+                <div className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]">
+                  <div className="grid grid-cols-1 gap-[var(--shell-gap)] sm:grid-cols-2">
+                    <div className="min-w-0 space-y-[calc(var(--radius-micro)/2)]">
+                      <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
+                        <label
+                          htmlFor="depth-slider"
+                          className="text-sm font-medium"
+                          style={SETTINGS_DENSITY.sectionTitle}
+                        >
+                          Depth
+                        </label>
+                        <span
+                          className="text-xs font-semibold tabular-nums"
+                          style={{ color: "var(--text)" }}
+                        >
+                          {depth}
+                        </span>
+                      </div>
+                      <SettingsRangeControl
+                        id="depth-slider"
+                        data-testid="depth-slider"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={depth}
+                        onChange={(e) => setDepth(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-[calc(var(--radius-micro)/2)]">
+                      <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
+                        <label
+                          htmlFor="fade-slider"
+                          className="text-sm font-medium"
+                          style={SETTINGS_DENSITY.sectionTitle}
+                        >
+                          Fade
+                        </label>
+                        <span
+                          className="text-xs font-semibold tabular-nums"
+                          style={{ color: "var(--text)" }}
+                        >
+                          {fade}
+                        </span>
+                      </div>
+                      <SettingsRangeControl
+                        id="fade-slider"
+                        data-testid="fade-slider"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={fade}
+                        onChange={(e) => setFade(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </fieldset>
+            </section>
 
             <fieldset disabled={!accountAppearance.ready || accountAppearance.saving} className="space-y-[calc(var(--radius-micro)/2)]">
               <div style={SETTINGS_DENSITY.sectionTitle}>System Accent</div>
@@ -1350,148 +1418,46 @@ export function SettingsView({
 
             </div>
             </div>
-            <div
-              data-testid="settings-advanced-appearance"
-              className="mt-[var(--shell-gap)] border-t border-[var(--panel-border)] pt-[var(--shell-gap)]"
+            <section
+              aria-labelledby="settings-file-tile-colors-title"
+              data-testid="file-tile-colors-section"
+              className="mt-[var(--shell-gap)] space-y-[var(--radius-micro)] border-t border-[var(--panel-border)] pt-[var(--shell-gap)]"
             >
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="w-full justify-between px-0 text-sm"
-                style={{ color: "var(--muted)" }}
-                aria-expanded={advancedAppearanceOpen}
-                aria-controls="settings-advanced-appearance-content"
-                onClick={() => setAdvancedAppearanceOpen((open) => !open)}
-              >
-                <span>Advanced Appearance</span>
-                <ChevronRight
-                  aria-hidden="true"
-                  className={`h-4 w-4 ${advancedAppearanceOpen ? "rotate-90" : ""}`}
-                />
-              </Button>
-              <div
-                id="settings-advanced-appearance-content"
-                data-testid="settings-advanced-appearance-content"
-                hidden={!advancedAppearanceOpen}
-                className={advancedAppearanceOpen
-                  ? "grid min-w-0 grid-cols-1 gap-[var(--shell-gap)] pt-[var(--shell-gap)] lg:grid-cols-2"
-                  : "hidden"}
-              >
-                {advancedAppearanceOpen && (
-                  <>
-                    <div className="space-y-[calc(var(--radius-micro)/2)]">
-                      <div style={SETTINGS_DENSITY.sectionTitle}>File Type Colors</div>
-                      <div className="grid grid-cols-4 sm:grid-cols-6 gap-[var(--shell-gap)] max-w-md">
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>PDF</span>
-                          <Input id="color-pdf" type="color" value={extColors.pdf} onChange={(e) => setExtColors({ ...extColors, pdf: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>DOC</span>
-                          <Input id="color-doc" type="color" value={extColors.doc} onChange={(e) => setExtColors({ ...extColors, doc: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>MD</span>
-                          <Input id="color-md" type="color" value={extColors.md} onChange={(e) => setExtColors({ ...extColors, md: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>PNG</span>
-                          <Input id="color-png" type="color" value={extColors.png} onChange={(e) => setExtColors({ ...extColors, png: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>SKETCH</span>
-                          <Input id="color-sketch" type="color" value={extColors.sketch} onChange={(e) => setExtColors({ ...extColors, sketch: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>TXT</span>
-                          <Input id="color-txt" type="color" value={extColors.txt} onChange={(e) => setExtColors({ ...extColors, txt: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>DOCX</span>
-                          <Input id="color-docx" type="color" value={extColors.docx} onChange={(e) => setExtColors({ ...extColors, docx: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>JPEG</span>
-                          <Input id="color-jpeg" type="color" value={extColors.jpeg} onChange={(e) => setExtColors({ ...extColors, jpeg: e.target.value })} className="color-swatch" />
-                        </div>
-                        <div className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
-                          <span className="text-xs" style={SETTINGS_DENSITY.sectionDescription}>CODEX</span>
-                          <Input id="color-codex" type="color" value={extColors.codex} onChange={(e) => setExtColors({ ...extColors, codex: e.target.value })} className="color-swatch" />
-                        </div>
-                      </div>
+              <h3 id="settings-file-tile-colors-title" className="text-base font-semibold">
+                File Tile Colors
+              </h3>
+              <p className="text-xs" style={{ color: "var(--muted)" }}>
+                Set the color used on document tiles for each file type. These colors do not change your wallpaper.
+              </p>
+              <div className="flex flex-wrap items-start gap-[var(--shell-gap)]">
+                <div className="grid min-w-0 max-w-md grid-cols-3 gap-[var(--radius-micro)] sm:grid-cols-6">
+                  {(["pdf", "doc", "md", "png", "sketch", "txt", "docx", "jpeg", "codex"] as const).map((extension) => (
+                    <div key={extension} className="flex flex-col items-center gap-[calc(var(--radius-micro)/2)]">
+                      <label htmlFor={`color-${extension}`} className="text-sm font-semibold">
+                        {extension.toUpperCase()}
+                      </label>
+                      <Input
+                        id={`color-${extension}`}
+                        type="color"
+                        value={extColors[extension]}
+                        onChange={(e) => setExtColors({ ...extColors, [extension]: e.target.value })}
+                        className="color-swatch"
+                      />
                     </div>
-
-                    <fieldset
-                      disabled={!accountAppearance.ready || accountAppearance.saving}
-                      className="space-y-[calc(var(--radius-micro)/2)]"
-                      data-testid="background-treatment-section"
-                    >
-                      <div style={SETTINGS_DENSITY.sectionTitle}>Background Treatment</div>
-                      <p className="text-xs" style={{ color: "var(--muted)" }}>
-                        Adjust wallpaper depth and fade.
-                      </p>
-                      <div className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]">
-                        <div className="grid grid-cols-1 gap-[var(--shell-gap)] sm:grid-cols-2">
-                          <div className="min-w-0 space-y-[calc(var(--radius-micro)/2)]">
-                            <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
-                              <label
-                                htmlFor="depth-slider"
-                                className="text-sm font-medium"
-                                style={SETTINGS_DENSITY.sectionTitle}
-                              >
-                                Depth
-                              </label>
-                              <span
-                                className="text-xs font-semibold tabular-nums"
-                                style={{ color: "var(--text)" }}
-                              >
-                                {depth}
-                              </span>
-                            </div>
-                            <SettingsRangeControl
-                              id="depth-slider"
-                              data-testid="depth-slider"
-                              min={0}
-                              max={1}
-                              step={0.01}
-                              value={depth}
-                              onChange={(e) => setDepth(Number(e.target.value))}
-                            />
-                          </div>
-                          <div className="min-w-0 space-y-[calc(var(--radius-micro)/2)]">
-                            <div className="flex flex-wrap items-center justify-between gap-[var(--radius-micro)]">
-                              <label
-                                htmlFor="fade-slider"
-                                className="text-sm font-medium"
-                                style={SETTINGS_DENSITY.sectionTitle}
-                              >
-                                Fade
-                              </label>
-                              <span
-                                className="text-xs font-semibold tabular-nums"
-                                style={{ color: "var(--text)" }}
-                              >
-                                {fade}
-                              </span>
-                            </div>
-                            <SettingsRangeControl
-                              id="fade-slider"
-                              data-testid="fade-slider"
-                              min={0}
-                              max={1}
-                              step={0.01}
-                              value={fade}
-                              onChange={(e) => setFade(Number(e.target.value))}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </fieldset>
-                  </>
-                )}
+                  ))}
+                </div>
+                <figure className="w-36 space-y-1">
+                  <div className="overflow-hidden rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)]">
+                    <div className="h-2" style={{ backgroundColor: extColors.pdf }} data-testid="file-tile-pdf-preview-color" />
+                    <div className="flex items-center gap-2 p-2 text-sm">
+                      <FileText aria-hidden="true" className="h-4 w-4 shrink-0" style={{ color: extColors.pdf }} />
+                      <span>Sample PDF</span>
+                    </div>
+                  </div>
+                  <figcaption className="text-xs" style={{ color: "var(--muted)" }}>File tile preview</figcaption>
+                </figure>
               </div>
-            </div>
+            </section>
           </SettingsSectionCard>
         )}
 

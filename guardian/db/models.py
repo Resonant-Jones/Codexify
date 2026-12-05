@@ -29,6 +29,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
     event,
     false,
@@ -62,6 +63,9 @@ from guardian.db.migrations.versions import (
 )
 from guardian.db.migrations.versions import (
     d7a4e912c6b0_imported_message_origin_custody as imported_origin_schema,
+)
+from guardian.db.migrations.versions import (
+    f2a6b1c9d704_accepted_chat_persona_attribution as persona_attribution_schema,
 )
 from guardian.extensions.tokens import (
     CAPABILITY_ENTRY_PROVENANCE_CLASSES,
@@ -1625,6 +1629,31 @@ def _compile_sqlite_intent_revision_check(_expr, _compiler, **_kwargs):
     return intent_schema.REVISION_CHECK_SQL.format(version_byte="X'01'")
 
 
+class _AcceptedPersonaAttributionCheck(TextClause):
+    """Keep the dialect-specific check when fixtures copy ORM metadata."""
+
+    inherit_cache = True
+
+
+@compiles(_AcceptedPersonaAttributionCheck, "sqlite")
+def _compile_sqlite_persona_attribution_check(_expr, _compiler, **_kwargs):
+    return (
+        "accepted_persona_attribution IS NULL OR "
+        "json_type(accepted_persona_attribution) = 'object'"
+    )
+
+
+class _AcceptedPersonaJSON(TypeDecorator):
+    """Omit an unset attribute from INSERT and bind explicit None as SQL NULL."""
+
+    impl = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+    should_evaluate_none = True
+    cache_ok = True
+
+    def as_generic(self, allow_nulltype: bool = False) -> JSON:
+        return self.impl.as_generic(allow_nulltype=allow_nulltype)
+
+
 class ChatCompletionAttempt(Base):
     """Durable identity and thread binding for one queued chat completion."""
 
@@ -1658,6 +1687,9 @@ class ChatCompletionAttempt(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     # Original authenticated ordinary-chat custody; NULL legacy rows confer none.
     accepted_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    accepted_persona_attribution: Mapped[dict[str, Any] | None] = mapped_column(
+        _AcceptedPersonaJSON(), deferred=True
+    )
     # A historical identity snapshot. Source deletion leaves it unresolved.
     accepted_user_message_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True
@@ -1703,6 +1735,10 @@ class ChatCompletionAttempt(Base):
             name="ck_chat_attempt_source_requires_account",
         ),
         CheckConstraint(
+            _AcceptedPersonaAttributionCheck(persona_attribution_schema.SHAPE),
+            name=persona_attribution_schema.CHECK,
+        ),
+        CheckConstraint(
             _AcceptedIntentRevisionCheck(intent_schema.REVISION_CHECK),
             name=intent_schema.CHECK,
         ),
@@ -1727,11 +1763,11 @@ class ChatCompletionAttempt(Base):
     )
 
 
-for _intent_ddl in intent_schema.CUSTODY_DDL:
+for _custody_ddl in (*intent_schema.CUSTODY_DDL, *persona_attribution_schema.CUSTODY_DDL):
     event.listen(
         ChatCompletionAttempt.__table__,
         "after_create",
-        DDL(_intent_ddl).execute_if(dialect="postgresql"),
+        DDL(_custody_ddl).execute_if(dialect="postgresql"),
     )
 
 
