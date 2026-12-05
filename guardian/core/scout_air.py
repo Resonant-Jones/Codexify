@@ -122,12 +122,14 @@ class AirNativePrincipal:
 def _request_principal(
     request: Request | None, method: str
 ) -> AirNativePrincipal | None:
-    if request is None or request.method != method or not matches_origin(request):
-        return None
-    if not account_route(method, request.url.path):
+    if request is None:
         return None
     principal = getattr(request.state, "scout_air_principal", None)
-    return principal if isinstance(principal, AirNativePrincipal) else None
+    if not isinstance(principal, AirNativePrincipal):
+        return None
+    if request.scope.get("method") != method or not matches_origin(request):
+        return None
+    return principal if account_route(method, request.url.path) else None
 
 
 def read_principal(request: Request | None) -> AirNativePrincipal | None:
