@@ -420,6 +420,7 @@ class _SyntheticDurableAttempt:
             "completed_message_id": self.durable_completion_message_id,
             "terminal_event_type": None,
             "terminal_outcome": None,
+            "accepted_persona_attribution": None,
             "deadline_snapshot": None,
         }
 

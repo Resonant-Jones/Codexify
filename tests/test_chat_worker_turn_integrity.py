@@ -60,6 +60,7 @@ def _durable_attempt_row(task: ChatCompletionTask) -> dict[str, Any]:
         "completed_message_id": None,
         "terminal_event_type": None,
         "terminal_outcome": None,
+        "accepted_persona_attribution": None,
         "deadline_snapshot": None,
     }
 

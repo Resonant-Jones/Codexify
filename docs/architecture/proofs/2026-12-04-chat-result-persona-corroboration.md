@@ -37,9 +37,10 @@ explicit and inherited projections and an altered system message. The rescue
 and continuation paths call the same guarded dispatch port. Their provider
 transports were not individually qualified by this proof.
 
-Four existing test fixtures required alignment with the exercised contracts.
-The streaming, blank-output and Hosted Room fixtures now represent historical
-SQL NULL explicitly. The provider-resolution fixture supplies its synthetic
+Seven existing test fixtures required alignment with the exercised contracts.
+The streaming, blank-output, Hosted Room, terminal-integrity and turn-integrity
+fixtures now represent historical SQL NULL explicitly. The RAG queue fixture
+projects the selection actually captured by its admission stub. The provider-resolution fixture supplies its synthetic
 empty tool checkpoint. Production still refuses an incomplete attempt record.
 
 ## Real inference
@@ -81,3 +82,12 @@ The migration-head claim and qualification-registry unit suites passed
 42 tests. The Alembic head, staged whitespace check and new-file lint checks
 passed. The final committed registry and complete backend command are checked
 separately against the final source candidate.
+
+The first full backend run on the initial merge candidate exposed an incomplete
+synthetic attempt in the terminal-integrity suite. After the fixture corrections
+above, the terminal-integrity, turn-integrity and deterministic RAG suites
+passed all 33 tests. A supplemental preflight of the separate Guardian
+completion-semantics suite stopped at its metadata-persistence test because
+that fixture supplies a null repository to the durable attempt reader. The
+integrated baseline also calls `_sa_session()` on that repository. The fixture
+is outside the backend CI command and the requested focused suites.
