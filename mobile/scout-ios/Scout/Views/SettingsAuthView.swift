@@ -24,6 +24,7 @@ struct SettingsAuthView: View {
     @State private var isSigningOut = false
     @State private var signInResult: String?
 
+    @ObservedObject private var diagnostic = AirDiagnostic.shared
     @StateObject private var accessSignIn = ScoutAccessSignIn()
     @StateObject private var accountSignIn = ScoutAccountSignIn()
 
@@ -117,6 +118,15 @@ struct SettingsAuthView: View {
                 }
 
                 if draftProfile.authenticationMode == .remoteSession {
+                    if ScoutAirAccountConfiguration.applies(to: draftProfile) {
+                        Section("AIR diagnostic · build 109") {
+                            if diagnostic.stages.isEmpty {
+                                Text("Ready for one fresh-browser sign-in")
+                            } else {
+                                ForEach(diagnostic.stages, id: \.rawValue) { stage in Text(stage.rawValue) }
+                            }
+                        }
+                    }
                     Section("Account") {
                         Text(hasUsableAccount ? "Signed in on this device" : "Not signed in")
                             .foregroundStyle(.secondary)

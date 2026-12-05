@@ -3,6 +3,42 @@ import UIKit
 import AuthenticationServices
 import SwiftUI
 
+enum AirDiagnosticStage: String {
+    case started = "Attempt started"
+    case ingressBrowser = "Ingress browser started"
+    case ingressCallback = "Ingress callback received"
+    case ingressQualified = "Ingress configuration verified"
+    case handoffLogin = "Guardian login path requested"
+    case statePresent = "Guardian state key present"
+    case challengePresent = "Guardian challenge key present"
+    case guardianBrowser = "Guardian browser started"
+    case guardianCallback = "Guardian callback received"
+    case signedIn = "Account session stored after protected read"
+    case ingressStopped = "Ingress stage stopped"
+    case guardianStopped = "Guardian stage stopped"
+}
+
+@MainActor
+final class AirDiagnostic: ObservableObject {
+    static let shared = AirDiagnostic()
+    @Published private(set) var stages: [AirDiagnosticStage] = []
+    private var file: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("scout-air-stage-markers.txt")
+    }
+    func begin() {
+        stages = []
+        mark(.started)
+    }
+    func mark(_ stage: AirDiagnosticStage) {
+        guard stage == .started || !stages.isEmpty else { return }
+        guard !stages.contains(stage) else { return }
+        stages.append(stage)
+        let markers = stages.map(\.rawValue).joined(separator: "\n")
+        try? Data(markers.utf8).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+}
+
 @MainActor
 final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     @Published private(set) var isWorking = false
@@ -61,6 +97,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
             let (data, response) = try await session.data(for: request)
             guard operation == identity else { throw ScoutAccessOAuthError.superseded }
             try ScoutAirAccountConfiguration.validateConfiguration(data, response: response)
+            AirDiagnostic.shared.mark(.ingressQualified)
             message = "Air ingress verified. Continue to Guardian account sign-in."
             return
         }
@@ -109,6 +146,11 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
     }
 
     func ensureAuthorized(profile: ScoutEndpointProfile) async -> Bool {
+        if ScoutAirAccountConfiguration.applies(to: profile) {
+            AirDiagnostic.shared.begin()
+            await signIn(profile: profile)
+            return AirDiagnostic.shared.stages.contains(.ingressQualified)
+        }
         do {
             _ = try await ScoutIngressRenewal.shared.credential(for: profile)
             message = "A hosted credential is available for this connection."
@@ -120,7 +162,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         }
     }
 
-    private func authorize(_ url: URL) async throws -> URL {
+    private func authorize(_ url: URL, freshAirSession: Bool) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: ScoutAccessOAuth.callback.scheme) { callback, error in
                 if let callback, error == nil {
@@ -130,11 +172,13 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
                 }
             }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
+            session.prefersEphemeralWebBrowserSession = freshAirSession
             browser = session
             if !session.start() {
                 browser = nil
                 continuation.resume(throwing: ScoutAccessOAuthError.rejectedAuthorization)
+            } else if freshAirSession {
+                AirDiagnostic.shared.mark(.ingressBrowser)
             }
         }
     }
@@ -146,14 +190,16 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         isWorking = true
         airReadVerified = false
         message = "Continue in the system browser to sign in to Cloudflare Access."
+        let diagnostic = ScoutAirAccountConfiguration.applies(to: profile)
         var failureStage = "System-browser authorization"
         defer {
             if operation == identity { isWorking = false; browser = nil }
         }
         do {
             var attempt = try ScoutAccessOAuth.Attempt(profile: profile)
-            let callback = try await authorize(attempt.authorizationURL)
+            let callback = try await authorize(attempt.authorizationURL, freshAirSession: diagnostic)
             guard operation == identity else { throw ScoutAccessOAuthError.superseded }
+            if diagnostic { AirDiagnostic.shared.mark(.ingressCallback) }
             failureStage = "Callback validation"
             let request = try attempt.exchangeRequest(callbackURL: callback)
             failureStage = "PKCE token exchange"
@@ -175,6 +221,7 @@ final class ScoutAccessSignIn: NSObject, ObservableObject, ASWebAuthenticationPr
         } catch {
             guard operation == identity else { return }
             // Never display raw callback URLs, response bodies, or system errors containing credential material.
+            if diagnostic { AirDiagnostic.shared.mark(.ingressStopped) }
             message = failureStage + " did not finish. Try signing in again."
         }
     }
