@@ -101,6 +101,7 @@ def account_route(path: str, method: str) -> bool:
         )
         or path
         in {"/api/media/documents", "/api/auth/logout", "/api/auth/scout/handoff"}
+        or (path == "/api/auth/scout/push-watches" and method in {"PUT", "DELETE"})
         or (path == "/api/auth/scout/profile" and method in {"GET", "PATCH"})
         or (
             path == "/api/auth/scout/profile/presentation"
