@@ -9,8 +9,6 @@ This module is imported by route modules to avoid circular imports
 with guardian_api.py.
 """
 
-import base64
-import hashlib
 import hmac
 import logging
 import os
@@ -289,6 +287,13 @@ class RequestUserScope:
     subject_id: str | None = None
     account_id: str | None = None
     multi_user_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class RemoteAccountPrincipal:
+    """Verified remote account authority from one exact-purpose credential."""
+
+    subject_id: str
 
 
 _PRINCIPAL_SESSION_FACTORY: Any = None
@@ -604,16 +609,15 @@ def get_request_user_scope(
 
 def _remote_token_secrets() -> List[str]:
     """
-    Collect candidate secrets for remote session/JWT validation.
+    Collect configured account-session signing secrets.
 
-    GUARDIAN_SESSION_SECRET is preferred. GUARDIAN_JWT_SECRET and
-    GUARDIAN_API_KEY are accepted for compatibility with existing setups.
+    The raw Guardian API key is operator material and is never an account-token
+    signing secret.
     """
     secrets: List[str] = []
     for env_name in (
         "GUARDIAN_SESSION_SECRET",
         "GUARDIAN_JWT_SECRET",
-        "GUARDIAN_API_KEY",
     ):
         value = (os.getenv(env_name) or "").strip()
         if value and value not in secrets:
@@ -621,23 +625,16 @@ def _remote_token_secrets() -> List[str]:
     return secrets
 
 
-def _remote_single_user_account_jwt_subject(token: str) -> str | None:
-    """Return the verified account subject for the single-user JWT lane."""
-    if jwt is None or _multi_user_mode_enabled():
+def _remote_account_jwt_subject(token: str) -> str | None:
+    """Return the verified account subject carried by an account JWT."""
+    if jwt is None:
         return None
 
     raw = token.strip()
     if not raw:
         return None
 
-    # The raw Guardian API key is operator material, not an account JWT signer.
-    account_secrets = []
-    for env_name in ("GUARDIAN_SESSION_SECRET", "GUARDIAN_JWT_SECRET"):
-        secret = (os.getenv(env_name) or "").strip()
-        if secret and secret not in account_secrets:
-            account_secrets.append(secret)
-
-    for secret in account_secrets:
+    for secret in _remote_token_secrets():
         try:
             claims = jwt.decode(
                 raw,
@@ -656,38 +653,37 @@ def _remote_single_user_account_jwt_subject(token: str) -> str | None:
     return None
 
 
-def _is_valid_remote_token(token: str) -> bool:
-    """
-    Validate a remote-mode bearer/cookie token as session or JWT.
+def _remote_single_user_account_jwt_subject(token: str) -> str | None:
+    """Return the verified account subject for the single-user JWT lane."""
+    if _multi_user_mode_enabled():
+        return None
+    return _remote_account_jwt_subject(token)
+
+
+def _resolve_remote_account_principal(
+    token: str,
+) -> RemoteAccountPrincipal | None:
+    """Resolve one exact-purpose remote account credential.
+
+    Signature validity alone is never account authority. Hosted Room guest,
+    operator, legacy purpose-less, and unrelated signed tokens all fail this
+    boundary without cross-lane fallback.
     """
     raw = token.strip()
     if not raw:
-        return False
+        return None
 
-    # First check native Guardian session tokens.
-    ok, _subject = verify_session_token(raw)
-    if ok:
-        return True
-    if _verify_session_token_fallback(raw):
-        return True
+    if not verify_session_token_for_purpose(raw, ACCOUNT_SESSION_PURPOSE):
+        return None
 
-    # Then check JWT tokens signed with configured secrets.
-    if jwt is None:
-        return False
+    native_valid, subject = verify_session_token(raw)
+    if not native_valid:
+        subject = _remote_account_jwt_subject(raw)
 
-    for secret in _remote_token_secrets():
-        try:
-            jwt.decode(
-                raw,
-                secret,
-                algorithms=["HS256"],
-                options={"verify_aud": False},
-            )
-            return True
-        except Exception:
-            continue
-
-    return False
+    normalized_subject = str(subject or "").strip()
+    if not normalized_subject:
+        return None
+    return RemoteAccountPrincipal(subject_id=normalized_subject)
 
 
 def _configured_local_api_keys() -> List[str]:
@@ -736,45 +732,6 @@ def _valid_local_api_key_candidate(
     return None
 
 
-def _verify_session_token_fallback(token: str) -> bool:
-    """
-    Fallback validator for Guardian session tokens.
-
-    `guardian.core.auth.verify_session_token` splits raw token bytes on every '.'
-    and can reject valid tokens when signature bytes contain '.'. This parser uses
-    the first three delimiters only and treats the remainder as signature bytes.
-    """
-    try:
-        raw = base64.urlsafe_b64decode(token.encode("ascii"))
-        dot1 = raw.find(b".")
-        dot2 = raw.find(b".", dot1 + 1) if dot1 >= 0 else -1
-        dot3 = raw.find(b".", dot2 + 1) if dot2 >= 0 else -1
-        if dot1 < 0 or dot2 < 0 or dot3 < 0:
-            return False
-
-        payload = raw[:dot3]
-        exp_raw = raw[dot1 + 1 : dot2]
-        sig = raw[dot3 + 1 :]
-        if not sig:
-            return False
-
-        exp = int(exp_raw.decode("utf-8", "ignore"))
-        if exp < int(time_module.time()):
-            return False
-
-        for secret in _remote_token_secrets():
-            digest = hmac.new(
-                secret.encode("utf-8"),
-                payload,
-                hashlib.sha256,
-            ).digest()
-            if hmac.compare_digest(sig, digest):
-                return True
-    except Exception:
-        return False
-    return False
-
-
 def verify_api_key(
     request: Request = None,
     x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
@@ -807,13 +764,17 @@ def verify_api_key(
         # present a signed session for an allowlisted email.
         return require_preview_principal(request).email
 
+    mode = _auth_mode()
     session_token = extract_session_token(authorization, gc_session)
     if session_token:
-        session_user_id = resolve_session_user_id(authorization, gc_session)
-        if session_user_id:
-            return session_token
+        if mode == "remote":
+            if _resolve_remote_account_principal(session_token) is not None:
+                return session_token
+        else:
+            session_user_id = resolve_session_user_id(authorization, gc_session)
+            if session_user_id:
+                return session_token
 
-    mode = _auth_mode()
     if mode == "remote":
         if x_api_key and x_api_key.strip():
             logger.warning(
@@ -840,16 +801,22 @@ def verify_api_key(
         bearer_token: Optional[str] = None
         if authorization and authorization.lower().startswith("bearer "):
             bearer_token = authorization[7:].strip() or None
-        if bearer_token and _is_valid_remote_token(bearer_token):
+        if (
+            bearer_token
+            and _resolve_remote_account_principal(bearer_token) is not None
+        ):
             return bearer_token
 
-        if gc_session and _is_valid_remote_token(gc_session):
+        if (
+            gc_session
+            and _resolve_remote_account_principal(gc_session) is not None
+        ):
             return gc_session
 
         logger.warning("Unauthorized remote auth attempt (session/JWT required)")
         raise HTTPException(
             status_code=401,
-            detail="Remote mode requires a valid session/JWT token",
+            detail="Remote mode requires a valid account session/JWT token",
         )
 
     candidates: List[str] = []
@@ -1040,7 +1007,12 @@ def require_operator_auth(
     if presented_token:
         if verify_session_token_for_purpose(presented_token, OPERATOR_SESSION_PURPOSE):
             return "operator-session"
-        if _is_valid_remote_token(presented_token) or cookie_token:
+        if (
+            get_verified_session_token_purpose(presented_token) is not None
+            or verify_session_token(presented_token)[0]
+            or is_verified_guest_session_token(presented_token)
+            or cookie_token
+        ):
             raise HTTPException(
                 status_code=401, detail="Operator authentication required"
             )
