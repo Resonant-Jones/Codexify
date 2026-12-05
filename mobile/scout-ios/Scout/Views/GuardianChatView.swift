@@ -343,7 +343,8 @@ struct GuardianChatView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 36, height: 36)
+                    // The glyph occupies 435 of the asset's 512 vertical pixels.
+                    .frame(width: 42.4, height: 42.4)
                     .foregroundStyle(colorScheme == .dark ? Color.white : Color(white: 0.06))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
