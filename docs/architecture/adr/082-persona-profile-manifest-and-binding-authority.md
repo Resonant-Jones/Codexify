@@ -358,3 +358,266 @@ supported-surface change is authorized by this ADR alone.
 ADR-082 establishes one ownership model before implementation creates a
 second. Persona Studio may author the mask; it may not quietly inherit the
 keys to the kingdom.
+
+## Accepted extension — model intent for canonical Lenses
+
+**2026-12-02 · Accepted by the operator for isolated implementation and verification.** This extension
+applies to account-owned Persona Profiles selected as Lenses. The accepted
+decision above and the release HOLD stand. The proposal at `49490469397f` used
+`ed33f01d89d8` as its source baseline.
+
+### What the author chooses
+
+| Model intent | Contribution from the selected immutable revision |
+| --- | --- |
+| `INHERIT` | Contribute the authored character prompt. Supply no provider, model, temperature, or other inference override. Independently selected conversation and turn settings follow ordinary runtime precedence. |
+| `EXPLICIT` | Contribute the character prompt and the authored model configuration through the existing per-field resolution path. Existing provider authorization, inventory, availability, and fallback rules govern dispatch. |
+
+Both modes preserve Guardian's role and the existing treatment of all other
+manifest fields. Model intent grants no provider, tool, memory, or retrieval
+authority. A new character-only Lens created in My Guardian starts in
+`INHERIT`. Lens Editor exposes the choice explicitly. Editing a character
+prompt in either surface preserves the selected revision's model intent and
+unrelated configuration, including when the authored values match defaults.
+
+### Manifest, API, and database compatibility
+
+The v1 validator requires a nonempty provider and model plus a temperature in
+range. Before this extension, the current-row SQL projection and API response also
+required these values. The browser substituted zero for a missing temperature
+and restore read the tuple directly from the manifest. All readers therefore
+need the versioned contract before a deployment enables v2 writes.
+
+| Manifest version | Write and read contract |
+| --- | --- |
+| `codexify.persona/v1` | Continue reading and round-tripping the original schema. Every existing revision has its historical explicit-model behavior by definition of v1. Preserve its serialized manifest, identity, revision, and ownership. |
+| `codexify.persona/v2` with `model.intent = INHERIT` | The complete model object is `{"intent":"INHERIT"}`. Reject additional model properties, including nulls. In particular there is no dormant provider, model, temperature, topK, topP, or maxTokens. |
+| `codexify.persona/v2` with `model.intent = EXPLICIT` | Require the discriminator and the existing provider, model, and temperature fields with their v1 validation. Preserve the existing optional sampling fields and their current execution semantics. |
+
+Dispatch validation by `apiVersion` and, for v2, by the required discriminator.
+Reject unknown versions, missing or unknown v2 intent, mixed shapes, and
+client-assigned revision numbers before writing. Never infer intent from a
+model name, default value, missing field, SQL null, or environment.
+
+Keep one account-bound save transaction. Append an immutable revision, update
+the current pointer, and project from that revision. Use one forward migration
+to make `persona_profiles.model_provider`, `model_id`, and `temperature`
+nullable with an all-null-or-all-present check and the existing temperature
+range check. Project three SQL nulls for INHERIT and the authored tuple for
+explicit v1/v2. Preserve existing rows in place. The projection is rebuildable
+from the manifest. List and detail responses may omit the three legacy summary
+fields for INHERIT under the existing response serializer. The canonical
+manifest always identifies the mode, including on reload.
+
+An intent change requires a deliberate v2 manifest write and a new,
+server-assigned revision. Bind a v2 update to the editor's last acknowledged
+base revision with an `expected_revision` precondition on the update envelope.
+Check under the same profile lock and return conflict on a stale base. Treat
+an unchanged save at the current base as a no-op. After an uncertain response,
+read back before retrying. Keep v1 creation and edits usable on v1 profiles,
+including legacy five-field clients. A character-only edit to v1 keeps v1.
+Reject legacy updates or v1 replacement manifests against a v2 current
+revision before writing. A character editor or draft import must never turn
+field edits, template defaults, or a stale local copy into a mode change.
+
+### Conversation selection and execution
+
+Saving a revision leaves every conversation pin and accepted task intact.
+Only the existing governed, ownership-checked selection action pins a new
+revision. Its durable receipt and owned-thread readback identify the selection.
+The switch writes the profile ID and revision and leaves `thread_config`
+alone. Resolve the account-owned revision identified by the accepted task's
+existing selection snapshot, including after a later edit or switch. Preserve
+the existing semantics for legacy tasks without a snapshot and for revisionless
+catalog or flow selections. An unavailable canonical pin fails closed.
+
+For INHERIT, build the Lens contribution fresh from that revision with absent
+inference overrides. Never merge the previous Lens's overrides, copy them into
+a turn or thread configuration, or erase independently selected settings that
+happen to have the same values. Apply this rule at acceptance, execution,
+retry, and reload. The test oracle is the ordinary routing and sampling result
+for identical independent inputs with no Lens inference contribution. Today a
+nonempty `thread_config` takes precedence over conflicting request settings.
+Without it, the requested model and ordinary runtime defaults take their
+existing paths. Keep that precedence in both modes.
+
+Catalog, selection readback, and the chat UI must represent an inherited Lens
+as supplying no model override. In particular the current local/cloud display
+default cannot label an inherited Lens as a cloud selection. A provider name in
+an outbound request describes execution. It does not establish which input
+selected it.
+
+### Account export, restore, and rollback
+
+Keep the `account-export.v3` envelope and existing ownership and integrity
+checks. Export each immutable revision with its original manifest version and
+content. Restore validates every embedded manifest, owner binding, current
+pointer, and historical thread pin before writing, then rebuilds the current
+SQL tuple from the revision named by the archive. Share the projection rule
+with ordinary saves. Preserve mixed v1/v2 history, including an explicit pin
+to an older revision. An unsupported version, malformed mode, foreign binding,
+or conflicting immutable revision must fail without partial restoration.
+
+Upgrade readers before enabling v2 writes, including restore tooling, the API,
+every completion worker, and both editors. Verify the actual database head and
+reader versions on the candidate. Older readers may reject a list or archive
+containing v2. Before the first v2 write, verify a paired application/schema
+rollback in isolation. Once **any** v2 revision exists, even if it is only in
+history, refuse downgrade to the v1-only schema/readers. Recovery keeps the
+expanded schema and a v2-capable reader/worker set, with new v2 writes
+suspended. Rehearse reading, executing pinned work, and exporting after that
+rollback. Keep history intact throughout.
+
+### Authorized implementation scope
+
+Paths are repository-relative. Inside each row, filenames are relative to
+the directory in the first column. The operator approved this write boundary on
+2026-12-02. Historical migrations and evidence stay intact.
+
+| Directory | Files | Purpose |
+| --- | --- | --- |
+| `guardian/cognition/system_profiles/` | `manifest.py`, `store.py`, `resolver.py` | Validate v1/v2, share the projection rule, persist revisions, and resolve owned catalog entries and pins. |
+| `guardian/db/` | `models.py`, **new** `migrations/versions/4f89a1c72e6d_allow_inherited_lens_model_projection.py` | Match ORM and SQL nullability and constraints. Attach one migration to the verified integration head and guard downgrade. |
+| `guardian/routes/` | `persona_profiles.py`, `chat.py` | Support versioned writes, the base-revision check, and truthful response metadata. Keep the existing selection and completion entry points. |
+| `guardian/core/` | `chat_completion_service.py` | Limit changes to consuming optional Lens contributions at the existing worker boundary if required by the execution tests. |
+| `guardian/services/` | `account_export.py`, `account_restore.py` | Validate and round-trip mixed versions and rebuild the current projection. |
+| `frontend/src/features/personaStudio/` | `personaStudioApi.ts`, `personaStudioStore.ts`, `PersonaStudioPage.tsx`, `PersonaPreviewPanel.tsx`, `lib/personaStudioConfigurator.ts` | Update the shared decoder, draft, save, import, controls, and previews. Require a deliberate mode selection before editing inference overrides. |
+| `frontend/src/features/` | `settings/components/MyGuardianPanel.tsx`, `chat/GuardianChat.tsx` | Create character-only Lenses through the shared store and represent inherited selections accurately. |
+| `docs/architecture/` | `persona-studio.md`, `identity-precedence-contract.md`, `user-facing-settings-catalog.md`, `00-current-state.md` | Document implemented behavior after proof. Limit the current-state edit to the mechanically checked migration head and count. |
+| `docs/qualification/` | `registry.json` | Regenerate only if the canonical generator reports drift. Preserve evidence and verdicts. |
+
+| Test directory | Files in the authorized test-edit boundary |
+| --- | --- |
+| `tests/migration/` | **new** `test_inherited_lens_model_projection.py` |
+| `guardian/tests/` | `test_persona_profiles.py`, `test_persona_profile_runtime.py` |
+| `tests/cognition/` | `test_system_profile_resolver.py` |
+| `tests/routes/` | `test_chat_profile_state.py`, `test_chat_complete_thread_config_precedence.py` |
+| `tests/core/` | `test_chat_completion_service_model_selection_trace.py`, `test_chat_completion_service_identity_wiring.py` |
+| `tests/tasks/` | `test_chat_completion_profile_snapshot.py` |
+| `tests/services/` | `test_account_export_persona_profiles.py` |
+| `frontend/src/features/personaStudio/__tests__/` | `personaStudioApi.test.ts`, `personaStudioApiMock.ts`, `personaStudioStore.persistence.test.tsx`, `PersonaStudioPage.persistence.test.tsx`, `personaStudioConfigurator.test.ts` |
+| `frontend/src/features/settings/components/__tests__/` | `MyGuardianPanel.test.tsx` |
+| `frontend/src/features/chat/__tests__/` | `GuardianChat.test.tsx`, `GuardianChat.thread-config.test.tsx` |
+
+Exercise the existing PostgreSQL command receipts, task enqueue, migration
+head, and archive round-trip suites as additional read-only regression checks.
+Keep the queue wire contract, provider adapters, Guardian prompt renderer,
+command authority, and account defaults outside the write boundary.
+
+### Verification matrix and qualification gates
+
+| Case | Required observation |
+| --- | --- |
+| INHERIT with an explicit turn model | With no competing thread config, an authorized turn selection reaches the provider with the exact canonical character prompt and Guardian role. With a conflicting saved thread config, reproduce ordinary thread precedence. Check the source of the model and temperature as well as their values. |
+| INHERIT without an explicit turn model | Run with an independently saved conversation model, with partial thread config, and with no thread config. Compare each dispatch and sampling choice with its ordinary control. The Lens contributes no inference fields. |
+| EXPLICIT followed by INHERIT | Use distinguishable model and temperature values. Confirm A's existing behavior, then select B through the governed action. Verify receipt, pin, unchanged independent thread settings, cleared Lens overrides, and B's prompt at dispatch. Repeat after reload/worker restart and retry the same selection attempt. Include an independent value equal to A's to catch destructive clearing. |
+| Character-only edits and deliberate mode changes | Save edits to v1, v2 EXPLICIT, and v2 INHERIT from both editors. Read back the exact prompt, acknowledged revision, mode, and unrelated authored fields. A deliberate mode change produces one new revision. Exercise no-op, stale concurrent writer, incompatible legacy writer, and unauthorized account cases. |
+| Historical revisions and accepted tasks | Pin A, accept work, then edit or switch before execution. Exercise both mode directions and an original v1 revision. The worker executes the accepted ID/revision and its character/model behavior. The thread changes only on explicit selection. Unavailable pins and denied providers follow existing policy. |
+| Export and restore | Restore an owned mixed-version archive on PostgreSQL, including an INHERIT current revision and a thread pinned to an older EXPLICIT revision, then reverse the modes. Compare revisions, manifests, SQL tuples, bindings, pins, and re-export. Repeating restore preserves history. Tampered, incompatible, and foreign records fail before writes. |
+| Upgrade and recovery | Upgrade a populated v1 database, compare pre/post historical records, reject partial SQL tuples, and exercise both rollback points. Verify an old reader fails closed on a v2 archive. |
+
+The operator authorized implementation and isolated verification. AIR qualification requires
+separate deployment approval, normal authentication as the standard AIR bot
+account, and a fresh bot-owned conversation. Use authorized DeepSeek and the
+existing opt-in provider capture. Record the requested settings, canonical
+revision, receipt and thread pin, accepted task, actual provider/model and
+sampling, and verification of both the Guardian role and exact synthetic prompt.
+Correlate one provider turn to exactly one persisted assistant reply and reload
+the thread. Keep raw private content out of diagnostics. AIR deployment is
+blocked and release qualification remains HOLD.
+
+### Isolated verification on 2026-12-02
+
+The authenticated API, queue, completion worker, PostgreSQL database and browser
+used disposable account state. The opt-in capture recorded the request delivered
+to local Whoosh'd/MLX Gemma `gemma-4-12B-it-qat-4bit`. Each comparison below
+used the same independent inputs in an ordinary conversation and in a second
+conversation pinned to `inherit-02cadbe1c` revision 1. Both sides dispatched to
+the same local model with provider-default temperature 0.7. The worker had no
+Lens provider, model or temperature override on the INHERIT side.
+
+| Independent configuration | Effective provider source | Effective model source | Control / INHERIT thread | Persisted assistant IDs |
+| --- | --- | --- | --- | --- |
+| Empty thread, explicit local turn model | Turn | Turn | 25 / 26 | 57 / 58 |
+| Empty thread, no requested model | Ordinary accepted provider | Runtime default | 27 / 28 | 59 / 60 |
+| Saved conversation provider and model | Thread | Thread | 29 / 30 | 61 / 62 |
+| Partial thread, reasoning mode only | Runtime default | Runtime default | 31 / 32 | 63 / 64 |
+| Saved local configuration, conflicting turn provider | Thread | Thread | 33 / 34 | 65 / 66 |
+
+New conversations already carried model settings. Empty and partial configurations
+were seeded on fresh synthetic threads to cover those historical states. A trial
+with an unavailable turn model was rejected on both sides. Only one local model
+was advertised. The conflicting provider case therefore used the same advertised
+model ID.
+
+For thread 26, the owned selection receipt was `run_548020703d6a4f8c`.
+Accepted task `16be2e49-c049-42b2-96e4-ad485c026dec` retained revision 1.
+The complete outbound system message contained the revised Guardian role and
+the canonical multiline character text, including its blank line, indentation,
+internal trailing spaces and Cyrillic. The canonical character SHA-256 was
+`ace6bb9cc5b2d49d162e6fa4ab72531c4bdd109e3b24929f3d9ba2588fa01255`.
+The captured request SHA-256 was
+`e4a883e0d4e101ca24f962795265e5f9be2362d1486b74dd6e40cdf4acdf6b40`.
+A second message read returned exactly one assistant reply, ID 58.
+
+Two additional turns were accepted before reselection and dispatched while new
+v2 revision writes were suspended. Thread 35 executed EXPLICIT revision 1 at
+0.23, and thread 36 executed INHERIT revision 1 at 0.7. The independently saved
+model equaled the first Lens's model and survived both switches. Authoring
+EXPLICIT revision 2 at 0.81 after acceptance left both queued snapshots intact.
+Each turn produced one assistant reply, IDs 67 and 68 respectively.
+
+My Guardian and Lens Editor each saved and reloaded a character edit on an
+original v1 Lens, a v2 EXPLICIT Lens, and a v2 INHERIT Lens in Chrome. Each of
+the six acknowledgements matched an independent canonical GET, including the
+unchanged model object and unrelated fields. Creating through My Guardian
+produced only `{"intent":"INHERIT"}` in the canonical model.
+
+PostgreSQL upgraded from `d7a4e912c6b0` to the single head `4f89a1c72e6d`
+(157 revision files). Before the first v2 write, the previous application
+reader recovered the identical v1 manifest on the expanded and rolled-back
+schemas. PostgreSQL rejected partial tuples and refused a downgrade with v2
+history behind a fully concrete current projection. With v2 writes suspended,
+the matched readers recovered an older pin, completed accepted work and
+exported the account. Mixed-history restores in both mode orders preserved
+ownership, revisions and pins on re-export. The v1-only restore binary rejected
+a mixed archive that the v2 archive reader validated.
+
+A separate rehearsal used one conversation (38), three successive workers and a
+v1 Lens with an authored model ID different from the thread's selected Gemma ID.
+Each deliberate selection produced a completed, owner-bound receipt. Retrying
+the same attempt returned that receipt. The worker executed the accepted pin
+even when selection advanced before dispatch. Independent thread configuration
+and the effective provider/model were identical across all three turns.
+Only the two explicit revisions contributed sampling. Readback after each
+completion found exactly one additional assistant message.
+
+| Accepted Lens and revision | Selection receipt | Accepted task | Outbound temperature | Persisted assistant |
+| --- | --- | --- | --- | --- |
+| `v1-prior-4101eb99` r1 | `run_385da457497d4bdb` | `e8a7dc09-a36d-4e78-af09-0b7c297bbb7f` | 0.23 | 73 |
+| `v2-character-4101eb99` r1 | `run_1c6a7e47ef8445a3` | `fccddd83-d017-482e-bfb7-735f1a615b02` | 0.7 | 75 |
+| `v2-character-4101eb99` r2 | `run_eddddcfb03db447b` | `f3d39cd5-9824-48d1-9289-4b4105c0d448` | 0.81 | 77 |
+
+The revision-1 INHERIT request SHA-256 was
+`5ea764d4045dcf0db05ad0cb43c9e4dd749728a361e2cdf5cdd836e2e9d6320c`. Its complete system
+message contained the revised Guardian role and the exact canonical multiline
+character. The earlier v1 revision contributed its historical prompt and
+sampling even though the thread had already selected the later Lens. A
+PostgreSQL race between two writers at the same base also produced exactly one
+new revision and one stale-write conflict.
+
+The focused frontend run passed 88 tests. The full frontend rerun passed
+2,692 application tests and 84 extension tests, with one application test
+skipped. An earlier full run during concurrent provider work reported five
+failures. The requested backend groups returned 6 passed / 1 failed and
+123 passed / 1 failed. Both failures reproduced on the proposal baseline:
+the legacy completion fake lacks `_sa_session`, and the historical adapter
+test queries `openai_import_source_id` before that column exists. The separate
+PostgreSQL receipt, enqueue and archive regression run passed all 66 tests.
+Frontend typecheck reproduced the same 115 baseline diagnostics, matching
+file, diagnostic code and message after ignoring line and column offsets.
+
+**Implementation status.** The seven cases above have isolated implementation
+evidence. The local capture establishes payload delivery and assistant
+persistence. Live AIR qualification still requires separate operator approval
+and an authenticated standard-bot DeepSeek turn. Release qualification is HOLD.

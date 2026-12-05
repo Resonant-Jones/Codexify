@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate portable typed adapters. Requires jsonschema (requirements/all.txt).
+"""Generate portable TypeScript, Swift, and Kotlin token adapters. Requires jsonschema (requirements/all.txt).
 
 Only this adapter owns CSS spelling and unit conversion. Token values belong to
 codexify.tokens.json. --check is read-only and compares exact UTF-8 bytes.
@@ -20,6 +20,10 @@ SOURCE = Path("design-system/codexify.tokens.json")
 SCHEMA = Path("design-system/codexify.tokens.schema.json")
 WEB = Path("frontend/src/theme/generated/codexifyTokens.ts")
 SWIFT = Path("mobile/scout-ios/Scout/Views/Generated/CodexifyDesignTokens.swift")
+KOTLIN = Path(
+    "mobile/scout-android/app/src/main/java/ai/resonantconstructs/codexify/"
+    "scout/design/generated/CodexifyDesignTokens.kt"
+)
 GROUPS = ("primitives", "semantic", "components", "experiences")
 
 # Renderer bindings, never a second registry of numeric/color values.
@@ -153,7 +157,7 @@ def root_css(resolved: dict) -> dict:
     return result
 
 
-SWIFT_TYPES = {
+NATIVE_TYPES = {
     "dimension": "Dimension",
     "textRelativeDimension": "TextRelativeDimension",
     "ratio": "Ratio",
@@ -165,6 +169,16 @@ SWIFT_TYPES = {
     "frameOwnership": "FrameOwnership",
     "navigationIntent": "NavigationIntent",
     "contextIntent": "ContextIntent",
+}
+
+
+NATIVE_FIELDS = {
+    "Dimension": ("logicalUnits",),
+    "TextRelativeDimension": ("textScale",),
+    "Ratio": ("weight",),
+    "Duration": ("milliseconds",),
+    "SRGBColor": ("red", "green", "blue", "alpha"),
+    "BoundedDimension": ("minimum", "availableFraction", "maximum"),
 }
 
 
@@ -181,6 +195,39 @@ def swift_value(token: dict) -> str:
     if kind in ("color", "boundedDimension"):
         return ".init(" + ", ".join(f"{k}: {number(v)}" for k, v in value.items()) + ")"
     return "." + value
+
+
+def render_kotlin(header: str, values: dict, enums: dict) -> bytes:
+    lines = [
+        header,
+        "package ai.resonantconstructs.codexify.scout.design.generated",
+        "",
+        "object CodexifyDesignTokens {",
+    ]
+    for name, fields in NATIVE_FIELDS.items():
+        parameters = ", ".join(f"val {field}: Double" for field in fields)
+        lines.append(f"    data class {name}({parameters})")
+    for name, cases in enums.items():
+        entries = ", ".join(f"`{case}`" for case in cases)
+        lines.append(f"    enum class {name} {{ {entries} }}")
+    for group, tokens in values.items():
+        lines.extend(["", f"    object {group.title()} {{"])
+        for name, token in tokens.items():
+            type_name = NATIVE_TYPES[token["type"]]
+            value = token["value"]
+            if type_name in enums:
+                expression = f"{type_name}.`{value}`"
+            else:
+                fields = NATIVE_FIELDS[type_name]
+                components = value if isinstance(value, dict) else {fields[0]: value}
+                args = ", ".join(
+                    f"{field} = {float(components[field])!r}" for field in fields
+                )
+                expression = f"{type_name}({args})"
+            lines.append(f"        val `{name}`: {type_name} = {expression}")
+        lines.append("    }")
+    lines.append("}")
+    return ("\n".join(lines) + "\n").encode()
 
 
 def render(root: Path = ROOT) -> dict[Path, bytes]:
@@ -212,42 +259,41 @@ def render(root: Path = ROOT) -> dict[Path, bytes]:
         "// Values only: native materials, Dynamic Type, safe areas and layout remain renderer-owned.",
         "public enum CodexifyDesignTokens {",
     ]
-    structs = {
-        "Dimension": ("logicalUnits",),
-        "TextRelativeDimension": ("textScale",),
-        "Ratio": ("weight",),
-        "Duration": ("milliseconds",),
-        "SRGBColor": ("red", "green", "blue", "alpha"),
-        "BoundedDimension": ("minimum", "availableFraction", "maximum"),
-    }
-    for name, fields in structs.items():
+    for name, fields in NATIVE_FIELDS.items():
         swift.append(f"    public struct {name}: Equatable, Sendable {{")
         swift.extend(f"        public let {field}: Double" for field in fields)
         swift.append("    }")
     # Enumerations derive their allowed values from the schema, not a Swift registry.
     schema = json.loads((root / SCHEMA).read_text())
+    enums = {}
     for variant in schema["$defs"]["token"]["oneOf"]:
         properties = variant["properties"]
         value = properties.get("value", {})
         if "enum" in value:
-            name = SWIFT_TYPES[properties["type"]["const"]]
-            swift.append(f"    public enum {name}: String, Sendable {{")
-            swift.extend(f"        case {case}" for case in value["enum"])
-            swift.append("    }")
+            name = NATIVE_TYPES[properties["type"]["const"]]
+            enums[name] = value["enum"]
+    for name, cases in enums.items():
+        swift.append(f"    public enum {name}: String, Sendable {{")
+        swift.extend(f"        case {case}" for case in cases)
+        swift.append("    }")
     for group in GROUPS:
         swift.append(f"    public enum {group.title()} {{")
         for name in sorted(source[group]):
             token = resolved[f"{group}.{name}"]
             swift.append(
-                f'        public static let {name}: {SWIFT_TYPES[token["type"]]} = {swift_value(token)}'
+                f'        public static let {name}: {NATIVE_TYPES[token["type"]]} = {swift_value(token)}'
             )
         swift.append("    }")
     swift.append("}")
-    return {WEB: web.encode(), SWIFT: ("\n".join(swift) + "\n").encode()}
+    return {
+        WEB: web.encode(),
+        SWIFT: ("\n".join(swift) + "\n").encode(),
+        KOTLIN: render_kotlin(header, values, enums),
+    }
 
 
 def generate(root: Path = ROOT, *, check: bool = False) -> bool:
-    outputs = render(root)  # Validate everything before writing either adapter.
+    outputs = render(root)  # Validate everything before writing any adapter.
     stale = []
     for relative, content in outputs.items():
         path = root / relative

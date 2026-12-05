@@ -10,7 +10,10 @@ import { motion } from "framer-motion";
 import { Volume2 } from "lucide-react";
 import { useRenderableMediaSrc } from "@/hooks/useRenderableMediaSrc";
 import { Message, MessageAttachment } from "@/types/ui";
-import { resolveMediaSrc } from "@/lib/mediaUrl";
+import {
+  resolveAssistantImageSrc,
+  resolveMediaSrc,
+} from "@/lib/mediaUrl";
 import {
   documentIdentityKey,
   loadCanonicalDocumentTile,
@@ -18,13 +21,18 @@ import {
   parseDocumentContextContent,
   type DocumentContextTile,
 } from "@/lib/documentContext";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import "./chatMarkdownTable.css";
 import { cn } from "@/lib/utils";
 import DocumentContextTileView from "@/features/chat/components/DocumentContextTile";
 import GenerativeUIRenderer, { isGenerativeUiEnabled } from "@/features/chat/components/generativeUi/GenerativeUIRenderer";
 import { parseUiArtifacts } from "@/features/chat/components/generativeUi/artifactCodec";
 import { requestComposerPrefill } from "@/features/chat/components/generativeUi/hostActions";
+import { ImportedIntelligentWidget, ImportedLayoutIcon } from "./generativeUi/ImportedIntelligentWidget";
+import { SpotifyTrackList, SpotifyTrackRow } from "./generativeUi/ImportedSpotifyCards";
+import { remarkImportedIntelligentUi } from "./generativeUi/importedIntelligentUi";
+import "./generativeUi/importedLayoutCard.css";
 import { GeneratedChatImage } from "@/features/chat/components/GeneratedChatImage";
 
 type Attachment = {
@@ -32,6 +40,7 @@ type Attachment = {
   id?: string;
   src?: string;
   name?: string;
+  blockedImage?: boolean;
 };
 
 /**
@@ -40,22 +49,22 @@ type Attachment = {
  */
 const mergeAttachments = (
   messageAttachments: MessageAttachment[] | undefined,
-  contentAttachments: Attachment[]
+  contentAttachments: Attachment[],
+  isAssistant: boolean
 ): Attachment[] => {
-  // If message has attachments, use those (they're the canonical source)
-  if (messageAttachments && messageAttachments.length > 0) {
-    return messageAttachments.map((att) => ({
-      kind: att.kind,
-      id: att.id,
-      src: att.src ? resolveMediaSrc(att.src) : att.src,
-      name: att.name,
-    }));
-  }
-  // Otherwise fall back to parsed content attachments
-  return contentAttachments.map((att) => ({
-    ...att,
-    src: att.src ? resolveMediaSrc(att.src) : att.src,
-  }));
+  const attachments = messageAttachments?.length
+    ? messageAttachments
+    : contentAttachments;
+
+  return attachments.map((att) => {
+    if (!att.src) return att;
+    if (isAssistant && att.kind === "image") {
+      const src = resolveAssistantImageSrc(att.src);
+      if (src === null) return { ...att, src: undefined, blockedImage: true };
+      return { ...att, src };
+    }
+    return { ...att, src: resolveMediaSrc(att.src) };
+  });
 };
 
 const parseAttachments = (content: string) => {
@@ -244,10 +253,15 @@ type MarkdownNode = {
   type?: string;
   value?: unknown;
   children?: MarkdownNode[];
+  url?: string;
 };
+
+// OpenAI exports can leave internal file citations with no portable link target.
+const openAiFileCitation = /\uE200filecite(?:\uE202turn\d+file\d+(?:\uE202L\d+(?:-L\d+)?)?)+\uE201/g;
 
 const normalizeAssistantProse = (value: string) => {
   return value
+    .replace(openAiFileCitation, "")
     .replace(/\$\s*\\rightarrow\s*\$/g, "→")
     .replace(/\$\s*\\leftarrow\s*\$/g, "←")
     .replace(/\$\s*\\leftrightarrow\s*\$/g, "↔")
@@ -258,15 +272,59 @@ const normalizeAssistantProse = (value: string) => {
     .replace(/\\to/g, "→");
 };
 
+// Some transcripts encode GitHub references as a single self-closing Link tag.
+function githubLinkNode(raw: string): MarkdownNode | undefined {
+  if (!/^<Link(?:\s+(?:url|title)\s*=\s*(?:"[^"<>]*"|'[^'<>]*')){1,2}\s*\/>$/u.test(raw)) return;
+  const fields = new Map<string, string>();
+  for (const [, name, double, single] of raw.matchAll(/\s+(url|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
+    if (fields.has(name)) return;
+    fields.set(name, (double ?? single).replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&amp;/g, "&"));
+  }
+  const href = fields.get("url");
+  if (!href) return;
+  try {
+    const url = new URL(href);
+    if (url.origin !== "https://github.com" || url.username || url.password) return;
+    return { type: "link", url: url.href, children: [{ type: "text", value: fields.get("title")?.trim() || url.href }] };
+  } catch {
+    return;
+  }
+}
+
 const remarkNormalizeAssistantProse = () => (tree: MarkdownNode) => {
-  const walk = (node: MarkdownNode) => {
+  const walk = (node: MarkdownNode, insideLink = false) => {
     if (node.type === "text" && typeof node.value === "string") {
       node.value = normalizeAssistantProse(node.value);
     }
-    node.children?.forEach(walk);
+    const nestedLink = insideLink || node.type === "link" || node.type === "linkReference";
+    if (node.children) {
+      node.children = node.children.map((child) => {
+        if (!nestedLink && child.type === "html" && typeof child.value === "string") {
+          return githubLinkNode(child.value) ?? child;
+        }
+        walk(child, nestedLink);
+        return child;
+      });
+    }
   };
 
   walk(tree);
+};
+
+const markdownProseComponents: Components = {
+  table: ({ children }) => (
+    <div className="my-3 max-w-full overflow-x-auto rounded-lg border border-[var(--panel-border)]">
+      <table className="guardian-markdown-table">
+        {children}
+      </table>
+    </div>
+  ),
+  p: ({ children }) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
+  ul: ({ children, node }) => node?.properties["data-imported-spotify-list"] === 1
+    ? <SpotifyTrackList>{children}</SpotifyTrackList>
+    : <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
+  ol: ({ children }) => <ol className="mb-2 list-decimal pl-4 break-words">{children}</ol>,
+  li: ({ children }) => <li className="break-words">{children}</li>,
 };
 
 const OVERSIZED_USER_MESSAGE_CHAR_LIMIT = 1200;
@@ -345,8 +403,10 @@ const AttachmentTiles = ({
     <div className={cn("flex min-w-0 flex-col gap-2", alignClass)}>
       {attachments.map((att, idx) => {
         const key = `${att.kind}-${att.id ?? idx}`;
-        const resolvedSrc = att.src ? resolveMediaSrc(att.src) : att.src;
         if (att.kind === "image") {
+          if (att.blockedImage) {
+            return <BlockedAssistantImage key={key} alt={att.name} />;
+          }
           if (att.id?.startsWith("generated:")) {
             return <div key={key} className={`${tileFrame} ${tileSize}`}>
               <GeneratedChatImage id={att.id.slice("generated:".length)} />
@@ -354,7 +414,7 @@ const AttachmentTiles = ({
           }
           return (
             <div key={key} className={`${tileFrame} ${tileSize}`}>
-              {resolvedSrc ? (
+              {att.src ? (
                 <button
                   type="button"
                   onClick={() => openInWorkspace(att, idx)}
@@ -362,7 +422,7 @@ const AttachmentTiles = ({
                   aria-label="Open image"
                 >
                   <RenderableChatImage
-                    src={resolvedSrc}
+                    src={att.src}
                     alt="uploaded image"
                     className="block w-full h-auto"
                     style={{ maxHeight: 320, objectFit: "cover" }}
@@ -426,6 +486,31 @@ function RenderableChatImage({
   );
 }
 
+function BlockedAssistantImage({ alt }: { alt?: string }) {
+  return (
+    <span
+      data-testid="blocked-assistant-image"
+      className="my-2 inline-flex max-w-full rounded-xl border border-black/10 px-3 py-2 text-xs opacity-70 dark:border-white/10"
+    >
+      External image blocked{alt ? `: ${alt}` : ""}
+    </span>
+  );
+}
+
+function AssistantMarkdownImage({ src, alt }: { src: string; alt?: string }) {
+  const verifiedSrc = resolveAssistantImageSrc(src);
+  if (verifiedSrc === null) return <BlockedAssistantImage alt={alt} />;
+
+  return (
+    <RenderableChatImage
+      src={verifiedSrc}
+      alt={alt || "uploaded media"}
+      className="my-2 max-w-full rounded-xl border border-black/10 dark:border-white/10"
+      style={{ maxHeight: 320, objectFit: "cover" }}
+    />
+  );
+}
+
 export function ChatBubble({
   message,
   threadId,
@@ -452,20 +537,42 @@ export function ChatBubble({
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
+  const importedUi = isGuardian ? message.importedIntelligentUi : undefined;
+  const importedMarkdownComponents = React.useMemo<Components>(() => {
+    if (!importedUi?.anchors.length) return {};
+    return {
+      span: ({ node, children }) => {
+        const icon = node?.properties["data-imported-layout-icon"];
+        if (typeof icon === "string") return <ImportedLayoutIcon name={icon} />;
+        const index = node?.properties["data-imported-widget"];
+        const anchor = typeof index === "number" ? importedUi.anchors[index] : undefined;
+        return anchor ? <ImportedIntelligentWidget widget={anchor.widget} /> : <span>{children}</span>;
+      },
+      li: ({ node, children }) => {
+        const index = node?.properties["data-imported-spotify-track"];
+        const widget = typeof index === "number" ? importedUi.anchors[index]?.widget : undefined;
+        return widget?.kind === "spotify-link"
+          ? <SpotifyTrackRow link={widget}>{children}</SpotifyTrackRow>
+          : <li className="break-words">{children}</li>;
+      },
+    };
+  }, [importedUi]);
   const { tiles: documentTiles, text: documentCleanText } = parseDocumentContextContent(
     message.content || ""
   );
+  // An archived widget is transcript data, including when its source happens
+  // to contain a marker that would mount a native chat artifact.
   const { artifacts: uiArtifacts, text: uiCleanText } = React.useMemo(
-    () => parseUiArtifacts(documentCleanText),
-    [documentCleanText]
+    () => importedUi ? { artifacts: [], text: documentCleanText } : parseUiArtifacts(documentCleanText),
+    [documentCleanText, importedUi]
   );
   const { attachments: contentAttachments, text } = React.useMemo(
     () => parseAttachments(uiCleanText),
     [uiCleanText]
   );
   const attachments = React.useMemo(
-    () => mergeAttachments(message.attachments, contentAttachments),
-    [message.attachments, contentAttachments]
+    () => mergeAttachments(message.attachments, contentAttachments, isGuardian),
+    [message.attachments, contentAttachments, isGuardian]
   );
   const cleanedContent = text;
   const canonicalLinks = React.useMemo(() => {
@@ -501,7 +608,7 @@ export function ChatBubble({
     for (const tile of Object.values(resolvedDocuments)) unique.set(documentIdentityKey(tile), tile);
     return [...unique.values()];
   }, [documentTiles, resolvedDocuments]);
-  const assistantContent = cleanedContent.trim();
+  const assistantContent = (importedUi?.markdown ?? cleanedContent).trim();
   const hasDocumentTiles = visibleDocumentTiles.length > 0;
   const hasAttachments = attachments.length > 0;
   const hasText = Boolean(assistantContent);
@@ -559,7 +666,9 @@ export function ChatBubble({
     userMessageLooksLikeCode ? "font-mono text-[13px] leading-5" : null
   );
 
-  const markdownComponents = {
+  const markdownComponents: Components = {
+    ...markdownProseComponents,
+    ...importedMarkdownComponents,
     code({ node, inline, className, children, ...props }: any) {
       if (inline) {
         return (
@@ -599,10 +708,6 @@ export function ChatBubble({
       const label = normalizeLanguageLabel(extracted.className);
       return <CodeBlock code={extracted.code} label={label} />;
     },
-    p: ({ children }: any) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
-    ul: ({ children }: any) => <ul className="mb-2 list-disc pl-4 break-words">{children}</ul>,
-    ol: ({ children }: any) => <ol className="mb-2 list-decimal pl-4 break-words">{children}</ol>,
-    li: ({ children }: any) => <li className="break-words">{children}</li>,
     a: ({ href, children }: any) => {
       const ref = parseCanonicalDocumentHref(String(href ?? ""));
       if (ref && Object.values(resolvedDocuments).some((tile) => tile.id === ref.id &&
@@ -619,12 +724,7 @@ export function ChatBubble({
       </a>;
     },
     img: ({ src, alt }: any) => (
-      <RenderableChatImage
-        src={resolveMediaSrc(String(src ?? ""))}
-        alt={alt || "uploaded media"}
-        className="my-2 max-w-full rounded-xl border border-black/10 dark:border-white/10"
-        style={{ maxHeight: 320, objectFit: "cover" }}
-      />
+      <AssistantMarkdownImage src={String(src ?? "")} alt={alt} />
     ),
   };
 
@@ -639,7 +739,8 @@ export function ChatBubble({
         }}
       >
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkNormalizeAssistantProse]}
+          remarkPlugins={[remarkGfm, remarkNormalizeAssistantProse, [remarkImportedIntelligentUi, importedUi]]}
+          skipHtml={Boolean(importedUi)}
           components={markdownComponents}
         >
           {assistantContent}

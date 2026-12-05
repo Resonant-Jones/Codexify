@@ -1783,7 +1783,13 @@ api.interceptors.response.use(
       );
     }
 
-    if (isBackendTransportError(error)) {
+    // Dependency diagnostics can time out while Guardian still serves reads.
+    // Keep the diagnostic failure, but let ordinary requests reach Guardian.
+    const diagnosticTimedOut =
+      error?.config?.__cfyCanonicalBackendProbe &&
+      /\/health\/(chat|llm)$/.test(pathFromUrl(error.config.url).replace(/\/+$/, "")) &&
+      (error?.code === "ECONNABORTED" || error?.code === "ETIMEDOUT");
+    if (!diagnosticTimedOut && isBackendTransportError(error)) {
       applyBackendOutage("transport");
     } else if (isBackendProxyOutageResponse(error)) {
       applyBackendOutage(`proxy:${Number(error?.response?.status ?? 0)}`);

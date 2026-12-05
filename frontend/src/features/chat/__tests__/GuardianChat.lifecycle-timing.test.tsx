@@ -65,11 +65,11 @@ vi.mock("@/lib/api", () => ({
   buildChatThreadsPath: () => "/api/chat/threads",
   buildChatCompletePath: (threadId: string | number) => `/chat/${threadId}/complete`,
   clearInFlightCompletionTurnId: vi.fn(),
+  getAuthToken: vi.fn(() => null),
+  getBackendOutageRemainingMs: vi.fn(() => 0),
   fetchSlashCommandManifest: vi.fn(async () => ({
     schemaVersion: 1, manifestRevision: "lifecycle-fixture", commands: [],
   })),
-  getAuthToken: vi.fn(() => null),
-  getBackendOutageRemainingMs: vi.fn(() => 0),
   getDevApiKey: vi.fn(() => null),
   getInFlightCompletionTurnId: vi.fn(() => null),
   hasRequestAuthCredential: vi.fn(() => true),
@@ -100,10 +100,10 @@ vi.mock("@/lib/authState", () => ({
 
 vi.mock("@/lib/runtimeConfig", () => ({
   getRuntimeConfigHydrationState: () => "ready",
-  getRuntimeConfigSync: () => ({ authMode: "remote" }),
   getRuntimeConfigVersion: () => 0,
   resolveApiUrl: (path: string) => path,
   subscribeRuntimeConfigState: () => () => {},
+  getRuntimeConfigSync: () => ({ authMode: "remote" }),
 }));
 
 vi.mock("@/lib/guardianEventSource", () => {
@@ -369,6 +369,7 @@ function renderChat(
       onNewChat={vi.fn()}
       sessionTabs={buildSessionTabs(threadId)}
       activeSessionTabId={"tab-1" as any}
+      providerRuntimeState="ready"
       activeProviderId="local"
       activeModelId="local-model"
       assistantMessageRefresh={assistantMessageRefresh}
@@ -608,6 +609,7 @@ describe("GuardianChat lifecycle timing", () => {
     await waitFor(() => {
       expect(screen.queryByText("Generating…")).not.toBeInTheDocument();
     });
+    expect(screen.getByTestId("chat-runtime-status")).toHaveTextContent(/^Ready$/);
     expect(screen.getByText("Existing assistant reply")).toBeInTheDocument();
   });
 

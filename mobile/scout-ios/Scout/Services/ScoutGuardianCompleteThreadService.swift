@@ -16,6 +16,8 @@ struct ScoutGuardianCompleteThreadService {
         endpoint: ScoutEndpointProfile,
         threadId: Int,
         apiKey: String? = nil,
+        accountSession: ScoutAccountSession? = nil,
+        beforeDispatch: () throws -> Void = {},
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutCompleteThreadResult {
         var urlString = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,7 +62,8 @@ struct ScoutGuardianCompleteThreadService {
         request.httpBody = try? JSONEncoder().encode(body)
 
         do {
-            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
+            try beforeDispatch()
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
                 try ScoutRequestAuthentication.validate(response: http, endpoint: endpoint, request: request)

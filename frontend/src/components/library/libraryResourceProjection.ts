@@ -137,6 +137,8 @@ export type LibrarySourceStatus =
   | "complete"
   /** Proven exhausted and empty — an authenticated, authoritative zero. */
   | "empty"
+  /** The server explicitly reported another page. */
+  | "more"
   /** Reached the request limit, so the source may be truncated. */
   | "bounded"
   /**
@@ -161,6 +163,7 @@ export type LibrarySourceOutcome = {
   /** Why this status, when it is not proven coverage. */
   readonly detail: string | null;
   readonly error: string | null;
+  readonly nextOffset?: number;
 };
 
 /**
@@ -212,7 +215,7 @@ export type LibraryResourceProjection = {
 export type LibraryResourceTransport = {
   get(
     path: string,
-    config?: { params?: Record<string, unknown> }
+    config?: { params?: Record<string, unknown>; signal?: AbortSignal }
   ): Promise<{ data?: unknown }>;
 };
 
@@ -332,7 +335,9 @@ function readOrigin(raw: Record<string, unknown>): LibraryResourceOrigin {
 function readListPayload(
   data: unknown,
   key: "images" | "documents"
-): { ok: true; records: unknown[]; count: number } | { ok: false; reason: string } {
+):
+  | { ok: true; records: unknown[]; count: number; nextOffset: unknown }
+  | { ok: false; reason: string } {
   const body = asRecord(data);
   if (!body) {
     return { ok: false, reason: "Response body is not an object." };
@@ -363,7 +368,7 @@ function readListPayload(
     };
   }
 
-  return { ok: true, records: list, count };
+  return { ok: true, records: list, count, nextOffset: body.next_offset };
 }
 
 type NormalizeContext = {
@@ -557,6 +562,7 @@ function resolveSourceStatus(input: {
   limit: number;
   observedCount: number;
   rejectedCount: number;
+  nextOffset?: number | null;
 }): { status: LibrarySourceStatus; detail: string | null } {
   if (input.rejectedCount > 0) {
     return {
@@ -564,7 +570,10 @@ function resolveSourceStatus(input: {
       detail: `${input.rejectedCount} authoritative record(s) could not be projected, so coverage is incomplete.`,
     };
   }
-  if (input.observedCount >= input.limit) {
+  if (typeof input.nextOffset === "number") {
+    return { status: "more", detail: null };
+  }
+  if (input.nextOffset === undefined && input.observedCount >= input.limit) {
     return {
       status: "bounded",
       detail: `Returned ${input.observedCount} record(s) at the request limit of ${input.limit}; the source may be truncated.`,
@@ -605,13 +614,48 @@ function describeError(error: unknown): string {
   return "Unknown source failure";
 }
 
+async function getImagePage(
+  transport: LibraryResourceTransport,
+  params: Record<string, unknown>,
+  signal?: AbortSignal
+) {
+  const config = { params, ...(signal ? { signal } : {}) };
+  try {
+    return await transport.get(IMAGES_PATH, config);
+  } catch (error) {
+    const guard = asRecord(error);
+    const waitMs = guard?.waitMs;
+    if (
+      (guard?.code !== "ERR_BACKEND_OUTAGE_FUSE" && guard?.code !== "ERR_CLIENT_RATE_GUARD") ||
+      typeof waitMs !== "number" || !Number.isFinite(waitMs) || waitMs < 0 || waitMs > 10_000 ||
+      signal?.aborted
+    ) throw error;
+
+    // The client held this request locally. Retry once after its backoff.
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, waitMs + 50);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+    if (signal?.aborted) throw error;
+    return transport.get(IMAGES_PATH, config);
+  }
+}
+
 async function fetchImageSource(
   transport: LibraryResourceTransport,
   scopeQuery: Record<string, unknown>,
-  tag: string | undefined
+  tag: string | undefined,
+  offset?: number,
+  signal?: AbortSignal
 ): Promise<SourceFetch> {
   const params: Record<string, unknown> = { ...scopeQuery };
   if (tag) params.tag = tag;
+  if (offset !== undefined) params.offset = offset;
 
   const family = (
     tag === "generated" ? "generated_image" : "uploaded_image"
@@ -622,7 +666,7 @@ async function fetchImageSource(
   const limit = Number(params.limit ?? 0);
 
   try {
-    const response = await transport.get(IMAGES_PATH, { params });
+    const response = await getImagePage(transport, params, signal);
     const payload = readListPayload(response?.data, "images");
     if (!payload.ok) {
       return uncertainOutcome(request, [family], limit, payload.reason);
@@ -637,17 +681,31 @@ async function fetchImageSource(
       else rejected.push(outcome.rejected);
     }
 
-    const resolved = resolveSourceStatus({
-      limit,
-      observedCount: payload.count,
-      rejectedCount: rejected.length,
-    });
+    const { nextOffset } = payload;
+    const validOffset =
+      typeof nextOffset === "number" &&
+      Number.isSafeInteger(nextOffset) &&
+      payload.count === limit &&
+      nextOffset === (offset ?? 0) + payload.count;
+    const invalidPage =
+      payload.count > limit ||
+      (nextOffset !== null && nextOffset !== undefined && !validOffset) ||
+      (offset !== undefined && nextOffset === undefined);
+    const resolved = invalidPage
+      ? { status: "uncertain" as const, detail: "The image response has invalid pagination metadata." }
+      : resolveSourceStatus({
+          limit,
+          observedCount: payload.count,
+          rejectedCount: rejected.length,
+          nextOffset: validOffset || nextOffset === null ? nextOffset : undefined,
+        });
 
     return {
       outcome: {
         source: request,
         families: [family],
         status: resolved.status,
+        ...(validOffset && !invalidPage ? { nextOffset } : {}),
         limit,
         returnedCount: resources.length,
         reportedCount: payload.count,
@@ -679,13 +737,14 @@ async function fetchImageSource(
 
 async function fetchDocumentSource(
   transport: LibraryResourceTransport,
-  scopeQuery: Record<string, unknown>
+  scopeQuery: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<SourceFetch> {
   const params: Record<string, unknown> = { ...scopeQuery };
   const limit = Number(params.limit ?? 0);
 
   try {
-    const response = await transport.get(DOCUMENT_ARTIFACTS_PATH, { params });
+    const response = await transport.get(DOCUMENT_ARTIFACTS_PATH, signal ? { params, signal } : { params });
     const payload = readListPayload(response?.data, "documents");
     if (!payload.ok) {
       return uncertainOutcome("document_artifact", DOCUMENT_FAMILIES, limit, payload.reason);
@@ -794,14 +853,15 @@ function summarize(filter: LibraryFilter, outcomes: readonly LibrarySourceOutcom
   }
 
   const complete = incomplete.length === 0;
+  const issues = incomplete.filter((outcome) => outcome.status !== "more");
   return {
     complete,
     coverage: "known",
     detail: complete
       ? `All ${considered.length} contributing source(s) reported proven coverage.`
-      : incomplete
+      : issues
           .map((outcome) => `${outcome.source}: ${outcome.detail ?? outcome.error ?? outcome.status}`)
-          .join(" "),
+          .join(" ") || "More images are available.",
     incompleteSources: incomplete.map((outcome) => outcome.source),
     boundedSources: pick("bounded"),
     failedSources: pick("failed"),
@@ -824,6 +884,7 @@ export type BuildLibraryProjectionOptions = {
   /** The selected Project/thread scope, applied to every source request. */
   readonly scope: DocumentsScope;
   readonly transport?: LibraryResourceTransport;
+  readonly signal?: AbortSignal;
 };
 
 /**
@@ -841,20 +902,17 @@ export async function buildLibraryResourceProjection(
   const transport = options.transport ?? defaultLibraryTransport;
 
   // One scope query, reused verbatim for every source request this filter needs.
-  const scopeQuery = getDocumentScopeQuery(scope) as unknown as Record<
-    string,
-    unknown
-  >;
+  const scopeQuery = getDocumentScopeQuery(scope);
   const planned = new Set(sourcesForFilter(filter));
 
   // Only the sources that can actually satisfy the filter are requested. A
   // Widgets projection issues no GETs at all.
   const fetches = await Promise.all([
     ...IMAGE_SOURCES.filter((source) => planned.has(source.request)).map((source) =>
-      fetchImageSource(transport, scopeQuery, source.tag)
+      fetchImageSource(transport, scopeQuery, source.tag, undefined, options.signal)
     ),
     ...(planned.has("document_artifact")
-      ? [fetchDocumentSource(transport, scopeQuery)]
+      ? [fetchDocumentSource(transport, scopeQuery, options.signal)]
       : []),
   ]);
 
@@ -864,14 +922,7 @@ export async function buildLibraryResourceProjection(
   // Cross-source dedup is keyed on the source-family-qualified presentation
   // key, never on the raw ID, so same-ID records from different families both
   // survive. Same-family repeats collapse only on an exact key match.
-  const deduped = new Map<string, LibraryResource>();
-  for (const resource of fetches.flatMap((fetch) => fetch.resources)) {
-    if (!deduped.has(resource.presentationKey)) {
-      deduped.set(resource.presentationKey, resource);
-    }
-  }
-
-  const allResources = [...deduped.values()];
+  const allResources = deduplicateResources(fetches.flatMap((fetch) => fetch.resources));
   const filtered =
     filter === "widgets"
       ? []
@@ -892,5 +943,80 @@ export async function buildLibraryResourceProjection(
     completeness: summarize(filter, sources),
     widgetDiscovery: WIDGET_DISCOVERY,
     rejected,
+  };
+}
+
+function deduplicateResources(resources: readonly LibraryResource[]): LibraryResource[] {
+  const deduped = new Map<string, LibraryResource>();
+  for (const resource of resources) {
+    if (!deduped.has(resource.presentationKey)) {
+      deduped.set(resource.presentationKey, resource);
+    }
+  }
+  return [...deduped.values()];
+}
+
+export async function loadNextLibraryImagePage(
+  projection: LibraryResourceProjection,
+  transport: LibraryResourceTransport = defaultLibraryTransport,
+  signal?: AbortSignal
+): Promise<LibraryResourceProjection> {
+  const scopeQuery = getDocumentScopeQuery(projection.scope);
+  const pages = await Promise.all(
+    IMAGE_SOURCES.flatMap(({ request, tag }) => {
+      const previous = projection.sources.find((source) => source.source === request);
+      if (previous?.nextOffset === undefined) return [];
+      return [fetchImageSource(transport, scopeQuery, tag, previous.nextOffset, signal)];
+    })
+  );
+
+  const seen = new Set(projection.resources.map((resource) => resource.presentationKey));
+  const sources = projection.sources.map((previous): LibrarySourceOutcome => {
+    const page = pages.find(({ outcome }) => outcome.source === previous.source);
+    if (!page) return previous;
+
+    const { outcome } = page;
+    if (outcome.reportedCount === null) {
+      // Keep the cursor and the visible images so a retry can request this page.
+      return {
+        ...previous,
+        status: "failed",
+        detail: outcome.detail,
+        error: outcome.error,
+      };
+    }
+
+    const freshCount = deduplicateResources(page.resources).filter(
+      (resource) => !seen.has(resource.presentationKey)
+    ).length;
+    const repeatedPage = page.resources.length > 0 && freshCount === 0;
+    const rejectedCount = previous.rejectedCount + outcome.rejectedCount;
+    const status = repeatedPage || rejectedCount > 0
+      ? "uncertain"
+      : outcome.status === "empty" && previous.returnedCount > 0
+        ? "complete"
+        : outcome.status;
+    return {
+      ...outcome,
+      status,
+      nextOffset: repeatedPage ? undefined : outcome.nextOffset,
+      returnedCount: previous.returnedCount + freshCount,
+      reportedCount: (previous.reportedCount ?? 0) + outcome.reportedCount,
+      rejectedCount,
+      detail: repeatedPage
+        ? "The image source repeated a page."
+        : outcome.detail ?? (rejectedCount > 0 ? "Some images could not be displayed." : null),
+    };
+  });
+
+  return {
+    ...projection,
+    resources: deduplicateResources([
+      ...projection.resources,
+      ...pages.flatMap((page) => page.resources),
+    ]),
+    sources,
+    completeness: summarize(projection.filter, sources),
+    rejected: [...projection.rejected, ...pages.flatMap((page) => page.rejected)],
   };
 }

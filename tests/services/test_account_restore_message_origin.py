@@ -15,6 +15,7 @@ authentic manifest digests.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -376,8 +377,9 @@ def _legacy_archive_bytes(archive_bytes: bytes, schema_version: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("schema_version", [None, "account-export.v10"])
 def test_an_authentic_export_carrying_a_native_claim_is_refused(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, schema_version
 ):
     """A genuine Codexify export cannot restore through the generic path.
 
@@ -396,7 +398,14 @@ def test_an_authentic_export_carrying_a_native_claim_is_refused(
         extra_meta={"message_origin": LEGITIMATE_SHAPED_CLAIM},
     )
 
-    archive = _export_archive(source_url, tmp_path, monkeypatch)
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version=schema_version
+    )
+    if schema_version == "account-export.v10":
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            manifest = json.loads(source.read("manifest.json"))
+        assert manifest["compatibility"]["restore_supported"] is False
+        assert manifest["compatibility"]["restore_mode"] == "unsupported"
 
     with pytest.raises(AccountRestoreValidationError) as excinfo:
         _restore(target_url, archive)
@@ -436,7 +445,13 @@ def test_every_shape_of_native_claim_fails_closed(
         extra_meta={"message_origin": claim},
     )
 
-    archive = _export_archive(source_url, tmp_path, monkeypatch)
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version="account-export.v10"
+    )
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        compatibility = json.loads(source.read("manifest.json"))["compatibility"]
+    assert compatibility["restore_supported"] is False
+    assert compatibility["restore_mode"] == "unsupported"
 
     with pytest.raises(AccountRestoreValidationError) as excinfo:
         _restore(target_url, archive)
@@ -444,8 +459,49 @@ def test_every_shape_of_native_claim_fails_closed(
     assert excinfo.value.code == "native_origin_claim_untrusted"
 
 
+def _replace_exported_custody(archive: bytes, claim: Any) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    manifest = json.loads(files["manifest.json"])
+    path = "entities/chat_messages.json"
+    rows = json.loads(files[path])
+    rows[0]["native_origin_custody"] = claim
+    body = files[path] = json.dumps(rows).encode()
+    digest = {"size_bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    manifest["integrity"]["files"][path] = digest
+    manifest["integrity"]["payload_files"][path] = digest
+    files["manifest.json"] = json.dumps(manifest).encode()
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as changed:
+        for name, data in files.items():
+            changed.writestr(name, data)
+    return result.getvalue()
+
+
+@pytest.mark.parametrize("claim", ["native_user_v77", False, {}, []])
+def test_generic_restore_refuses_invalid_custody_claim(
+    source_url, target_url, tmp_path, monkeypatch, claim
+):
+    _seed_account(source_url)
+    _seed_account(target_url)
+    _clear_messages(source_url)
+    _clear_target(target_url)
+    _seed_message(source_url, message_id=1, extra_meta={})
+    archive = _export_archive(
+        source_url, tmp_path, monkeypatch, schema_version="account-export.v10"
+    )
+    refused = _replace_exported_custody(archive, claim)
+
+    with pytest.raises(AccountRestoreValidationError) as excinfo:
+        _restore(target_url, refused)
+
+    assert excinfo.value.code == "native_origin_claim_untrusted"
+    assert _target_rows(target_url)["messages"] == []
+
+
+@pytest.mark.parametrize("claim", ["assertion", "custody"])
 def test_the_refusal_applies_to_every_supported_archive_version(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, claim
 ):
     """Every archive version that carries chat_messages is covered.
 
@@ -465,7 +521,11 @@ def test_the_refusal_applies_to_every_supported_archive_version(
         _seed_message(
             source_url,
             message_id=1,
-            extra_meta={"message_origin": LEGITIMATE_SHAPED_CLAIM},
+            extra_meta=(
+                {"message_origin": LEGITIMATE_SHAPED_CLAIM}
+                if claim == "assertion"
+                else {}
+            ),
         )
 
         archive = _export_archive(
@@ -480,6 +540,9 @@ def test_the_refusal_applies_to_every_supported_archive_version(
         )
         if schema_version in ("account-export.v1", "account-export.v2"):
             archive = _legacy_archive_bytes(archive, schema_version)
+
+        if claim == "custody":
+            archive = _replace_exported_custody(archive, "native_user_v1")
 
         with pytest.raises(AccountRestoreValidationError) as excinfo:
             _restore(target_url, archive)
@@ -611,8 +674,11 @@ def test_a_claim_does_not_bypass_the_account_ownership_check(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "schema_version", [RESTORABLE_SCHEMA_VERSION, "account-export.v10"]
+)
 def test_unmarked_legacy_and_imported_messages_still_restore(
-    source_url, target_url, tmp_path, monkeypatch
+    source_url, target_url, tmp_path, monkeypatch, schema_version
 ):
     """Existing unmarked and imported restore semantics are preserved."""
     _seed_account(source_url)
@@ -627,8 +693,13 @@ def test_unmarked_legacy_and_imported_messages_still_restore(
         source_url,
         tmp_path,
         monkeypatch,
-        schema_version=RESTORABLE_SCHEMA_VERSION,
+        schema_version=schema_version,
     )
+    if schema_version == "account-export.v10":
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            compatibility = json.loads(source.read("manifest.json"))["compatibility"]
+        assert compatibility["restore_supported"] is True
+        assert compatibility["restore_mode"] == "supported"
     report = _restore(target_url, archive)
 
     assert report["ok"] is True
@@ -755,3 +826,25 @@ def test_ordinary_history_tool_is_not_advertised():
 
     assert tools is not None
     assert not history_search_is_advertised(tools)
+
+
+@pytest.mark.parametrize(
+    ("row", "claim"),
+    [
+        ({"native_origin_custody": "native_user_v1"}, True),
+        ({"native_origin_custody": ""}, True),
+        ({"native_origin_custody": {}}, True),
+        ({"extra_meta": '{"message_origin": null}'}, True),
+        ({"extra_meta": '{"native_origin_custody": "lookalike"}'}, True),
+        ({"extra_meta": {"native_origin_custody": False}}, True),
+        ({"extra_meta": {"ordinary_content": {"message_origin": None}}}, False),
+        ({"extra_meta": CHATGPT_IMPORTED_META}, False),
+        ({"native_origin_custody": None, "extra_meta": "{}"}, False),
+    ],
+)
+def test_v10_origin_compatibility_uses_restore_claim_semantics(row, claim):
+    from guardian.services.account_export import (
+        _archive_message_has_native_origin_claim,
+    )
+
+    assert _archive_message_has_native_origin_claim(row) is claim

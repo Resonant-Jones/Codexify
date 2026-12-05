@@ -41,6 +41,8 @@ def worker(monkeypatch):
 
     from tests.workers.test_chat_worker_streaming_chunks import _install_attempt_harness
     _install_attempt_harness(monkeypatch)
+    # The fixture models the legacy link port, with no canonical SQL reader.
+    monkeypatch.setattr(chat_worker.dependencies, "chatlog_db", object())
     events = []
     work = Mock(side_effect=_WorkReached)
     release = Mock(return_value=None)

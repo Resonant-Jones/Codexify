@@ -4,7 +4,7 @@ Purpose: define the canonical identity-layer and selection model for Codexify
 so prompt assembly, accepted-task execution, inspector surfaces, Imprint, and
 Persona Profile work share one explicit authority boundary.
 
-Last updated: 2026-09-06
+Last updated: 2026-12-02
 
 Source anchors:
 
@@ -175,6 +175,18 @@ predates snapshot support. Revisionless built-in, environment, and Flow profile
 classes may be captured with `profile_revision = null`; they are compatibility
 runtime classes, not canonical account-owned Persona revisions.
 
+The shared service also commits the captured pair on `ChatCompletionAttempt`
+before queue publication. For a revisioned selection with authenticated
+ordinary-account custody, it verifies the exact owned revision and records
+the canonical Persona subject and the open `persona_profile` binding covering
+the attempt's `created_at`. Hosted Room and account-less admissions record
+only descriptive selection. A SQL NULL record preserves historical uncertainty.
+
+Canonical attempt readers return this immutable admission evidence even after
+reselection or later authoring. Queue acknowledgement has its own receipt.
+Attributing an executed configuration to a completed result requires separate
+worker corroboration.
+
 ### Executed request state
 
 Executed request state is what the worker actually resolves and supplies to the
@@ -333,6 +345,37 @@ remain unchanged compatibility surfaces, not canonical Inspector authority.
 longer merges Imprint status with the legacy prompt summary. This bounded
 frontend adoption proves no supported-profile exposure, live-browser
 qualification, or release support.
+
+## My Guardian in Settings
+
+My Guardian and Lens Editor share one account-owned `PersonaProfileManifest`.
+Settings authors only `prompt.systemPrompt`. Its save acknowledgement identifies
+the profile and immutable revision. Reload reads that manifest through the
+authenticated Persona Profiles API. The manifest normalizes surrounding
+whitespace, so this editor asks the author to remove it before saving and
+checks that the acknowledged prompt matches the submitted text.
+Device-local nickname and occupation may
+accompany an ordinary web chat request. Legacy Notes remain available for
+explicit copying. Saving device preferences leaves the manifest alone.
+
+The pinned revision supplies its canonical character prompt in either model
+intent. A v2 INHERIT Lens supplies zero inference overrides. The ordinary
+conversation, turn, and runtime rules select the provider, model, and
+sampling. A v1 or v2 EXPLICIT revision contributes its authored settings
+through the existing resolver and provider checks. Switching Lenses replaces
+only the selected revision's contribution. Saving a new mode requires an
+authored revision and leaves previously accepted work bound to its snapshot.
+
+My Guardian’s **Apply to this conversation** action submits an owned Lens ID
+and a fresh attempt identifier to the authenticated chat API. The server
+binds the human actor to the authenticated account and invokes
+`op::guardian.profile.switch`. The command bus enforces policy and stores
+an account-scoped receipt. Retrying an attempt reuses that receipt. A save alone leaves existing revision pins
+intact. Settings requires a successful owned thread read with source
+`persona_profile_revision` and matching ID and revision to display applied
+state. An accepted turn’s selection snapshot and the provider-bound request
+are later evidence. The metadata inspector observes the resolved preview.
+Imprint acceptance changes only derived relational and presentation guidance.
 
 ## Current runtime truth and limits
 

@@ -5,6 +5,7 @@ struct ScoutTaskReceiptSummary: Codable, Equatable {
     let state: String?
     let event_type: String?
     let reason: String?
+    var completed_message_id: Int? = nil
 }
 
 struct ScoutThreadTasksResponse: Codable, Equatable {

@@ -853,3 +853,452 @@ def test_no_historical_recall_tool_becomes_visible(repo):
 
     assert tools is not None
     assert not history_search_is_advertised(tools)
+
+
+@pytest.fixture
+def native_worker(repo, monkeypatch):
+    from unittest.mock import Mock
+
+    from guardian.workers import chat_worker as worker
+    from tests.workers.test_chat_worker_streaming_chunks import (
+        _prepare_worker_harness,
+        _TokenStream,
+    )
+
+    durable_names = (
+        "_read_attempt_for_worker",
+        "_record_chat_completion_attempt_terminal",
+        "_observe_and_cleanup_terminal_attempt",
+        "is_cancelled",
+        "clear_cancelled",
+    )
+    durable = {name: getattr(worker, name) for name in durable_names}
+    published = _prepare_worker_harness(
+        monkeypatch,
+        provider="local",
+        model="test-model",
+        stream_tokens=["the original generated response"],
+    )
+    for name, value in durable.items():
+        monkeypatch.setattr(worker, name, value)
+    monkeypatch.setattr(worker.dependencies, "chatlog_db", repo._store)
+    generate = Mock(
+        side_effect=lambda *_args, **_kwargs: _TokenStream(
+            ["the original generated response"]
+        )
+    )
+    monkeypatch.setattr(worker, "stream_local", generate)
+    monkeypatch.setattr(worker._chat_completion_service, "stream_local", generate)
+    return worker, published, generate
+
+
+def _hosted_invocation(repo):
+    from guardian.tasks.types import HostedRoomInvocationMetadata
+
+    with psycopg.connect(repo.url) as conn:
+        conn.execute(
+            """
+            INSERT INTO hosted_rooms(id, owner_account_id, backing_thread_id, title, slug)
+            VALUES ('room', %s, 10, 'Room', 'room')""",
+            (ACCOUNT,),
+        )
+        conn.execute(
+            """
+            INSERT INTO hosted_room_invites(id, room_id, intended_display_name, token_hash, status, accepted_at)
+            VALUES ('invite', 'room', 'Guest', %s, 'accepted', now())""",
+            ("0" * 64,),
+        )
+        conn.execute("""
+            INSERT INTO hosted_room_participants(id, room_id, display_name, kind, role, invitation_id)
+            VALUES ('guest', 'room', 'Guest', 'human', 'member', 'invite')""")
+        conn.execute(
+            """
+            INSERT INTO hosted_room_participants(id, room_id, display_name, kind, role, actor_source, actor_ref)
+            VALUES ('actor', 'room', 'Guardian', 'agent', 'agent', 'resident', 'guardian')"""
+        )
+        source = conn.execute(
+            """
+            INSERT INTO chat_messages(thread_id, user_id, role, content, hosted_room_participant_id,
+                                      sender_display_name_snapshot)
+            VALUES (10, %s, 'user', 'test invocation', 'guest', 'Guest') RETURNING id""",
+            (ACCOUNT,),
+        ).fetchone()[0]
+    return HostedRoomInvocationMetadata(
+        room_id="room",
+        source_message_id=source,
+        actor_participant_id="actor",
+        actor_source="resident",
+        actor_ref="guardian",
+        requester_authority="guest",
+        requester_participant_id="guest",
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "ack",
+        "missing",
+        "cancelled",
+        "expired",
+        "terminal",
+        "room_valid",
+        "room_closed",
+        "invite_revoked",
+        "commit_unconfirmed",
+    ],
+)
+def test_producer_acknowledgement_and_worker_persistence_order(
+    repo, native_worker, monkeypatch, outcome
+):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from guardian.core import chat_completion_service as service
+    from guardian.core.db import (
+        AssistantAcceptancePending,
+        get_chat_completion_attempt_by_task_id,
+    )
+    from guardian.queue.turn_lock import build_turn_lock_envelope
+    from guardian.tasks.types import ChatCompletionTask, task_from_dict
+
+    worker, published, generate = native_worker
+    task = ChatCompletionTask(
+        thread_id=10,
+        user_id=ACCOUNT,
+        request_id="ack-window-request",
+        task_id=str(uuid.uuid4()),
+        provider="local",
+        model="test-model",
+    )
+    monkeypatch.setattr(
+        service,
+        "acquire_turn_lock",
+        lambda thread_id, owner, *, turn_id, source, ttl_seconds, return_envelope: build_turn_lock_envelope(
+            thread_id, owner, turn_id=turn_id, source=source, ttl_seconds=ttl_seconds
+        ),
+    )
+    monkeypatch.setattr(
+        service, "renew_turn_lock", lambda _thread, lock, **kwargs: lock
+    )
+    if outcome in {"room_valid", "room_closed", "invite_revoked"}:
+        task.hosted_room_invocation = _hosted_invocation(repo)
+    pending = Event()
+    waiting = Event()
+    finish_poll = Event()
+    cancelled = Event()
+    monkeypatch.setattr(worker, "is_cancelled", lambda _task_id: cancelled.is_set())
+    clock_advance = 0.0
+    original_write = repo._store.create_assistant_message_for_completion_attempt
+    writes = []
+
+    def persist(**kwargs):
+        writes.append(kwargs)
+        try:
+            persisted = original_write(**kwargs)
+            if outcome == "commit_unconfirmed":
+                # Commit on the real server; lose the caller's observation.
+                raise psycopg.OperationalError("synthetic lost commit acknowledgement")
+            return persisted
+        except AssistantAcceptancePending:
+            pending.set()
+            raise
+
+    def poll(_interval):
+        waiting.set()
+        assert finish_poll.wait(5), "producer did not release the retry barrier"
+
+    monkeypatch.setattr(
+        repo._store, "create_assistant_message_for_completion_attempt", persist
+    )
+    monkeypatch.setattr(
+        worker,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: time.monotonic() + clock_advance,
+            time=time.time,
+            sleep=poll,
+        ),
+    )
+
+    if outcome in {"missing", "cancelled", "expired", "terminal"}:
+
+        def omit_acknowledgement(*_args, **_kwargs):
+            raise RuntimeError("synthetic producer acknowledgement failure")
+
+        monkeypatch.setattr(
+            service, "mark_chat_completion_attempt_accepted", omit_acknowledgement
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def deliver(queued_task, _queue):
+            nonlocal executing
+            executing = pool.submit(
+                worker._run_chat_task, task_from_dict(queued_task.to_dict())
+            )
+            assert waiting.wait(5), "worker did not reach the acknowledgement wait"
+            assert pending.is_set()
+            provisional = _attempt_row(repo, task.task_id)
+            assert provisional["accepted_at"] is None
+            assert provisional["completed_message_id"] is None
+            assert _assistant_count(repo) == 0
+            if outcome in {"room_closed", "invite_revoked"}:
+                with psycopg.connect(repo.url) as other:
+                    if outcome == "room_closed":
+                        other.execute(
+                            "UPDATE hosted_rooms SET status='closed', closed_at=now() WHERE id='room'"
+                        )
+                    else:
+                        other.execute(
+                            "UPDATE hosted_room_invites SET status='revoked', revoked_at=now() WHERE id='invite'"
+                        )
+
+        executing = None
+        monkeypatch.setattr(service, "enqueue", deliver)
+        try:
+            accepted = service.enqueue_chat_completion(
+                task, thread_id=10, turn_id="ack-window-turn"
+            )
+            snapshot = get_chat_completion_attempt_by_task_id(repo, task.task_id)[
+                "deadline_snapshot"
+            ]
+            assert accepted.queue_accepted
+            if outcome == "cancelled":
+                cancelled.set()
+            elif outcome == "terminal":
+                assert record_chat_completion_attempt_terminal_event(
+                    repo,
+                    request_id=task.request_id,
+                    backend_task_id=task.task_id,
+                    thread_id=10,
+                    turn_id=task.turn_id,
+                    event_type="task.failed",
+                )
+            elif outcome == "missing":
+                clock_advance = worker._ASSISTANT_ACK_WAIT_SECONDS + 1
+            elif outcome == "expired":
+                clock_advance = 900
+        finally:
+            finish_poll.set()
+        assert executing is not None
+        executing.result(timeout=8)
+
+    generate.assert_called_once()
+    assert (
+        get_chat_completion_attempt_by_task_id(repo, task.task_id)["deadline_snapshot"]
+        == snapshot
+    )
+    attempt = _attempt_row(repo, task.task_id)
+    if outcome in {"room_closed", "invite_revoked"}:
+        assert attempt["accepted_at"] is not None
+        assert attempt["terminal_event_type"] == "task.failed"
+        assert attempt["completed_message_id"] is None and _assistant_count(repo) == 0
+        expected = (
+            "hosted_room_inactive"
+            if outcome == "room_closed"
+            else "hosted_room_source_message_invalid"
+        )
+        assert any(
+            event == "task.failed" and payload.get("failure_code") == expected
+            for event, payload in published
+        )
+        assert all(event != "task.completed" for event, _ in published)
+    elif outcome in {"room_valid", "commit_unconfirmed"}:
+        bound = attempt["completed_message_id"]
+        assert bound is not None and attempt["terminal_event_type"] is None
+        assert _assistant_count(repo) == 1
+        with psycopg.connect(repo.url) as conn:
+            row = conn.execute(
+                "SELECT content, hosted_room_participant_id, sender_display_name_snapshot, native_origin_custody FROM chat_messages WHERE id=%s",
+                (bound,),
+            ).fetchone()
+        attribution = (
+            ("actor", "Guardian", None)
+            if outcome == "room_valid"
+            else (None, None, "native_assistant_attempt_v1")
+        )
+        assert row == ("the original generated response", *attribution)
+        assert any(
+            event == "task.completed" and payload["message_id"] == bound
+            for event, payload in published
+        )
+        assert all(event != "task.failed" for event, _ in published)
+    elif outcome == "ack":
+        assert attempt["accepted_at"] is not None
+        assert attempt["terminal_event_type"] is None
+        bound = attempt["completed_message_id"]
+        assert len(writes) == 2
+        assert writes[1].pop("require_existing_attempt") is True
+        assert writes[0] == writes[1]
+        assert _assistant_count(repo) == 1
+        with psycopg.connect(repo.url) as conn:
+            assert conn.execute(
+                "SELECT content,native_origin_custody FROM chat_messages WHERE id=%s",
+                (bound,),
+            ).fetchone() == (
+                "the original generated response",
+                "native_assistant_attempt_v1",
+            )
+        assert original_write(**writes[0]) == (bound, True)
+        assert _assistant_count(repo) == 1
+    else:
+        assert attempt["accepted_at"] is None
+        assert attempt["completed_message_id"] is None
+        assert attempt["terminal_event_type"] == (
+            "task.cancelled" if outcome == "cancelled" else "task.failed"
+        )
+        assert len(writes) == (2 if outcome == "terminal" else 1)
+        assert _assistant_count(repo) == 0
+        assert not any(event == "task.completed" for event, _ in published)
+
+
+def test_invalid_assistant_identity_is_not_retried_while_acceptance_is_pending(
+    repo, native_worker
+):
+    import time
+    from unittest.mock import Mock
+
+    worker, _, _ = native_worker
+    create_chat_completion_attempt(
+        repo,
+        thread_id=10,
+        request_id="right-request",
+        backend_task_id="task",
+        turn_id="turn",
+    )
+    write = Mock(
+        side_effect=lambda: repo.create_assistant_message_for_completion_attempt(
+            thread_id=10,
+            request_id="wrong-request",
+            backend_task_id="task",
+            turn_id="turn",
+            content="generated response",
+            user_id=ACCOUNT,
+        )
+    )
+    with pytest.raises(ValueError, match="identity does not match"):
+        worker._persist_assistant_after_acceptance(
+            write, Mock(), terminal_end=time.monotonic() + 60
+        )
+    write.assert_called_once()
+    assert _assistant_count(repo) == 0
+
+
+@pytest.mark.parametrize("lookup", ["early", "late"])
+@pytest.mark.parametrize("case", ["exact", "stale", "conflict"])
+def test_advisory_duplicate_checks_use_durable_turn_authority(
+    repo, native_worker, monkeypatch, lookup, case
+):
+    from datetime import timezone
+    from unittest.mock import Mock
+
+    from guardian.memory_graph import graph_write_hook
+    from guardian.tasks.chat_deadline import build_accepted_chat_task_deadline
+    from guardian.tasks.types import ChatCompletionTask
+
+    worker, published, generate = native_worker
+    deadline = build_accepted_chat_task_deadline(datetime.now(timezone.utc))
+    task = ChatCompletionTask(
+        thread_id=10,
+        user_id=ACCOUNT,
+        request_id="current-request",
+        task_id="current-task",
+        turn_id="duplicate-probe",
+        **deadline.to_dict(),
+    )
+    identity = {
+        "thread_id": 10,
+        "request_id": task.request_id,
+        "backend_task_id": task.task_id,
+        "turn_id": task.turn_id,
+    }
+    create_chat_completion_attempt(
+        repo,
+        **identity,
+        deadline_snapshot=deadline,
+        turn_lock_token="test-lock",
+    )
+    mark_chat_completion_attempt_accepted(repo, backend_task_id=task.task_id)
+    advisory_id = repo.create_message(10, "assistant", "an unrelated advisory result")
+    bound = None
+    if case == "conflict":
+        other = {
+            **identity,
+            "request_id": "other-request",
+            "backend_task_id": "other-task",
+        }
+        create_chat_completion_attempt(repo, **other)
+        mark_chat_completion_attempt_accepted(
+            repo, backend_task_id=other["backend_task_id"]
+        )
+        bound, _ = repo.create_assistant_message_for_completion_attempt(
+            **other,
+            content="another accepted completion",
+            user_id=ACCOUNT,
+        )
+
+    def advisory(**_kwargs):
+        nonlocal bound
+        if case == "exact" and bound is None:
+            bound, _ = repo.create_assistant_message_for_completion_attempt(
+                **identity,
+                content="already durably completed",
+                user_id=ACCOUNT,
+            )
+        return advisory_id
+
+    monkeypatch.setattr(
+        worker,
+        "_find_assistant_message_for_turn",
+        advisory if lookup == "early" else lambda **kwargs: None,
+    )
+    monkeypatch.setattr(
+        worker,
+        "_find_assistant_message_id_by_turn_id",
+        (
+            advisory
+            if lookup == "late"
+            else (lambda **kwargs: advisory_id if generate.called else None)
+        ),
+    )
+    cache, metadata, evaluation, graph, audio = (
+        Mock(return_value=True),
+        Mock(return_value=True),
+        Mock(),
+        Mock(),
+        Mock(),
+    )
+    monkeypatch.setattr(worker, "_cache_turn_completion_anchor", cache)
+    monkeypatch.setattr(worker, "_persist_turn_id_metadata", metadata)
+    monkeypatch.setattr(worker, "schedule_post_completion_eval", evaluation)
+    monkeypatch.setattr(worker, "_resolve_graph_write_scope", lambda *_: ({}, {}))
+    monkeypatch.setattr(graph_write_hook, "build_graph_write_candidate", graph)
+    monkeypatch.setattr(worker, "_schedule_assistant_message_audio_generation", audio)
+
+    worker._run_chat_task(task)
+
+    attempt = _attempt_row(repo, task.task_id)
+    completed = [payload for event, payload in published if event == "task.completed"]
+    if case == "conflict":
+        generate.assert_not_called()
+        assert attempt["terminal_event_type"] == "task.failed"
+        assert attempt["completed_message_id"] is None
+        assert not completed
+        assert _attempt_row(repo, "other-task")["completed_message_id"] == bound
+    elif case == "exact":
+        generate.assert_not_called()
+        assert attempt["completed_message_id"] == bound
+        assert [payload["message_id"] for payload in completed] == [bound]
+    else:
+        generate.assert_called_once()
+        bound = attempt["completed_message_id"]
+        assert bound and bound != advisory_id
+        assert [payload["message_id"] for payload in completed] == [bound]
+        assert cache.call_args.kwargs["message_id"] == bound
+        assert metadata.call_args.kwargs["message_id"] == bound
+        assert evaluation.call_args.kwargs["assistant_message_id"] == bound
+        assert graph.call_args.kwargs["assistant_message"]["id"] == bound
+        assert audio.call_args.kwargs["message_id"] == bound
