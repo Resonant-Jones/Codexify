@@ -15,6 +15,8 @@ struct ScoutSavedWidgetsView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var selected: ScoutSavedWidget?
+    @State private var orientationRestoration = ScoutLibraryOrientationRestoration()
+    @State private var thumbnailRefreshID = UUID()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -28,11 +30,10 @@ struct ScoutSavedWidgetsView: View {
                     ForEach(widgets) { widget in
                         Button { selected = widget } label: {
                             VStack(alignment: .leading, spacing: ScoutVisualStyle.gap) {
-                                ScoutSavedWidgetThumbnail(widget: widget, service: service)
+                                ScoutSavedWidgetThumbnail(widget: widget, service: service,
+                                                          refreshID: thumbnailRefreshID)
                                     .frame(height: 126)
                                     .frame(maxWidth: .infinity)
-                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: ScoutVisualStyle.radius / 2))
-                                    .clipShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius / 2))
                                 Text(widget.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                                 Text("Version \(widget.current_revision)").font(.caption).foregroundStyle(.secondary)
                             }
@@ -40,17 +41,23 @@ struct ScoutSavedWidgetsView: View {
                             .modifier(ScoutPanel(secondary: true, verticalInset: ScoutVisualStyle.inset / 2))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Opens this widget’s launch controls")
+                        .accessibilityHint("Opens the widget, or shows previews when several versions are available")
                     }
                 }
             }
             if let next { Button("Load more widgets") { Task { await load(next) } }.disabled(busy) }
-            Button("Refresh widgets") { Task { await load() } }.disabled(busy)
+            Button("Refresh widgets") {
+                thumbnailRefreshID = UUID()
+                Task { await load() }
+            }.disabled(busy)
         }
-        .modifier(ScoutPanel(subtleOutline: true))
         .task(id: isActive) { if isActive { await load() } else { selected = nil } }
-        .sheet(item: $selected) { widget in
-            if let service = try? widgetService(profile) { ScoutSavedWidgetLaunch(widget: widget, service: service) }
+        .fullScreenCover(item: $selected, onDismiss: { orientationRestoration.restore() }) { widget in
+            if let service = try? widgetService(profile) {
+                ScoutSavedWidgetLaunch(widget: widget, service: service, isActive: isActive,
+                                       orientationRestoration: orientationRestoration)
+                    .presentationBackground(.clear)
+            }
         }
     }
 
@@ -71,79 +78,147 @@ struct ScoutSavedWidgetsView: View {
 private struct ScoutSavedWidgetThumbnail: View {
     let widget: ScoutSavedWidget
     let service: ScoutSavedWidgets
-    @State private var source: ScoutSandboxWidget?
+    let refreshID: UUID
+    var revision: Int? = nil
+    @State private var loadedPreview: (widget: ScoutSavedWidget, revision: Int, source: ScoutSandboxWidget)?
+
+    private struct FetchIdentity: Equatable {
+        let widget: ScoutSavedWidget
+        let refreshID: UUID
+        let revision: Int
+    }
 
     var body: some View {
         Group {
-            if let source {
-                ScoutWidgetThumbnail(widget: source)
+            if let loadedPreview {
+                ScoutWidgetThumbnail(widget: loadedPreview.source)
             } else {
                 Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .accessibilityHidden(true)
-        .task(id: widget) {
-            source = nil
-            let preview = try? await service.artifact(widget, revision: widget.current_revision)
-            if !Task.isCancelled { source = preview }
+        .task(id: FetchIdentity(widget: widget, refreshID: refreshID, revision: revision ?? widget.current_revision)) {
+            guard !Task.isCancelled else { return }
+            // Explicit refresh retries missing sources without discarding successful previews.
+            let requested = revision ?? widget.current_revision
+            guard loadedPreview?.widget != widget || loadedPreview?.revision != requested else { return }
+            loadedPreview = nil
+            let preview = try? await service.artifact(widget, revision: requested)
+            if !Task.isCancelled, let preview {
+                loadedPreview = (widget, requested, preview)
+            }
         }
     }
 }
 
-struct ScoutSavedWidgetLaunch: View {
+private struct ScoutSavedWidgetLaunch: View {
     let widget: ScoutSavedWidget
     let service: ScoutSavedWidgets
+    let isActive: Bool
+    let orientationRestoration: ScoutLibraryOrientationRestoration
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var revisions: [Int] = []
-    @State private var revision = 0
+    @State private var requestedRevision: Int?
     @State private var running: ScoutSandboxWidget?
-    @State private var busy = false
+    @State private var retryID = UUID()
     @State private var error: String?
+    @State private var closed = false
+
+    private struct Request: Equatable {
+        let revision: Int?
+        let retryID: UUID
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: ScoutVisualStyle.gap) {
-                Picker("Version", selection: $revision) {
-                    ForEach(revisions, id: \.self) { Text("Version \($0)").tag($0) }
-                }.disabled(busy)
-                if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
-                if let running {
-                    ScoutSandboxWidgetView(widget: running, isActive: true, fillsAvailableHeight: true).id(revision)
-                } else {
-                    Spacer()
-                    if busy {
-                        ProgressView("Opening widget…")
-                    } else {
-                        Button("Launch widget") { Task { await launch() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(revision < 1)
+        ZStack {
+            if let running {
+                ScoutLibraryWidgetPlayer(title: widget.name, widget: running,
+                                         isActive: isActive, orientationRestoration: orientationRestoration, done: close)
+            } else {
+                ScoutLibraryWidgetSurface(done: close) {
+                    VStack(spacing: ScoutVisualStyle.gap) {
+                        HStack {
+                            Text(widget.name).font(.headline).lineLimit(2)
+                            Spacer()
+                            Button("Done", action: close).keyboardShortcut(.escape, modifiers: [])
+                        }
+                        .padding(ScoutVisualStyle.inset)
+                        if let error {
+                            Spacer()
+                            Text(error).foregroundStyle(.secondary).padding()
+                            Button("Retry") { retryID = UUID() }
+                            if revisions.count > 1, requestedRevision != nil {
+                                Button("Choose another version") { requestedRevision = nil }
+                            }
+                            Spacer()
+                        } else if requestedRevision == nil, revisions.count > 1 {
+                            ScrollView {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 240 : 180))],
+                                          spacing: ScoutVisualStyle.inset) {
+                                    ForEach(revisions, id: \.self) { revision in
+                                        Button { requestedRevision = revision } label: {
+                                            VStack(alignment: .leading, spacing: ScoutVisualStyle.gap) {
+                                                ScoutSavedWidgetThumbnail(widget: widget, service: service,
+                                                    refreshID: retryID, revision: revision)
+                                                    .frame(height: 180)
+                                                Text("Version \(revision)").font(.subheadline.weight(.semibold))
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .modifier(ScoutPanel(secondary: true))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Launch \(widget.name), version \(revision)")
+                                    }
+                                }.padding(ScoutVisualStyle.inset)
+                            }
+                        } else {
+                            Spacer()
+                            ProgressView("Opening widget…")
+                            Spacer()
+                        }
                     }
-                    Spacer()
                 }
             }
-            .padding(ScoutVisualStyle.inset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(widget.name)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { running = nil; dismiss() } } }
         }
-        .onChange(of: revision) { _, _ in running = nil }
-        .task {
-            revision = widget.current_revision
-            revisions = [revision]
+        .task(id: Request(revision: requestedRevision, retryID: retryID)) {
+            guard isActive, !closed else { return }
+            error = nil
             do {
-                let available = try await service.revisions(widget)
-                if !Task.isCancelled { revisions = available.isEmpty ? [revision] : available }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                if let revision = requestedRevision {
+                    let source = try await service.artifact(widget, revision: revision)
+                    guard !Task.isCancelled, !closed, isActive, requestedRevision == revision else { return }
+                    running = source
+                } else {
+                    let available = try await service.revisions(widget)
+                    guard !Task.isCancelled, !closed, isActive else { return }
+                    revisions = available
+                    // The card tap is explicit launch intent. A chooser adds value only
+                    // when the authoritative response actually offers a choice.
+                    if available.count == 1 { requestedRevision = available[0] }
+                }
+            } catch {
+                if !Task.isCancelled, !closed { self.error = error.localizedDescription }
+            }
+        }
+        .onDisappear { closed = true }
+        .onChange(of: isActive) { _, active in
+            if !active { close() }
         }
     }
-    @MainActor private func launch() async {
-        busy = true; error = nil
-        defer { busy = false }
-        let requested = revision
-        do {
-            let artifact = try await service.artifact(widget, revision: requested)
-            if !Task.isCancelled, revision == requested { running = artifact }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+
+    private func close() {
+        closed = true
+        // Keep the selected surface until removal; clearing running here exposes
+        // the chooser during dismissal. Playback is closed by its owner.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dismiss() }
+        } else {
+            dismiss()
+        }
     }
 }
 

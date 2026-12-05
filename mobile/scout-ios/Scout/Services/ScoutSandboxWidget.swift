@@ -81,7 +81,7 @@ struct ScoutSandboxWidget: Equatable {
           :root { color-scheme: light dark; }
           * { box-sizing: border-box; }
           body { margin: 0; padding: .75rem; color: CanvasText;
-                 background: var(--scout-widget-background, Canvas);
+                 background: var(--scout-widget-background, \(interactive ? "Canvas" : "transparent"));
                  font: 1rem/1.45 system-ui; overflow-wrap: anywhere; }
           html[data-scout-framed-fill] { --scout-widget-background: transparent; }
           html[data-scout-framed-fill] body { min-block-size: 100vh; align-content: safe center; }

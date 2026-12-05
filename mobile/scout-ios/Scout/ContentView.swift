@@ -7,6 +7,7 @@ struct ContentView: View {
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
     @AppStorage("scout.accountSessionGeneration") private var sessionGeneration = 0
     @State private var presentedAuxiliary: ScoutAuxiliaryDestination?
+    @State private var greetingRevision = 0
     private struct ViewIdentity: Hashable {
         let connection: ScoutConnectionIdentity?
         let sessionGeneration: Int
@@ -17,12 +18,12 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GuardianChatView()
+        GuardianChatView(greetingRevision: greetingRevision)
         .id(ViewIdentity(connection: connectionIdentity, sessionGeneration: sessionGeneration))
         .environment(\.scoutOpenAuxiliary, { presentedAuxiliary = $0 })
         .sheet(item: $presentedAuxiliary) { destination in
             switch destination {
-            case .settings: SettingsAuthView(systemAccent: $systemAccent)
+            case .settings: SettingsAuthView(systemAccent: $systemAccent, onGreetingSaved: { greetingRevision += 1 })
             case .server: ServerStatusView()
             }
         }

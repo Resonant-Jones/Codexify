@@ -17,9 +17,9 @@ enum ScoutAppRoute: String, CaseIterable, Identifiable {
     }
     var systemImage: String {
         switch self {
-        case .guardian: return "bubble.left"
+        case .guardian: return "house"
         case .feed: return "dot.radiowaves.left.and.right"
-        case .library: return "cylinder"
+        case .library: return "book"
         case .spaces: return "safari"
         }
     }

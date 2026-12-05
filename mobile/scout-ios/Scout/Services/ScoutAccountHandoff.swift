@@ -6,17 +6,21 @@ struct ScoutAccountHandoffAttempt {
     private let state: String
     private var consumed = false
     let qualificationID: UUID?
+    let resource: URL
 
-    init(qualificationID: UUID? = nil) throws {
+    init(qualificationID: UUID? = nil, resource: URL = ScoutAccessOAuth.resource) throws {
         verifier = try ScoutAccessOAuth.randomValue(); state = try ScoutAccessOAuth.randomValue()
         self.qualificationID = qualificationID
+        self.resource = resource
     }
-    init(verifier: String, state: String, qualificationID: UUID? = nil) {
+    init(verifier: String, state: String, qualificationID: UUID? = nil,
+         resource: URL = ScoutAccessOAuth.resource) {
         self.verifier = verifier; self.state = state; self.qualificationID = qualificationID
+        self.resource = resource
     }
 
     var browserURL: URL {
-        var url = URLComponents(url: ScoutAccessOAuth.resource.appendingPathComponent("login"), resolvingAgainstBaseURL: false)!
+        var url = URLComponents(url: resource.appendingPathComponent("login"), resolvingAgainstBaseURL: false)!
         url.queryItems = [URLQueryItem(name: "scout_state", value: state), URLQueryItem(name: "scout_challenge",
             value: ScoutAccessOAuth.base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))))]
         if let qualificationID { url.queryItems!.append(URLQueryItem(name: "scout_attempt", value: qualificationID.uuidString.lowercased())) }
@@ -40,7 +44,7 @@ struct ScoutAccountHandoffAttempt {
               code.count == 43, code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
             throw ScoutAccessOAuthError.invalidCallback
         }
-        var request = URLRequest(url: ScoutAccessOAuth.resource.appendingPathComponent("api/auth/scout/exchange"))
+        var request = URLRequest(url: resource.appendingPathComponent("api/auth/scout/exchange"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -63,33 +67,164 @@ struct ScoutAccountHandoffAttempt {
     }
 }
 
-/// One in-memory replay proves hosted revocation; it never restores local authority.
+/// A single credential replay is scoped to the registered connection that revoked it.
 enum ScoutHostedLogoutProof {
-    static func request(from logout: URLRequest, profile: ScoutEndpointProfile) throws -> URLRequest {
-        try ScoutAccessOAuth.requireHosted(profile)
-        guard logout.url == ScoutAccessOAuth.resource.appendingPathComponent("api/auth/logout"),
-              logout.httpMethod == "POST",
-              logout.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true,
-              let account = logout.value(forHTTPHeaderField: "X-Guardian-Account-Session"), !account.isEmpty,
-              ["X-API-Key", "X-Guardian-Key", "Cookie"].allSatisfy({ logout.value(forHTTPHeaderField: $0) == nil }) else {
+    enum Outcome: Equatable {
+        case localOnly, revocationConfirmed, replayDenied, replayUnproven
+
+        var message: String {
+            let revoked = "Guardian revocation confirmed. Account session removed from this connection's Keychain."
+            switch self {
+            case .localOnly: return "Account session removed locally. Guardian revocation was not confirmed."
+            case .revocationConfirmed: return revoked
+            case .replayDenied: return revoked + " Guardian denied the protected replay after Access admission."
+            case .replayUnproven: return revoked + " Protected replay denial remains unproven."
+            }
+        }
+    }
+
+    private static func preparedCredentials(in logout: URLRequest, resource: URL) throws -> (ingress: String, account: String) {
+        let selectors = ["Cookie", "X-API-Key", "X-Guardian-Key", "X-User-Id", "X-Admin-Token",
+                         "Host", "Proxy-Authorization", "Cf-Access-Jwt-Assertion"]
+        guard logout.url == resource.appendingPathComponent("api/auth/logout"), logout.httpMethod == "POST",
+              selectors.allSatisfy({ logout.value(forHTTPHeaderField: $0) == nil }),
+              let ingress = logout.value(forHTTPHeaderField: "Authorization"), ingress.hasPrefix("Bearer "),
+              let account = logout.value(forHTTPHeaderField: "X-Guardian-Account-Session") else {
             throw ScoutRequestAuthenticationError.wrongConnection
         }
-        var probe = logout
-        probe.url = ScoutAccessOAuth.resource.appendingPathComponent("api/chat/threads")
+        let bearer = ingress.dropFirst("Bearer ".count)
+        func singleToken(_ token: Substring) -> Bool {
+            !token.isEmpty && token.utf8.allSatisfy { (33...126).contains($0) && $0 != 44 }
+        }
+        guard singleToken(bearer), singleToken(account[...]), bearer != account else {
+            throw ScoutRequestAuthenticationError.wrongConnection
+        }
+        return (ingress, account)
+    }
+
+    static func request(from logout: URLRequest, profile: ScoutEndpointProfile) throws -> URLRequest {
+        try ScoutAccessOAuth.requireHosted(profile)
+        let resource = try ScoutAccessOAuth.registration(for: profile).resource
+        let credentials = try preparedCredentials(in: logout, resource: resource)
+        var probe = URLRequest(url: resource.appendingPathComponent("api/chat/threads"),
+                               cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         probe.httpMethod = "GET"
-        probe.httpBody = nil
-        probe.setValue(nil, forHTTPHeaderField: "Content-Type")
-        probe.timeoutInterval = 5
+        probe.httpShouldHandleCookies = false
+        probe.setValue(credentials.ingress, forHTTPHeaderField: "Authorization")
+        probe.setValue(credentials.account, forHTTPHeaderField: "X-Guardian-Account-Session")
         return probe
     }
 
-    // Call only after accepted logout with its prepared credential. This proves
-    // a denied replay, not general session invalidation or its rejection reason.
+    // Preview marks admitted denials, including eligibility denials without an invalid-session marker.
     static func verifiedDenial(_ response: HTTPURLResponse) -> Bool {
         response.url == ScoutAccessOAuth.resource.appendingPathComponent("api/chat/threads")
             && response.statusCode == 401
             && ScoutAuthenticationQualification.HostedAdmission(rawValue:
                 response.value(forHTTPHeaderField: "X-Scout-Access-Admission") ?? "") != nil
+    }
+
+    private static func verifiedDenial(_ data: Data, response: HTTPURLResponse, probe: URLRequest,
+                                       profile: ScoutEndpointProfile) -> Bool {
+        guard response.url == probe.url, response.value(forHTTPHeaderField: "Location") == nil else { return false }
+        guard ScoutAirAccountConfiguration.applies(to: profile) else { return verifiedDenial(response) }
+        // Only native_account emits this pair, after require_access has verified the signed Air assertion.
+        return ScoutRequestAuthentication.isInvalidAccountResponse(response)
+            && response.mimeType == "application/json" && data.count <= 1_024
+            && (try? JSONDecoder().decode([String: String].self, from: data)) == ["detail": "Air account session required"]
+    }
+
+    private static func confirmedLogout(_ data: Data, _ response: URLResponse, at url: URL?) -> Bool {
+        guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
+              http.value(forHTTPHeaderField: "Location") == nil, http.mimeType == "application/json",
+              data.count <= 1_024 else { return false }
+        return (try? JSONDecoder().decode([String: Bool].self, from: data)) == ["ok": true]
+    }
+
+    private static func prepareLogout(_ request: inout URLRequest, _ profile: ScoutEndpointProfile,
+                                      _ account: ScoutAccountSession) async throws {
+        if ScoutAirAccountConfiguration.applies(to: profile) {
+            try await ScoutRequestAuthentication.prepare(to: &request, endpoint: profile, apiKey: nil, accountSession: account)
+        } else {
+            try ScoutRequestAuthentication.apply(to: &request, endpoint: profile, apiKey: nil, accountSession: account)
+        }
+    }
+
+    @MainActor
+    static func logout(profile: ScoutEndpointProfile, store: ScoutAccountSessionStore, defaults: UserDefaults = .standard,
+                       isCurrent: () -> Bool,
+                       prepare: (inout URLRequest, ScoutEndpointProfile, ScoutAccountSession) async throws -> Void = prepareLogout,
+                       send: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.scoutAuthenticated.data(for: $0) }
+    ) async throws -> Outcome? {
+        let binding = ScoutConnectionIdentity(endpoint: profile)
+        func selected() -> Bool {
+            guard !Task.isCancelled, isCurrent(), let data = defaults.data(forKey: "scout.activeEndpointProfile"),
+                  let active = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: data) else { return false }
+            return ScoutConnectionIdentity(endpoint: active) == binding && active.transportType == profile.transportType
+        }
+        guard selected() else { return nil }
+        guard let account = try store.load(for: profile) else { return .localOnly }
+        let registered = profile.authenticationMode == .remoteSession && ScoutAccessOAuth.supportsAccountSignIn(profile)
+        let prepared: URLRequest?
+        do {
+            let base: URL
+            if registered {
+                base = try ScoutAccessOAuth.registration(for: profile).resource
+            } else {
+                _ = try ScoutAccessOAuth.origin(for: profile)
+                guard let url = URL(string: profile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw ScoutRequestAuthenticationError.wrongConnection
+                }
+                base = url
+            }
+            var request = URLRequest(url: base.appendingPathComponent("api/auth/logout"))
+            request.httpMethod = "POST"
+            request.httpShouldHandleCookies = false
+            try await prepare(&request, profile, account)
+            if registered {
+                guard try preparedCredentials(in: request, resource: base).account == account.token else {
+                    throw ScoutRequestAuthenticationError.wrongConnection
+                }
+            }
+            prepared = request
+        } catch {
+            prepared = nil
+        }
+
+        // Remove the original selection even on preparation failure. A later account selection is independent.
+        guard try store.delete(for: profile, ifMatching: account.token) else { return nil }
+        let generation = defaults.integer(forKey: "scout.accountSessionGeneration")
+        func current() -> Bool {
+            selected() && defaults.integer(forKey: "scout.accountSessionGeneration") == generation
+        }
+        guard current() else { return nil }
+        guard let logout = prepared else { return .localOnly }
+        do {
+            let (data, response) = try await send(logout)
+            return await verifyLogout(logout, data: data, response: response, profile: profile, isCurrent: current, send: send)
+        } catch {
+            return current() ? .localOnly : nil
+        }
+    }
+
+    @MainActor
+    static func verifyLogout(_ logout: URLRequest, data: Data, response: URLResponse, profile: ScoutEndpointProfile,
+                             isCurrent: () -> Bool,
+                             send: (URLRequest) async throws -> (Data, URLResponse)) async -> Outcome? {
+        guard isCurrent() else { return nil }
+        guard confirmedLogout(data, response, at: logout.url) else { return .localOnly }
+        guard profile.authenticationMode == .remoteSession, ScoutAccessOAuth.supportsAccountSignIn(profile) else {
+            return .revocationConfirmed
+        }
+        do {
+            let probe = try request(from: logout, profile: profile)
+            let (data, response) = try await send(probe)
+            guard isCurrent() else { return nil }
+            guard let http = response as? HTTPURLResponse,
+                  verifiedDenial(data, response: http, probe: probe, profile: profile) else { return .replayUnproven }
+            return .replayDenied
+        } catch {
+            return isCurrent() ? .replayUnproven : nil
+        }
     }
 }
 
@@ -190,6 +325,10 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
 
     func signIn(profile: ScoutEndpointProfile) async {
         guard !isWorking else { return }
+        if ScoutAirAccountConfiguration.applies(to: profile) {
+            await signInAir(profile: profile)
+            return
+        }
         let identity = UUID(); operation = identity; isWorking = true
         var stage = ScoutAuthenticationQualification.Stage.ingress
         defer {
@@ -300,6 +439,63 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
         }
     }
 
+    private func signInAir(profile: ScoutEndpointProfile) async {
+        let identity = UUID()
+        operation = identity
+        qualification = nil
+        isWorking = true
+        message = "Checking this Air connection."
+        defer { if operation == identity { isWorking = false; browser = nil } }
+        let generation = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
+        func checkCurrent() throws {
+            guard operation == identity,
+                  UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == generation else {
+                throw ScoutAccessOAuthError.superseded
+            }
+        }
+        do {
+            let ingress = try await ScoutIngressRenewal.shared.credential(for: profile)
+            try checkCurrent()
+            let configuration = try ScoutAirAccountConfiguration.configurationRequest(profile: profile, ingress: ingress)
+            let (configData, configResponse) = try await URLSession.scoutAuthenticated.data(for: configuration)
+            try checkCurrent()
+            try ScoutAirAccountConfiguration.validateConfiguration(configData, response: configResponse)
+
+            var attempt = try ScoutAccountHandoffAttempt(resource: ScoutServerPreset.air.url)
+            message = "Sign in to your Air account, then choose Continue to Scout."
+            let callback = try await authorize(attempt.browserURL) {}
+            try checkCurrent()
+            let renewed = try await ScoutIngressRenewal.shared.credential(for: profile)
+            try checkCurrent()
+            let request = try attempt.exchangeRequest(callback: callback, ingress: renewed)
+            let (data, response) = try await URLSession.scoutAuthenticated.data(for: request)
+            try checkCurrent()
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url == request.url,
+                  http.value(forHTTPHeaderField: "X-Scout-Native-Session-Issued") == "true" else {
+                throw ScoutAccessOAuthError.invalidResponse
+            }
+            let account = try ScoutAccountHandoffAttempt.decode(data, profile: profile)
+            var probe = URLRequest(url: ScoutServerPreset.air.url.appendingPathComponent("api/chat/threads"))
+            probe.timeoutInterval = 10
+            try ScoutRequestAuthentication.apply(to: &probe, endpoint: profile, apiKey: nil,
+                                                 accountSession: account, ingress: renewed)
+            try checkCurrent()
+            let (threads, protected) = try await URLSession.scoutAuthenticated.data(for: probe)
+            try checkCurrent()
+            guard let read = protected as? HTTPURLResponse, read.url == probe.url, read.statusCode == 200,
+                  try JSONDecoder().decode(ScoutChatThreadsResponse.self, from: threads).threads != nil else {
+                throw ScoutAccessOAuthError.invalidResponse
+            }
+            try store.save(account, for: profile)
+            accountFingerprint = fingerprint(account)
+            message = "Signed in to Air. Protected thread read succeeded."
+        } catch {
+            guard operation == identity else { return }
+            message = "Air account sign-in did not finish. Check this connection and try again."
+        }
+    }
+
     private func qualifyProtectedRead(profile: ScoutEndpointProfile, identity: UUID) async {
         do {
             _ = try await ScoutIngressRenewal.shared.credential(for: profile)
@@ -352,48 +548,20 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
 
     func logout(profile: ScoutEndpointProfile) async {
         guard !isWorking else { return }
-        let identity = UUID(); operation = identity; isWorking = true
-        defer { if operation == identity { isWorking = false; authorityDidChange(profile: profile) } }
+        let identity = UUID()
+        operation = identity
+        isWorking = true
+        qualification = nil
+        message = nil
+        defer { if operation == identity { isWorking = false } }
         do {
-            _ = try ScoutAccessOAuth.origin(for: profile)
-            guard let base = URL(string: profile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                throw ScoutRequestAuthenticationError.wrongConnection
-            }
-            var request = URLRequest(url: base.appendingPathComponent("api/auth/logout"))
-            request.httpMethod = "POST"
-            // Remove local authority even if ingress/session expiry prevents revocation.
-            let preparation = Result { try ScoutRequestAuthentication.apply(to: &request, endpoint: profile, apiKey: nil) }
-            try store.delete(for: profile)
+            let result = try await ScoutHostedLogoutProof.logout(profile: profile, store: store, isCurrent: { self.operation == identity })
+            guard operation == identity, let result else { return }
             accountFingerprint = nil
-            try preparation.get()
-            let (_, response) = try await URLSession.scoutAuthenticated.data(for: request)
-            guard operation == identity else { return }
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                message = "Account session removed locally. Guardian revocation was not confirmed; remote revocation remains unproven."
-                return
-            }
-            let accepted = "Guardian revocation accepted and account session removed from this connection's Keychain. Ingress authorization remains separate."
-            message = accepted
-            if try ScoutAccessOAuth.origin(for: profile) == ScoutAccessOAuth.resource.absoluteString {
-                do {
-                    // The already prepared request holds the revoked bytes only for this check.
-                    // No credential is reloaded, saved, displayed or logged.
-                    let probe = try ScoutHostedLogoutProof.request(from: request, profile: profile)
-                    let (_, denial) = try await URLSession.scoutAuthenticated.data(for: probe)
-                    guard operation == identity else { return }
-                    if let denied = denial as? HTTPURLResponse, ScoutHostedLogoutProof.verifiedDenial(denied) {
-                        message = accepted + " Protected replay denied by Guardian (HTTP 401); Access remains admitted."
-                    } else {
-                        message = accepted + " Protected replay denial remains unproven."
-                    }
-                } catch {
-                    guard operation == identity else { return }
-                    message = accepted + " Protected replay denial remains unproven."
-                }
-            }
+            message = result.message
         } catch {
             guard operation == identity else { return }
-            message = "Guardian logout did not finish. Remote revocation is unconfirmed; check local account status."
+            message = "Guardian logout did not finish. Check this connection's local account status."
         }
     }
 }

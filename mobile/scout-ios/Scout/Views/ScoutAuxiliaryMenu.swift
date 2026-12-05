@@ -17,22 +17,30 @@ extension EnvironmentValues {
     }
 }
 
-struct ScoutAuxiliaryMenu: ToolbarContent {
+struct ScoutAuxiliaryMenu<AdditionalActions: View>: View {
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
+    @ViewBuilder var additionalActions: () -> AdditionalActions
 
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
+    var body: some View {
+        Menu {
+            additionalActions()
+            Section {
                 Button("Settings", systemImage: "gearshape") {
                     openAuxiliary(.settings)
                 }
                 Button("Server Status", systemImage: "server.rack") {
                     openAuxiliary(.server)
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .accessibilityLabel("More options")
             }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .accessibilityLabel("More options")
         }
+    }
+}
+
+extension ScoutAuxiliaryMenu where AdditionalActions == EmptyView {
+    init() {
+        self.init { EmptyView() }
     }
 }

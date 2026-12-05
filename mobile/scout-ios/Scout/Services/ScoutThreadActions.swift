@@ -9,17 +9,9 @@ struct ScoutThreadReference: Equatable {
     let node: String
 }
 
-struct ScoutProjectReference {
-    let id: String
-    let project: ScoutProject
-    let node: String
-}
-
 enum ScoutThreadActionError: LocalizedError, Equatable {
     case configureConnection, authenticationRequired, changedConnection, unavailableReference
     case incompleteCatalog, invalidResponse, readFailed, uncertainWrite, emptyTitle
-    case unavailableProject, emptyMessage, conflictingDestinations, messageUnconfirmed, replyUnconfirmed
-    case unavailableLibraryItem, incompleteLibrary
 
     var errorDescription: String? {
         switch self {
@@ -27,24 +19,13 @@ enum ScoutThreadActionError: LocalizedError, Equatable {
         case .authenticationRequired: return "Authenticate the selected connection in Scout Settings."
         case .changedConnection: return "The connection or account changed. Open Scout to check the selected node. A dispatched write may have succeeded; it was not retried."
         case .unavailableReference: return "This thread reference is unavailable on the selected connection."
-        case .incompleteCatalog: return "Scout couldn't find this thread within the pages it could read. Open Scout to locate it."
+        case .incompleteCatalog: return "This thread is outside Scout's current thread-list page. Open Scout to locate it."
         case .invalidResponse: return "Vault did not return a valid thread list."
         case .readFailed: return "The protected thread read failed. Check the selected connection in Scout."
         case .uncertainWrite: return "Thread creation could not be confirmed. Open Scout to check before retrying; no automatic retry was sent."
         case .emptyTitle: return "Enter a non-empty thread title."
-        case .unavailableProject: return "This project is unavailable on the selected connection."
-        case .emptyMessage: return "Enter or dictate a message."
-        case .conflictingDestinations: return "Choose either a project for a new thread or an existing thread."
-        case .messageUnconfirmed: return "Guardian could not confirm the message was saved. Check Scout before trying again."
-        case .replyUnconfirmed: return "Guardian could not confirm the reply request. Check Scout before trying again."
-        case .unavailableLibraryItem: return "This Library item is unavailable on the selected connection."
-        case .incompleteLibrary: return "Scout couldn't find this item in the Library pages it could read. Open Library to look further."
         }
     }
-}
-
-enum ScoutReplyStatus: Equatable {
-    case ready, failed, cancelled, pending, unconfirmed, outputUnavailable
 }
 
 struct ScoutThreadActionContext {
@@ -61,10 +42,12 @@ struct ScoutThreadActionContext {
         let principal: String
         switch endpoint.authenticationMode {
         case .localAPIKey:
-            guard let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard (ScoutAirAccountConfiguration.isAir(endpoint) && ScoutAccessOAuth.isRootEndpoint(endpoint)) ||
+                    apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                 throw ScoutThreadActionError.authenticationRequired
             }
-            principal = "operator-connection" // Never infer an account subject from a key.
+            // The Air proxy supplies Guardian's local authority after Access admits the request.
+            principal = "operator-connection"
             self.apiKey = apiKey
             self.accountSession = nil
         case .remoteSession:
@@ -94,6 +77,13 @@ struct ScoutThreadActionContext {
         }
     }
 
+    func preparePersonalRequest(_ request: inout URLRequest) async throws {
+        guard endpoint.authenticationMode == .localAPIKey else {
+            throw ScoutThreadActionError.authenticationRequired
+        }
+        try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey)
+    }
+
     func isCurrent(_ other: Self) -> Bool {
         scope == other.scope && apiKey == other.apiKey && accountSession?.token == other.accountSession?.token
     }
@@ -110,54 +100,8 @@ struct ScoutThreadActionContext {
         return id
     }
 
-    fileprivate func list(offset: Int? = nil, session: URLSession) async -> ScoutGuardianThreadsResult {
-        await ScoutGuardianThreadsProbe.probe(endpoint: endpoint, apiKey: apiKey, offset: offset,
-                                             accountSession: accountSession, session: session)
-    }
-
-    fileprivate func projectReference(_ project: ScoutProject) -> ScoutProjectReference {
-        .init(id: "project.v1.\(scope).\(project.id)", project: project, node: endpoint.name)
-    }
-
-    fileprivate func projects(session: URLSession) async -> [ScoutProject]? {
-        await ScoutProjectsService.request(endpoint: endpoint, apiKey: apiKey, accountSession: accountSession,
-                                           session: session).projects
-    }
-
-    fileprivate func firstMessage(_ text: String, photo: Data?, projectID: Int?, session: URLSession,
-                                  beforeDispatch: () throws -> Void) async -> ScoutFirstMessageResult {
-        await ScoutGuardianFirstMessageService.send(endpoint: endpoint, content: text, projectID: projectID,
-                                                    apiKey: apiKey, accountSession: accountSession, photo: photo,
-                                                    beforeDispatch: beforeDispatch, session: session)
-    }
-
-    fileprivate func send(_ text: String, photo: Data?, threadID: Int, session: URLSession,
-                          beforeDispatch: () throws -> Void) async -> ScoutSendMessageResult {
-        await ScoutGuardianSendMessageService.send(endpoint: endpoint, threadId: threadID, content: text,
-                                                   apiKey: apiKey, accountSession: accountSession, photo: photo,
-                                                   beforeDispatch: beforeDispatch, session: session)
-    }
-
-    fileprivate func requestReply(threadID: Int, session: URLSession,
-                                  beforeDispatch: () throws -> Void) async -> ScoutCompleteThreadResult {
-        await ScoutGuardianCompleteThreadService.complete(endpoint: endpoint, threadId: threadID, apiKey: apiKey,
-                                                          accountSession: accountSession, beforeDispatch: beforeDispatch,
-                                                          session: session)
-    }
-
-    fileprivate func tasks(threadID: Int, session: URLSession) async -> ScoutThreadTasksResult {
-        await ScoutThreadTasksProbe.probe(endpoint: endpoint, threadId: threadID, apiKey: apiKey,
-                                          accountSession: accountSession, session: session)
-    }
-
-    fileprivate func messages(threadID: Int, before: Int?, session: URLSession) async -> ScoutGuardianThreadMessagesResult {
-        await ScoutGuardianThreadMessagesProbe.probe(endpoint: endpoint, threadId: threadID, apiKey: apiKey,
-                                                     accountSession: accountSession, beforeMessageID: before,
-                                                     session: session)
-    }
-
-    func library(session: URLSession = .scoutAuthenticated) -> ScoutLibraryService {
-        ScoutLibraryService(endpoint: endpoint, apiKey: apiKey, accountSession: accountSession, session: session)
+    fileprivate func list(session: URLSession) async -> ScoutGuardianThreadsResult {
+        await ScoutGuardianThreadsProbe.probe(endpoint: endpoint, apiKey: apiKey, accountSession: accountSession, session: session)
     }
 
     fileprivate func create(title: String, session: URLSession) async -> ScoutCreateThreadResult {
@@ -188,10 +132,9 @@ struct ScoutThreadActions {
         return try await list(context: context)
     }
 
-    private func list(context: ScoutThreadActionContext, offset: Int? = nil)
-        async throws -> (threads: [ScoutThreadReference], hasMore: Bool) {
+    private func list(context: ScoutThreadActionContext) async throws -> (threads: [ScoutThreadReference], hasMore: Bool) {
         try requireCurrent(context)
-        let result = await context.list(offset: offset, session: session)
+        let result = await context.list(session: session)
         try requireCurrent(context)
         guard result.httpStatus == 200 else { throw ScoutThreadActionError.readFailed }
         guard let threads = result.threads, threads.allSatisfy({ ($0.id ?? 0) > 0 }),
@@ -202,196 +145,14 @@ struct ScoutThreadActions {
 
     func resolve(_ identifiers: [String]) async throws -> [ScoutThreadReference] {
         guard !identifiers.isEmpty else { return [] }
-        return try await resolve(identifiers, context: current())
-    }
-
-    private func resolve(_ identifiers: [String], context: ScoutThreadActionContext) async throws -> [ScoutThreadReference] {
+        let context = try current()
         guard identifiers.allSatisfy({ context.threadID(for: $0) != nil }) else {
-            throw ScoutThreadActionError.unavailableReference
+            throw ScoutThreadActionError.unavailableReference // Reject cross-node/account references before dispatch.
         }
-        let wanted = Set(identifiers)
-        let matches = try await matchingThreads(context: context, stopAfter: wanted.count) { wanted.contains($0.id) }
-        let byID = Dictionary(uniqueKeysWithValues: matches.map { ($0.id, $0) })
+        let page = try await list(context: context)
+        let byID = Dictionary(uniqueKeysWithValues: page.threads.map { ($0.id, $0) })
+        if page.hasMore && identifiers.contains(where: { byID[$0] == nil }) { throw ScoutThreadActionError.incompleteCatalog }
         return identifiers.compactMap { byID[$0] }
-    }
-
-    func findThreads(_ query: String) async throws -> [ScoutThreadReference] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [] }
-        return try await matchingThreads(context: current()) { $0.title.localizedCaseInsensitiveContains(query) }
-    }
-
-    private func matchingThreads(context: ScoutThreadActionContext, stopAfter: Int? = nil,
-                                 matches: (ScoutThreadReference) -> Bool) async throws -> [ScoutThreadReference] {
-        var offset: Int?
-        var seen: Set<String> = []
-        var results: [ScoutThreadReference] = []
-        for _ in 0..<10 {
-            try Task.checkCancellation()
-            let page = try await list(context: context, offset: offset)
-            let newThreads = page.threads.filter { seen.insert($0.id).inserted }
-            results.append(contentsOf: newThreads.filter(matches))
-            if !page.hasMore || stopAfter == results.count { return results }
-            guard !newThreads.isEmpty else { break }
-            offset = (offset ?? 0) + page.threads.count
-        }
-        throw ScoutThreadActionError.incompleteCatalog
-    }
-
-    func projects() async throws -> [ScoutProjectReference] {
-        try await projects(context: current())
-    }
-
-    func resolveProjects(_ ids: [String]) async throws -> [ScoutProjectReference] {
-        guard !ids.isEmpty else { return [] }
-        let context = try current()
-        guard ids.allSatisfy({ $0.hasPrefix("project.v1.\(context.scope).") }) else {
-            throw ScoutThreadActionError.unavailableProject
-        }
-        return try await projects(context: context).filter { ids.contains($0.id) }
-    }
-
-    private func projects(context: ScoutThreadActionContext) async throws -> [ScoutProjectReference] {
-        try requireCurrent(context)
-        let result = await context.projects(session: session)
-        try requireCurrent(context)
-        guard let result else { throw ScoutThreadActionError.readFailed }
-        var ids: Set<Int> = []
-        return result.filter { $0.id > 0 && $0.archived_at == nil && ids.insert($0.id).inserted }
-            .map { context.projectReference($0) }
-    }
-
-    private func project(_ id: String, context: ScoutThreadActionContext) async throws -> ScoutProjectReference {
-        guard id.hasPrefix("project.v1.\(context.scope)."),
-              let result = try await projects(context: context).first(where: { $0.id == id }) else {
-            throw ScoutThreadActionError.unavailableProject
-        }
-        return result
-    }
-
-    private func thread(_ id: String, context: ScoutThreadActionContext) async throws -> ScoutThreadReference {
-        guard let result = try await resolve([id], context: context).first else {
-            throw ScoutThreadActionError.unavailableReference
-        }
-        return result
-    }
-
-    func shortcutDestination(threadID: String?, projectID: String?) async throws
-        -> (scope: String, thread: ScoutThreadReference?, project: ScoutProjectReference?) {
-        guard threadID == nil || projectID == nil else { throw ScoutThreadActionError.conflictingDestinations }
-        let context = try current()
-        if let threadID {
-            return (context.scope, try await thread(threadID, context: context), nil)
-        }
-        if let projectID {
-            return (context.scope, nil, try await project(projectID, context: context))
-        }
-        return (context.scope, nil, nil)
-    }
-
-    private func messageText(_ text: String, photo: Data?) throws -> String {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || photo != nil else { throw ScoutThreadActionError.emptyMessage }
-        return text
-    }
-
-    private func checkDispatch(_ context: ScoutThreadActionContext) throws {
-        try Task.checkCancellation()
-        try requireCurrent(context)
-    }
-
-    func saveFirstMessage(_ text: String, projectID: String?, photo: Data? = nil,
-                          confirm: (String, String) async throws -> Void) async throws -> ScoutThreadReference {
-        let text = try messageText(text, photo: photo)
-        let context = try current()
-        let destination: ScoutProjectReference?
-        if let projectID {
-            destination = try await project(projectID, context: context)
-        } else {
-            destination = nil
-        }
-        try await confirm(context.endpoint.name, destination?.project.name ?? "General")
-        try checkDispatch(context)
-        if let projectID { _ = try await project(projectID, context: context) }
-        let result = await context.firstMessage(text, photo: photo, projectID: destination?.project.id, session: session) {
-            try checkDispatch(context)
-        }
-        try requireCurrent(context)
-        guard let status = result.httpStatus, [200, 201].contains(status),
-              let id = result.threadID, id > 0, let messageID = result.messageID, messageID > 0 else {
-            throw ScoutThreadActionError.messageUnconfirmed
-        }
-        return context.reference(id: id, title: result.threadTitle)
-    }
-
-    func sendMessage(_ text: String, threadID: String, photo: Data? = nil,
-                     confirm: (ScoutThreadReference) async throws -> Void) async throws -> ScoutThreadReference {
-        let text = try messageText(text, photo: photo)
-        let context = try current()
-        let target = try await thread(threadID, context: context)
-        try await confirm(target)
-        try checkDispatch(context)
-        let result = await context.send(text, photo: photo, threadID: target.threadID, session: session) { try checkDispatch(context) }
-        try requireCurrent(context)
-        guard let status = result.httpStatus, [200, 201].contains(status),
-              let messageID = result.messageId, messageID > 0 else { throw ScoutThreadActionError.messageUnconfirmed }
-        return target
-    }
-
-    func requestReply(threadID: String, confirm: (ScoutThreadReference) async throws -> Void) async throws -> String {
-        let context = try current()
-        let target = try await thread(threadID, context: context)
-        try await confirm(target)
-        try checkDispatch(context)
-        let result = await context.requestReply(threadID: target.threadID, session: session) { try checkDispatch(context) }
-        try requireCurrent(context)
-        guard let status = result.httpStatus, (200..<300).contains(status),
-              let taskID = result.taskId, !taskID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ScoutThreadActionError.replyUnconfirmed
-        }
-        return taskID
-    }
-
-    func checkReply(threadID: String, taskID: String?) async throws -> ScoutReplyStatus {
-        let context = try current()
-        guard let thread = context.threadID(for: threadID) else {
-            throw ScoutThreadActionError.unavailableReference
-        }
-
-        let result = await context.tasks(threadID: thread, session: session)
-        try requireCurrent(context)
-        guard result.httpStatus == 200, let receipts = result.tasks else { throw ScoutThreadActionError.readFailed }
-        let receipt: ScoutTaskReceiptSummary?
-        if let taskID {
-            let taskID = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !taskID.isEmpty else { return .unconfirmed }
-            receipt = receipts.first { $0.task_id == taskID }
-        } else {
-            receipt = receipts.first
-        }
-        guard let receipt, receipt.task_id?.isEmpty == false else { return .unconfirmed }
-
-        switch receipt.event_type {
-        case "task.failed": return .failed
-        case "task.cancelled": return .cancelled
-        case "task.completed":
-            guard let messageID = receipt.completed_message_id, messageID > 0 else { return .outputUnavailable }
-            var before: Int?
-            for _ in 0..<4 {
-                try Task.checkCancellation()
-                try requireCurrent(context)
-                let read = await context.messages(threadID: thread, before: before, session: session)
-                try requireCurrent(context)
-                guard read.httpStatus == 200, let messages = read.messages else { break }
-                if messages.contains(where: { $0.id == messageID && $0.role == "assistant" }) { return .ready }
-                guard let oldest = messages.compactMap(\.id).min(), oldest > messageID,
-                      before.map({ oldest < $0 }) ?? true else { break }
-                before = oldest
-            }
-            return .outputUnavailable
-        default:
-            return receipt.state == "nonterminal" ? .pending : .unconfirmed
-        }
     }
 
     func create(title: String, confirm: (ScoutThreadActionContext, String) async throws -> Void) async throws -> ScoutThreadReference {

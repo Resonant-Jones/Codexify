@@ -3,6 +3,59 @@ import Foundation
 enum ScoutTranscriptFormat {
     static let maximumFormattedBytes = 64 * 1024
 
+    struct ImagePart: Equatable {
+        var text: String
+        var imageID: String? = nil
+        var imageURL: String? = nil
+    }
+
+    /// Message source remains untouched. Only non-code image references become media.
+    static func imageParts(_ source: String, archived: Bool = false) -> [ImagePart] {
+        guard source.utf8.count <= maximumFormattedBytes else { return [.init(text: source)] }
+        let pattern = #"<!--\s*cfy-media:image:(?:(?:generated|uploaded):)?([0-9a-fA-F-]{36})\s*-->|!\[([^\]\n]*)\]\(([^\s\)]+)\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [.init(text: source)] }
+        var parts: [ImagePart] = []
+        var prose = ""
+        var fence: Character?
+        var fenceLength = 0
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " })
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let count = trimmed.prefix(while: { $0 == first }).count
+                if count >= 3 {
+                    if fence == nil { fence = first; fenceLength = count }
+                    else if fence == first && count >= fenceLength { fence = nil }
+                    prose += String(line) + "\n"
+                    continue
+                }
+            }
+            guard fence == nil, !line.contains("`") else { prose += String(line) + "\n"; continue }
+            let text = String(line)
+            var cursor = text.startIndex
+            let wholeLine = NSRange(text.startIndex..., in: text)
+            let markerRanges = archived ? archivedMarker.matches(in: text, range: wholeLine).map(\.range) : []
+            for match in regex.matches(in: text, range: wholeLine) {
+                guard !markerRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }),
+                      let range = Range(match.range, in: text) else { continue }
+                // Inline code is evidence, not a media request.
+                let prefix = text[..<range.lowerBound]
+                guard prefix.filter({ $0 == "`" }).count % 2 == 0 else { continue }
+                let id = Range(match.range(at: 1), in: text).map { String(text[$0]) }
+                if let id, UUID(uuidString: id) == nil { continue }
+                prose += text[cursor..<range.lowerBound]
+                if !prose.isEmpty { parts.append(.init(text: prose)); prose = "" }
+                let url = Range(match.range(at: 3), in: text).map { String(text[$0]) }
+                let alt = Range(match.range(at: 2), in: text).map { String(text[$0]) } ?? "Image"
+                parts.append(.init(text: alt.isEmpty ? "Image" : alt, imageID: id, imageURL: url))
+                cursor = range.upperBound
+            }
+            prose += text[cursor...] + "\n"
+        }
+        if !prose.isEmpty { parts.append(.init(text: prose)) }
+        guard parts.contains(where: { $0.imageID != nil || $0.imageURL != nil }) else { return [.init(text: source)] }
+        return parts
+    }
+
     enum Block {
         case prose(AttributedString, heading: Int?, quote: Bool, marker: String?, depth: Int)
         case code(String, language: String?)
@@ -10,9 +63,50 @@ enum ScoutTranscriptFormat {
         case divider
     }
 
-    static func markdown(_ source: String) -> [Block]? {
-        guard source.utf8.count <= maximumFormattedBytes,
-              let parsed = try? AttributedString(markdown: source, options: .init(interpretedSyntax: .full))
+    private static let archivedMarker = try! NSRegularExpression(
+        pattern: #"\uE200(image_group|entity)\uE202([^\uE200\uE201\r\n]{1,8000})\uE201"#)
+
+    private static func archivedDisplay(kind: String, payload: String) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) else { return nil }
+        if kind == "entity" {
+            guard let fields = json as? [Any], (2...3).contains(fields.count),
+                  let category = fields[0] as? String,
+                  category.range(of: "^[a-z_]{1,40}$", options: .regularExpression) != nil,
+                  let label = fields[1] as? String else { return nil }
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(260))
+        }
+        guard let fields = json as? [String: Any], fields["layout"] as? String == "carousel",
+              let queries = fields["query"] as? [Any] else { return nil }
+        let terms = queries.prefix(12).compactMap { query -> String? in
+            guard let term = (query as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !term.isEmpty else { return nil }
+            return String(term.prefix(200))
+        }
+        let label = "Archived image search (original images not in this marker)"
+        return terms.isEmpty ? label : label + ": " + terms.joined(separator: " • ")
+    }
+
+    static func markdown(_ source: String, archived: Bool = false) -> [Block]? {
+        guard source.utf8.count <= maximumFormattedBytes else { return nil }
+        // Protect the archive JSON during Markdown parsing. Expand only to display text,
+        // and restore the exact marker in code or a link label. Never replay a search.
+        var input = source
+        var markers: [(token: String, original: String, label: String)] = []
+        if archived, source.contains("\u{E200}") {
+            let prefix = "\u{E210}\(UUID().uuidString.replacingOccurrences(of: "-", with: "")):"
+            for match in archivedMarker.matches(in: source, range: NSRange(source.startIndex..., in: source)).reversed() {
+                guard let range = Range(match.range, in: source),
+                      let kind = Range(match.range(at: 1), in: source),
+                      let payload = Range(match.range(at: 2), in: source),
+                      let label = archivedDisplay(kind: String(source[kind]), payload: String(source[payload]))
+                else { continue }
+                let token = "\(prefix)\(markers.count)\u{E211}"
+                markers.append((token, String(source[range]), label))
+                input.replaceSubrange(range, with: token)
+            }
+        }
+        guard let parsed = try? AttributedString(markdown: input, options: .init(interpretedSyntax: .full))
         else { return nil }
 
         typealias Component = PresentationIntent.IntentType
@@ -24,12 +118,15 @@ enum ScoutTranscriptFormat {
                 if case .codeBlock = intent.kind { return true }
                 return false
             }
-            if !isCode, run.inlinePresentationIntent?.contains(.code) != true {
-                let original = String(text.characters)
-                let normalized = normalizeArrows(original)
-                if normalized != original {
-                    text = AttributedString(normalized, attributes: run.attributes)
-                }
+            let literal = isCode || run.inlinePresentationIntent?.contains(.code) == true
+            let original = String(text.characters)
+            var visible = literal ? original : normalizeArrows(original)
+            for marker in markers {
+                visible = visible.replacingOccurrences(of: marker.token,
+                    with: literal || text.link != nil ? marker.original : marker.label)
+            }
+            if visible != original {
+                text = AttributedString(visible, attributes: run.attributes)
             }
             if let url = text.link, !["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                 text.link = nil

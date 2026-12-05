@@ -36,7 +36,11 @@ struct ScoutSavedWidgets {
         let url = try transport.apiURL(path: path(widget.id) + "/revisions")
         let data = try await transport.read(url, maxBytes: 4 * 1024 * 1024).data
         struct Response: Decodable { struct Revision: Decodable { let revision: Int }; let revisions: [Revision] }
-        return try JSONDecoder().decode(Response.self, from: data).revisions.map(\.revision)
+        let revisions = try JSONDecoder().decode(Response.self, from: data).revisions.map(\.revision)
+        // A failed/empty list cannot authorize the single-version shortcut.
+        guard !revisions.isEmpty, revisions.allSatisfy({ $0 > 0 }),
+              Set(revisions).count == revisions.count else { throw ScoutLibraryError.invalidResponse }
+        return revisions.sorted(by: >)
     }
 
     func artifact(_ widget: ScoutSavedWidget, revision: Int) async throws -> ScoutSandboxWidget {

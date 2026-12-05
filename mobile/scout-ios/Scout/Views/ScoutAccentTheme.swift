@@ -22,9 +22,9 @@ struct ScoutAccentTheme {
 
     var tint: Color { Self.color(tintChannels) }
 
-    /// Pick a legible label for an accent-filled control, including custom accents.
-    var textOnTint: Color {
-        Self.luminance(tintChannels) > 0.179 ? .black : .white
+    /// Choose the label color against the unmodified System Accent fill.
+    var textOnSourceColor: Color {
+        Self.luminance(accent) > 0.179 ? .black : .white
     }
 
     private var tintChannels: SIMD3<Double> {

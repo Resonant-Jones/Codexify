@@ -1,6 +1,24 @@
 import Foundation
 
 struct ScoutTaskEvent: Equatable {
+    struct StreamID: Comparable {
+        let milliseconds: UInt64
+        let sequence: UInt64
+
+        init?(_ value: String) {
+            let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 2, parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+                  let milliseconds = UInt64(parts[0]),
+                  let sequence = UInt64(parts[1]) else { return nil }
+            self.milliseconds = milliseconds
+            self.sequence = sequence
+        }
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.milliseconds, lhs.sequence) < (rhs.milliseconds, rhs.sequence)
+        }
+    }
+
     let eventId: String?
     let eventType: String?
     let data: String?
@@ -108,6 +126,7 @@ struct ScoutTaskEventStreamService {
         AsyncThrowingStream { continuation in
             let task = Task {
                 var cursor = lastId
+                var highWaterMark = ScoutTaskEvent.StreamID(lastId)
                 var delays = retryDelays.makeIterator()
 
                 do {
@@ -115,11 +134,12 @@ struct ScoutTaskEventStreamService {
                         do {
                             try await readConnection(endpoint: endpoint, taskId: taskId, apiKey: apiKey,
                                                      cursor: cursor, session: session, isCurrent: isCurrent) { event in
-                                if let id = event.eventId {
-                                    guard id != cursor else { return }
-                                    cursor = id
-                                }
+                                guard let id = event.eventId, let position = ScoutTaskEvent.StreamID(id),
+                                      highWaterMark.map({ position > $0 }) ?? true else { return false }
+                                cursor = id
+                                highWaterMark = position
                                 continuation.yield(event)
+                                return event.isTerminal
                             }
                             continuation.finish()
                             return
@@ -142,7 +162,7 @@ struct ScoutTaskEventStreamService {
 
     private static func readConnection(
         endpoint: ScoutEndpointProfile, taskId: String, apiKey: String?, cursor: String, session: URLSession,
-        isCurrent: @MainActor () -> Bool, receive: (ScoutTaskEvent) -> Void
+        isCurrent: @MainActor () -> Bool, receive: (ScoutTaskEvent) -> Bool
     ) async throws {
         var baseURL = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if baseURL.hasSuffix("/") { baseURL.removeLast() }
@@ -176,11 +196,11 @@ struct ScoutTaskEventStreamService {
             line.removeAll(keepingCapacity: true)
             guard blankLine else { continue }
 
-            let events = ScoutSSEParser.parse(String(decoding: frame, as: UTF8.self))
+            let text = String(data: frame, encoding: .utf8)
             frame.removeAll(keepingCapacity: true)
-            for event in events {
-                receive(event)
-                if event.isTerminal { return }
+            guard let text else { continue }
+            for event in ScoutSSEParser.parse(text) {
+                if receive(event) { return }
             }
         }
 

@@ -1,10 +1,6 @@
 import AppIntents
 
-struct ScoutThreadEntityQuery: EntityStringQuery {
-    func entities(matching string: String) async throws -> [ScoutThreadEntity] {
-        try await ScoutThreadActions().findThreads(string).map(ScoutThreadEntity.init)
-    }
-
+struct ScoutThreadEntityQuery: EntityQuery {
     func entities(for identifiers: [ScoutThreadEntity.ID]) async throws -> [ScoutThreadEntity] {
         try await entities(for: identifiers, using: ScoutThreadActions())
     }
