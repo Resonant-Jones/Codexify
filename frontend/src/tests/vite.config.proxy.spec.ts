@@ -53,7 +53,7 @@ describe("vite.config proxy preserves canonical /api/* routes", () => {
   });
 });
 
-describe("Personal Air Project proxy", () => {
+describe("Personal Air proxy", () => {
   const air = "air.codexify.space";
   const account = { "X-Guardian-Account-Session": "fixture-account" };
   const observed: { method?: string; path?: string; headers: IncomingHttpHeaders }[] = [];
@@ -125,6 +125,17 @@ describe("Personal Air Project proxy", () => {
     expect(received.headers.authorization).toBe(authorization);
     expect(received.headers["x-api-key"]).toBeUndefined();
     expect(received.headers["x-guardian-key"]).toBeUndefined();
+  });
+
+  it.each([
+    [air, "/api/auth/scout/handoff", air],
+    ["localhost", "/api/auth/scout/handoff", undefined],
+    [air, "/api/auth/scout/profile", undefined],
+  ])("preserves Air host only for its native transport on %s%s", async (host, path, expectedHost) => {
+    const received = await forward("GET", path, { Host: host, "Cf-Access-Jwt-Assertion": assertion });
+    expect(received.path).toBe(path);
+    expect(received.headers.host).toBe(expectedHost ?? targetHost);
+    expect(received.headers["cf-access-jwt-assertion"]).toBe(assertion);
   });
 
   it.each([

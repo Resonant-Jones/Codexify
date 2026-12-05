@@ -113,9 +113,12 @@ def reject_mixed_principal_credentials(
     authorization_value = (
         authorization.strip() if isinstance(authorization, str) else ""
     )
-    session_cookie_value = gc_session.strip() if isinstance(gc_session, str) else ""
+    session_cookie_value = (
+        gc_session.strip() if isinstance(gc_session, str) else ""
+    )
     guest_selector_present = bool(
-        request is not None and "codexify_hosted_room_session" in request.cookies
+        request is not None
+        and "codexify_hosted_room_session" in request.cookies
     )
 
     # A guest selector combined with any other session-selector material is
@@ -361,7 +364,9 @@ def get_unverified_session_token_purpose(token: str) -> str | None:
     return _unverified_session_purpose(token)
 
 
-def verify_session_token_for_purpose(token: str, expected_purpose: str) -> bool:
+def verify_session_token_for_purpose(
+    token: str, expected_purpose: str
+) -> bool:
     """Validate a signed session credential for one exact purpose.
 
     Native two-part HMAC sessions require all current claims, including nonce
@@ -384,7 +389,8 @@ def verify_session_token_for_purpose(token: str, expected_purpose: str) -> bool:
         return False
     jwt_claims = _verified_account_jwt_claims(token)
     return bool(
-        jwt_claims is not None and jwt_claims.get("purpose") == ACCOUNT_SESSION_PURPOSE
+        jwt_claims is not None
+        and jwt_claims.get("purpose") == ACCOUNT_SESSION_PURPOSE
     )
 
 
@@ -403,7 +409,9 @@ def resolve_account_session_subject(
     if not native_valid:
         jwt_claims = _verified_account_jwt_claims(token)
         subject = (
-            str(jwt_claims.get("sub") or "").strip() if jwt_claims is not None else None
+            str(jwt_claims.get("sub") or "").strip()
+            if jwt_claims is not None
+            else None
         )
     if not subject:
         raise HTTPException(status_code=401, detail="Account session required")
@@ -527,12 +535,8 @@ def require_auth(
         if is_private_preview():
             from guardian.core.session_store import get_session_store
 
-            if get_session_store().verify(
-                token
-            ) != subject or not role_for_preview_email(subject):
-                raise HTTPException(
-                    status_code=401, detail="Private preview account required"
-                )
+            if get_session_store().verify(token) != subject or not role_for_preview_email(subject):
+                raise HTTPException(status_code=401, detail="Private preview account required")
         return f"session:{subject}"
 
     candidate_key = x_api_key or x_guardian_key

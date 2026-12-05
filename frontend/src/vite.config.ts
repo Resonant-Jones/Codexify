@@ -36,15 +36,15 @@ const PRESERVE_PERSONAL_AIR_HOST =
   process.env.VITE_PRIVATE_PREVIEW === 'true' &&
   ADDITIONAL_ALLOWED_HOSTS.includes('air.codexify.space');
 
+function personalAirHost(req: IncomingMessage): string | undefined {
+  const host = req.headers.host;
+  return host === 'air.codexify.space' || host === 'air.codexify.space:443' ? host : undefined;
+}
+
 // The account header selects transport. Guardian validates the assertion and session.
 function nativeAirProjectHost(req: IncomingMessage): string | undefined {
-  const host = req.headers.host;
-  if (
-    req.method === 'GET' &&
-    req.headers['x-guardian-account-session'] !== undefined &&
-    (host === 'air.codexify.space' || host === 'air.codexify.space:443')
-  ) {
-    return host;
+  if (req.method === 'GET' && req.headers['x-guardian-account-session'] !== undefined) {
+    return personalAirHost(req);
   }
 }
 
@@ -132,13 +132,21 @@ export default defineConfig({
       // Pass the Air Tunnel's Host and credentials to Guardian without rewriting
       // the request or adding a development key. Guardian verifies Access.
       ...(PRESERVE_PERSONAL_AIR_HOST ? {
-        '^/api/(?:auth/(?:scout/(?:air-configuration|handoff|exchange|profile)|logout)|chat/(?:threads|[1-9][0-9]*/messages))(?=\\?|$)': {
+        '^/api/(?:auth/(?:scout/(?:air-configuration|handoff|exchange)|logout)|chat/(?:threads|[1-9][0-9]*/messages))(?=\\?|$)': {
           target: PROXY_TARGET,
-          changeOrigin: false,
+          changeOrigin: true,
+          secure: false,
+          configure(proxy) {
+            proxy.on('proxyReq', (upstream, req) => {
+              const host = personalAirHost(req);
+              if (host) upstream.setHeader('Host', host);
+            });
+          },
         },
         '^/api/projects(?=\\?|$)': {
           target: PROXY_TARGET,
           changeOrigin: true,
+          secure: false,
           bypass(req) {
             // The existing Projects proxy rewrites only the bare collection to /projects.
             if (req.url === '/api/projects' && !nativeAirProjectHost(req)) {
