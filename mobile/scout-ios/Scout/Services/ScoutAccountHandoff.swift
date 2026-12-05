@@ -287,14 +287,14 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
         }
     }
 
-    private func authorize(_ url: URL, didLaunch: () -> Void) async throws -> URL {
+    private func authorize(_ url: URL, freshAirSession: Bool = false, didLaunch: () -> Void) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: ScoutAccessOAuth.callback.scheme) { callback, error in
                 if let callback, error == nil { continuation.resume(returning: callback) }
                 else { continuation.resume(throwing: ScoutAccessOAuthError.rejectedAuthorization) }
             }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
+            session.prefersEphemeralWebBrowserSession = freshAirSession
             browser = session
             if session.start() { didLaunch() }
             else { browser = nil; continuation.resume(throwing: ScoutAccessOAuthError.rejectedAuthorization) }
@@ -463,7 +463,15 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
 
             var attempt = try ScoutAccountHandoffAttempt(resource: ScoutServerPreset.air.url)
             message = "Sign in to your Air account, then choose Continue to Scout."
-            let callback = try await authorize(attempt.browserURL) {}
+            let destination = attempt.browserURL
+            let keys = URLComponents(url: destination, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
+            if destination.path == "/login" { AirDiagnostic.shared.mark(.handoffLogin) }
+            if keys.contains("scout_state") { AirDiagnostic.shared.mark(.statePresent) }
+            if keys.contains("scout_challenge") { AirDiagnostic.shared.mark(.challengePresent) }
+            let callback = try await authorize(destination, freshAirSession: true) {
+                AirDiagnostic.shared.mark(.guardianBrowser)
+            }
+            AirDiagnostic.shared.mark(.guardianCallback)
             try checkCurrent()
             let renewed = try await ScoutIngressRenewal.shared.credential(for: profile)
             try checkCurrent()
@@ -489,9 +497,11 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
             }
             try store.save(account, for: profile)
             accountFingerprint = fingerprint(account)
+            AirDiagnostic.shared.mark(.signedIn)
             message = "Signed in to Air. Protected thread read succeeded."
         } catch {
             guard operation == identity else { return }
+            AirDiagnostic.shared.mark(.guardianStopped)
             message = "Air account sign-in did not finish. Check this connection and try again."
         }
     }
