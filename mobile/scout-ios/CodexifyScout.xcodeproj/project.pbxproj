@@ -6,7 +6,39 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		B10000000000000000000005 /* ScoutTaskWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003; };
+		B10000000000000000000006 /* ScoutTaskActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004; };
+		B10000000000000000000009 /* ScoutTaskWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B1000000000000000000000B = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B10000000000000000000001;
+			remoteInfo = ScoutTaskWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B1000000000000000000000A /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (B10000000000000000000009, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		B10000000000000000000002 /* ScoutTaskWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ScoutTaskWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000003 /* ScoutTaskWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutTaskWidget.swift; sourceTree = "<group>"; };
+		B10000000000000000000004 /* ScoutTaskActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scout/Models/ScoutTaskActivity.swift; sourceTree = SOURCE_ROOT; };
+		B10000000000000000000010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000001 /* Codexify Scout.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Codexify Scout.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -29,10 +61,17 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		B10000000000000000000008 /* ScoutTaskWidget */ = {
+			isa = PBXGroup;
+			children = (B10000000000000000000003, B10000000000000000000004, B10000000000000000000010, );
+			path = ScoutTaskWidget;
+			sourceTree = "<group>";
+		};
 		A10000000000000000000004 = {
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000002 /* Scout */,
+				B10000000000000000000008 /* ScoutTaskWidget */,
 				A10000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +80,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000001 /* Codexify Scout.app */,
+				B10000000000000000000002 /* ScoutTaskWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -48,6 +88,17 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		B10000000000000000000001 /* ScoutTaskWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B1000000000000000000000D;
+			buildPhases = (B10000000000000000000007, );
+			buildRules = ();
+			dependencies = ();
+			name = ScoutTaskWidget;
+			productName = ScoutTaskWidget;
+			productReference = B10000000000000000000002;
+			productType = "com.apple.product-type.app-extension";
+		};
 		A10000000000000000000006 /* Codexify Scout */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A10000000000000000000007 /* Build configuration list for PBXNativeTarget "Codexify Scout" */;
@@ -55,11 +106,11 @@
 				A10000000000000000000008 /* Sources */,
 				A10000000000000000000003 /* Frameworks */,
 				A10000000000000000000009 /* Resources */,
+				B1000000000000000000000A /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
-			dependencies = (
-			);
+			dependencies = (B1000000000000000000000C, );
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000002 /* Scout */,
 			);
@@ -100,6 +151,7 @@
 			projectRoot = "";
 			targets = (
 				A10000000000000000000006 /* Codexify Scout */,
+				B10000000000000000000001 /* ScoutTaskWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -115,6 +167,12 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		B10000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B10000000000000000000005, B10000000000000000000006, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A10000000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -124,7 +182,55 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		B1000000000000000000000C = {
+			isa = PBXTargetDependency;
+			target = B10000000000000000000001 /* ScoutTaskWidget */;
+			targetProxy = B1000000000000000000000B;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		B1000000000000000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ScoutTaskWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.resonantconstructs.codexify.scout.TaskWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B1000000000000000000000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ScoutTaskWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.resonantconstructs.codexify.scout.TaskWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		A1000000000000000000000C /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -247,9 +353,12 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				SCOUT_APNS_ENVIRONMENT = development;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = "$(SCOUT_PUSH_ENTITLEMENTS)";
+				INFOPLIST_FILE = ScoutAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Codexify Scout";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Scout connects to your Codexify Vault on the local network.";
@@ -277,9 +386,12 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				SCOUT_APNS_ENVIRONMENT = production;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = "$(SCOUT_PUSH_ENTITLEMENTS)";
+				INFOPLIST_FILE = ScoutAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Codexify Scout";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Scout connects to your Codexify Vault on the local network.";
@@ -305,6 +417,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		B1000000000000000000000D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B1000000000000000000000E, B1000000000000000000000F, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A10000000000000000000007 /* Build configuration list for PBXNativeTarget "Codexify Scout" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

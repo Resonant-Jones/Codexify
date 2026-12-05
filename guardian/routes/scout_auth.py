@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from guardian.core import scout_push
 from guardian.core import scout_qualification as qualification
 from guardian.core.auth import (
     ACCOUNT_SESSION_PURPOSE,
@@ -31,6 +32,7 @@ from guardian.core.auth_dependencies import extract_session_token
 from guardian.core.db import load_guardian_db_from_env
 from guardian.core.dependencies import (
     RequestUserScope,
+    chatlog_db,
     get_account_user_scope,
     verify_account_session,
 )
@@ -73,6 +75,12 @@ class SafeAuthRoute(APIRoute):
                     qualification.observe(identity, stage, "failed", exc.status_code)
                 raise
             except RequestValidationError:
+                if request.url.path == "/api/auth/scout/push-watches":
+                    return JSONResponse(
+                        {"detail": "Invalid Scout push request"},
+                        status_code=400,
+                        headers=SAFE_HEADERS,
+                    )
                 if request.url.path.startswith("/api/auth/scout/profile"):
                     return JSONResponse(
                         {"detail": "Invalid profile request"},
@@ -174,6 +182,53 @@ async def require_hosted_admission(request: Request) -> None:
         raise HTTPException(
             status_code=401, detail="Hosted admission required", headers=SAFE_HEADERS
         ) from None
+
+
+def _push_account(request: Request, scope: RequestUserScope) -> tuple[str, str, int]:
+    # The current account and hosted ingress are checked on every registration.
+    # Decline browser cookies and legacy-compatible account JWTs for this lease.
+    owner = _profile_owner(request, scope)
+    token = extract_session_token(request.headers.get("Authorization"), None)
+    claims = _verified_session_token_claims(token) if token else None
+    if not token or not claims or claims.get("purpose") != ACCOUNT_SESSION_PURPOSE:
+        raise HTTPException(401, "Scout account session required", headers=SAFE_HEADERS)
+    return token, owner, int(claims["exp"])
+
+
+@router.put("/push-watches", include_in_schema=False)
+def register_push_watch(
+    body: scout_push.PushWatchInput,
+    request: Request,
+    scope: RequestUserScope = Depends(get_account_user_scope),
+    _: None = Depends(require_hosted_admission),
+):
+    token, _, expires_at = _push_account(request, scope)
+    if not getattr(request.app.state, "scout_push_ready", False):
+        raise HTTPException(503, "Scout push is unavailable", headers=SAFE_HEADERS)
+    try:
+        scout_push.register_watch(
+            body, token=token, expires_at=expires_at, principal=scope, chatlog_db=chatlog_db
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Scout push is unavailable", headers=SAFE_HEADERS) from None
+    return Response(status_code=204, headers=SAFE_HEADERS)
+
+
+@router.delete("/push-watches", include_in_schema=False)
+def disable_push_watches(
+    body: scout_push.PushOptOutInput,
+    request: Request,
+    scope: RequestUserScope = Depends(get_account_user_scope),
+    _: None = Depends(require_hosted_admission),
+):
+    _, owner, _ = _push_account(request, scope)
+    try:
+        scout_push.retire_generation(owner, body.generation)
+    except Exception:
+        raise HTTPException(503, "Scout push is unavailable", headers=SAFE_HEADERS) from None
+    return Response(status_code=204, headers=SAFE_HEADERS)
 
 
 @router.get("/profile", include_in_schema=False)

@@ -5,7 +5,9 @@ from xml.sax.saxutils import escape
 import pytest
 
 from guardian.services.document_parsers import (
+    DocxResourceLimitError,
     DocxTextExtractionError,
+    docx_text_extractor,
     extract_docx_text,
 )
 
@@ -54,3 +56,21 @@ def test_extract_docx_text_simple():
 def test_extract_docx_text_empty_bytes():
     with pytest.raises(DocxTextExtractionError):
         extract_docx_text(b"")
+
+
+def test_extract_docx_text_rejects_excessive_archive_expansion(monkeypatch):
+    docx_bytes = _simple_docx_bytes("A" * 4096)
+    monkeypatch.setattr(
+        docx_text_extractor, "_MAX_DOCX_EXPANDED_BYTES", 512
+    )
+
+    with pytest.raises(DocxResourceLimitError):
+        extract_docx_text(docx_bytes)
+
+
+def test_extract_docx_text_rejects_excessive_member_count(monkeypatch):
+    docx_bytes = _simple_docx_bytes("Hello DOCX")
+    monkeypatch.setattr(docx_text_extractor, "_MAX_DOCX_ARCHIVE_MEMBERS", 2)
+
+    with pytest.raises(DocxResourceLimitError):
+        extract_docx_text(docx_bytes)
