@@ -250,6 +250,7 @@
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ScoutAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Codexify Scout";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Scout connects to your Codexify Vault on the local network.";
@@ -280,6 +281,7 @@
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ScoutAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Codexify Scout";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Scout connects to your Codexify Vault on the local network.";

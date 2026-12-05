@@ -12,6 +12,7 @@ struct SettingsAuthView: View {
     @State private var probeGeneration = 0
     @State private var connectionMessage: String?
     @AppStorage("scout.activeEndpointProfile") private var storedProfileData: Data = Data()
+    @AppStorage("scout.savedServerPresets") private var savedPresetData: Data = Data()
     @AppStorage("scout.accountSessionGeneration") private var sessionGeneration = 0
     @State private var saveMessage: String?
     @State private var loadError: String?
@@ -39,6 +40,15 @@ struct SettingsAuthView: View {
         guard draftProfile.authenticationMode == .remoteSession,
               let session = try? ScoutAccountSessionStore().load(for: draftProfile) else { return false }
         return (try? session.validate(for: draftProfile)) != nil
+    }
+
+    private var savedProfile: ScoutEndpointProfile? {
+        try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData)
+    }
+
+    private var activePreset: ScoutServerPreset? {
+        guard let savedProfile else { return nil }
+        return ScoutServerPreset.allCases.first { $0.matches(savedProfile) }
     }
 
     var body: some View {
@@ -94,6 +104,39 @@ struct SettingsAuthView: View {
                                 }
                             }.disabled(!isSavedHostedProfile)
                         }
+                        if isSavedHostedProfile, ScoutAirAccountConfiguration.applies(to: draftProfile) {
+                            let profile = draftProfile
+                            let ids = (try? ScoutAccountSessionStore().airAccountIDs(for: profile)) ?? []
+                            let selected = (try? ScoutAccountSessionStore().load(for: profile))?.userID
+                            if !ids.isEmpty {
+                                Picker("Saved Air account", selection: Binding(get: { selected ?? "" }, set: { id in
+                                    guard !id.isEmpty else { return }
+                                    do {
+                                        accountSignIn.cancel()
+                                        try ScoutAccountSessionStore().selectAirAccount(id, for: profile)
+                                        Task { await accountSignIn.check(profile: profile) }
+                                    } catch {
+                                        signInResult = "This Air account session could not be selected."
+                                    }
+                                })) {
+                                    if selected == nil { Text("Choose an account").tag("") }
+                                    ForEach(ids, id: \.self) { Text($0).tag($0) }
+                                }
+                                .disabled(isSigningIn || isSigningOut || accountSignIn.isWorking)
+                            }
+                            if hasUsableAccount {
+                                Button("Sign in to another Air account") {
+                                    Task {
+                                        guard await accessSignIn.ensureAuthorized(profile: profile),
+                                              isSavedHostedProfile,
+                                              ScoutConnectionIdentity(endpoint: profile) == ScoutConnectionIdentity(endpoint: draftProfile)
+                                        else { return }
+                                        await accountSignIn.signIn(profile: profile)
+                                    }
+                                }
+                                .disabled(isSigningIn || isSigningOut || accountSignIn.isWorking || accessSignIn.isWorking)
+                            }
+                        }
                         if !isSavedHostedProfile {
                             Text("Choose and save a hosted connection to sign in.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -141,7 +184,17 @@ struct SettingsAuthView: View {
                             Text(transport.title).tag(transport)
                         }
                     }
-                    if !isSavedHostedProfile {
+                    if ScoutAirAccountConfiguration.current != nil {
+                        Picker("Server preset", selection: Binding(
+                            get: { activePreset }, set: { if let preset = $0 { activatePreset(preset) } }
+                        )) {
+                            if activePreset == nil { Text("Custom connection").tag(Optional<ScoutServerPreset>.none) }
+                            ForEach(ScoutServerPreset.allCases) { preset in
+                                Text(preset.title).tag(Optional(preset))
+                            }
+                        }
+                        .disabled(isSigningIn || isSigningOut || accessSignIn.isWorking || accountSignIn.isWorking)
+                    } else if !isSavedHostedProfile {
                         Button("Use hosted Codexify") {
                             accessSignIn.cancel()
                             accountSignIn.cancel()
@@ -482,7 +535,7 @@ struct SettingsAuthView: View {
     }
 
     private var isSavedHostedProfile: Bool {
-        guard (try? ScoutAccessOAuth.requireHosted(draftProfile)) != nil,
+        guard (try? ScoutAccessOAuth.registration(for: draftProfile)) != nil,
               let saved = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return false }
         return ScoutConnectionIdentity(endpoint: saved) == ScoutConnectionIdentity(endpoint: draftProfile)
     }
@@ -534,6 +587,21 @@ struct SettingsAuthView: View {
         saveMessage = nil
         validationErrors = []
         showValidationResults = false
+    }
+
+    private func activatePreset(_ preset: ScoutServerPreset) {
+        var saved = (try? JSONDecoder().decode([ScoutServerPreset: ScoutEndpointProfile].self,
+                                               from: savedPresetData)) ?? [:]
+        let next = preset.activate(current: savedProfile, saved: &saved)
+        guard let presets = try? JSONEncoder().encode(saved),
+              let active = try? JSONEncoder().encode(next) else { return }
+        draftProfile = next
+        resetCurrentConnectionEvidence()
+        savedPresetData = presets
+        storedProfileData = active
+        sessionGeneration += 1
+        accessSignIn.restoreStatus(profile: next)
+        accountSignIn.restoreStatus(profile: next)
     }
 
     private func loadProfile() {

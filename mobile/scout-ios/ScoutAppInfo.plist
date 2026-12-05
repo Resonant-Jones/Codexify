@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>ScoutAirAccountsEnabled</key>
+    <string>$(SCOUT_AIR_ACCOUNTS_ENABLED)</string>
+    <key>ScoutAirAccessIssuer</key>
+    <string>$(SCOUT_AIR_ACCESS_ISSUER)</string>
+    <key>ScoutAirAccessClientID</key>
+    <string>$(SCOUT_AIR_ACCESS_CLIENT_ID)</string>
+    <key>ScoutAirAccessAudience</key>
+    <string>$(SCOUT_AIR_ACCESS_AUDIENCE)</string>
+</dict>
+</plist>

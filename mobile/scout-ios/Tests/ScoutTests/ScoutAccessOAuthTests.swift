@@ -22,6 +22,31 @@ final class ScoutAccessOAuthTests: XCTestCase {
         XCTAssertNil(values["client_secret"])
     }
 
+    func testGeneratedAttemptRetriesCloudflareIncompatibleChallengePrefixes() throws {
+        let acceptedVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        var values = [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADY", // S256 starts with "-"
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEQ", // S256 starts with "_"
+            acceptedVerifier,
+            "fixture-state",
+        ].makeIterator()
+        var attempt = try ScoutAccessOAuth.Attempt(profile: profile()) {
+            try XCTUnwrap(values.next())
+        }
+        let items = try XCTUnwrap(URLComponents(
+            url: attempt.authorizationURL, resolvingAgainstBaseURL: false
+        )?.queryItems)
+        XCTAssertEqual(items.first { $0.name == "state" }?.value, "fixture-state")
+        XCTAssertEqual(
+            items.first { $0.name == "code_challenge" }?.value,
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        )
+        let callback = try XCTUnwrap(URL(string: ScoutAccessOAuth.callback.absoluteString + "?code=fixture&state=fixture-state"))
+        let request = try attempt.exchangeRequest(callbackURL: callback)
+        let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
+        XCTAssertTrue(body.split(separator: "&").contains("code_verifier=" + acceptedVerifier))
+    }
+
     func testCallbackIsExactStateBoundAndSingleUse() throws {
         var attempt = ScoutAccessOAuth.Attempt(verifier: String(repeating: "a", count: 43), state: "test-state")
         let callback = URL(string: "ai.resonantconstructs.codexify.scout://access-callback?code=fixture&state=test-state")!

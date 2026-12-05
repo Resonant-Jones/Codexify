@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from guardian.core import scout_air
 from guardian.core import scout_qualification as qualification
 from guardian.core.auth import (
     ACCOUNT_SESSION_PURPOSE,
@@ -36,6 +37,7 @@ from guardian.core.dependencies import (
 )
 from guardian.core.preview_access import is_private_preview
 from guardian.core.scout_account_transport import (
+    AUDIENCE,
     HOST,
     admission_headers,
     native_authorization_rejection,
@@ -456,6 +458,54 @@ async def save_presentation_wallpaper(
     return JSONResponse(result, headers=SAFE_HEADERS)
 
 
+def air_configuration_for(request: Request) -> scout_air.AirConfiguration | None:
+    return (
+        scout_air.configuration(AUDIENCE)
+        if request.url.hostname == scout_air.AIR_HOST
+        else None
+    )
+
+
+@router.get("/air-configuration", include_in_schema=False)
+async def read_air_configuration(request: Request):
+    config = air_configuration_for(request)
+    if config is None:
+        raise HTTPException(
+            404, "Air account sign-in unavailable", headers=SAFE_HEADERS
+        )
+    await scout_air.require_access(request, config)
+    if request.query_params.get("native") == "1":
+        scout_air.require_native_shape(request, config, with_account=False)
+    return JSONResponse(
+        {
+            "resource": scout_air.AIR_ORIGIN,
+            "issuer": config.issuer,
+            "client_id": config.client_id,
+            "audience": config.audience,
+        },
+        headers=SAFE_HEADERS,
+    )
+
+
+async def require_handoff_admission(request: Request):
+    config = air_configuration_for(request)
+    if config is None:
+        await require_hosted_admission(request)
+    else:
+        await scout_air.require_access(request, config)
+    return config
+
+
+async def require_exchange_admission(request: Request):
+    config = air_configuration_for(request)
+    if config is None:
+        await require_native_qualification(request)
+    else:
+        await scout_air.require_access(request, config)
+        scout_air.require_native_shape(request, config, with_account=False)
+    return config
+
+
 def require_qualification_id(identity):
     if not qualification.attempt_id(identity):
         raise HTTPException(
@@ -553,8 +603,29 @@ async def browser_qualification(
 
 @router.post("/handoff")
 async def create_handoff(
-    body: CreateHandoff, request: Request, _: None = Depends(require_hosted_admission)
+    body: CreateHandoff,
+    request: Request,
+    air: scout_air.AirConfiguration | None = Depends(require_handoff_admission),
 ):
+    if air is not None:
+        token = scout_air.browser_confirmation_token(request)
+        subject = await run_in_threadpool(scout_air.browser_account, token)
+        claims = _verified_session_token_claims(token)
+        if claims is None:
+            raise HTTPException(
+                401, "Air account session required", headers=SAFE_HEADERS
+            )
+        code = await run_in_threadpool(
+            ScoutHandoffStore(origin=scout_air.AIR_ORIGIN).create,
+            challenge=body.challenge,
+            state=body.state,
+            token=token,
+            user_id=subject,
+            expires_at=int(claims["exp"]),
+            origin=scout_air.AIR_ORIGIN,
+        )
+        return handoff_callback(code, body.state)
+
     # This is a same-origin browser action after ordinary canonical login, not
     # an Access-identity-to-account exchange or a new session issuer.
     if request.headers.get("Origin") != "https://" + HOST:
@@ -613,8 +684,12 @@ async def create_handoff(
     qualification.observe(
         qualification.request_attempt(request), "handoff_redirect", "passed", 200
     )
+    return handoff_callback(code, body.state)
+
+
+def handoff_callback(code: str, state: str) -> JSONResponse:
     return JSONResponse(
-        {"callback": CALLBACK + "?" + urlencode({"code": code, "state": body.state})},
+        {"callback": CALLBACK + "?" + urlencode({"code": code, "state": state})},
         headers=SAFE_HEADERS,
     )
 
@@ -623,8 +698,10 @@ async def create_handoff(
 async def exchange_handoff(
     body: ExchangeHandoff,
     request: Request,
-    _: None = Depends(require_native_qualification),
+    air: scout_air.AirConfiguration | None = Depends(require_exchange_admission),
 ):
+    if air is not None:
+        return await exchange_air_handoff(body, air)
     try:
         grant = await run_in_threadpool(
             ScoutHandoffStore().consume,
@@ -682,4 +759,30 @@ async def exchange_handoff(
             **admission_headers(request),
             "X-Scout-Native-Session-Issued": "true",
         },
+    )
+
+
+async def exchange_air_handoff(
+    body: ExchangeHandoff, config: scout_air.AirConfiguration
+):
+    try:
+        grant = await run_in_threadpool(
+            ScoutHandoffStore(origin=scout_air.AIR_ORIGIN).consume,
+            code=body.code,
+            verifier=body.verifier,
+            origin=scout_air.AIR_ORIGIN,
+        )
+        subject = await run_in_threadpool(scout_air.browser_account, grant["token"])
+        if subject != grant["user_id"]:
+            raise HandoffUnavailable()
+    except (HandoffUnavailable, HTTPException, KeyError, ValueError):
+        raise HTTPException(
+            401, "Handoff unavailable; sign in again", headers=SAFE_HEADERS
+        ) from None
+    token, expires_at = await run_in_threadpool(
+        scout_air.issue_account, config, subject
+    )
+    return JSONResponse(
+        {"token": token, "user_id": subject, "expires_at": expires_at},
+        headers={**SAFE_HEADERS, "X-Scout-Native-Session-Issued": "true"},
     )
