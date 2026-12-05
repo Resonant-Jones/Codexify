@@ -6,7 +6,7 @@ struct ScoutAccessCredentialStore {
     private let service = "ai.resonantconstructs.codexify.scout.ingress"
 
     private func query(_ profile: ScoutEndpointProfile) throws -> [String: Any] {
-        try ScoutAccessOAuth.requireHosted(profile)
+        _ = try ScoutAccessOAuth.registration(for: profile)
         return [kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
                 kSecAttrAccount as String: try ScoutAccessOAuth.credentialAccount(for: profile)]

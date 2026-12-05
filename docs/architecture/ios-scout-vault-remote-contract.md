@@ -85,6 +85,14 @@ The continuity slice shares observable persisted-message state between thread an
 
 See [the mainline integration receipt](../../mobile/scout-ios/SCOUT_MAINLINE_INTEGRATION_815.md) for the bounded transplant and fresh validation, and [the live proof](../../mobile/scout-ios/SCOUT_LIVE_CONTINUITY_2026-10-04.md) for the historical #815 closeout. App Entities/App Intents (#816) and deeper integrations remain separate downstream tasks, gated on both integrations reaching main; no Beta, TestFlight, or App Store readiness advances.
 
+### Personal Air native sign-in and Project browsing
+
+Personal Air is a separately registered, opt-in composition under [ADR-092](adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md#personal-air-scout-account-composition). The Air preset appears only when the app has explicit Air registration metadata. Its Cloudflare browser step requests a fresh browser session. The Preview session behavior and registration stay independent. Guardian still requires ordinary browser account login and explicit **Continue to Scout** before issuing an independent native account session.
+
+The Air sidebar reads the existing Project collection and uses the selected Project to filter authorized threads. The selected Project does not write a thread assignment. If Projects cannot load, existing threads can still be searched without Project grouping. The Air drawer omits new-thread, composition, and Project write controls. Guardian remains the authority for object ownership on every read.
+
+This source integration does not activate Air, change deployment policy, or establish release qualification. Device evidence must name the evaluated build and distinguish ingress, Guardian login, native return, and protected readback.
+
 ## iOS system-integration boundary (#818)
 
 App Entities, App Intents and other system surfaces are a client integration layer.

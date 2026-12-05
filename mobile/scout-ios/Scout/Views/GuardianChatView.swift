@@ -176,9 +176,14 @@ struct GuardianChatView: View {
             .accessibilityHidden(selectedRoute != route)
     }
 
+    private var airReadOnly: Bool {
+        guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return false }
+        return profile.authenticationMode == .remoteSession && ScoutAirAccountConfiguration.isAir(profile)
+    }
+
     @ViewBuilder
     private var conversationPane: some View {
-        if isNewThread {
+        if isNewThread && !airReadOnly {
             let selectedDraftID = draftID
             DraftThreadView(projectID: draftProjectID,
                 projectName: projects?.first(where: { $0.id == draftProjectID })?.name ?? shortcutProjectName ?? "General",
@@ -190,7 +195,7 @@ struct GuardianChatView: View {
                 .id(selectedDraftID)
         } else if let thread = selectedThread {
             ThreadMessagesView(threadId: thread.id, threadTitle: thread.title, conversation: conversation,
-                               composer: composer, isActive: selectedRoute == .guardian)
+                               composer: composer, isActive: selectedRoute == .guardian, airReadOnly: airReadOnly)
                 .id(thread.id)
         } else {
             ContentUnavailableView {
@@ -201,7 +206,7 @@ struct GuardianChatView: View {
                 Button("Show conversations") { openSidebar() }
                     .buttonStyle(.bordered)
 
-                if !storedProfileData.isEmpty {
+                if !storedProfileData.isEmpty && !airReadOnly {
                     Button("New Thread") { startNewThread() }
                         .buttonStyle(.bordered)
                         .disabled(projects == nil || isLoading)
@@ -240,7 +245,7 @@ struct GuardianChatView: View {
                     .overlay(searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color(uiColor: .separator)))
                     if !storedProfileData.isEmpty || sidebarTab == 0 {
                         HStack(spacing: ScoutVisualStyle.inset / 2) {
-                            if !storedProfileData.isEmpty {
+                            if !storedProfileData.isEmpty && !airReadOnly {
                                 Button("New Thread", systemImage: "square.and.pencil") {
                                     startNewThread()
                                 }
@@ -312,12 +317,14 @@ struct GuardianChatView: View {
                                 .disabled(isNewThread && composer.isWorking)
                             }
                         }
-                        Button {
-                            closeSidebar()
-                            showNewProject = true
-                        } label: {
-                            Label("New Project", systemImage: "plus.circle")
-                        }.disabled(isLoading || (isNewThread && composer.isWorking))
+                        if !airReadOnly {
+                            Button {
+                                closeSidebar()
+                                showNewProject = true
+                            } label: {
+                                Label("New Project", systemImage: "plus.circle")
+                            }.disabled(isLoading || (isNewThread && composer.isWorking))
+                        }
                     }
                 }
                 .padding(ScoutVisualStyle.inset)
@@ -594,6 +601,10 @@ struct GuardianChatView: View {
             if isSidebarOpen { closeSidebar() }
             shortcutLibraryItem = reference
         case .draft(let text, let thread, let project):
+            guard !airReadOnly else {
+                shortcutError = "This Air connection supports reading existing conversations."
+                return
+            }
             if let thread {
                 selectThread(thread.threadID, title: thread.title)
                 composer.select(.init(connection: .init(endpoint: context.endpoint), threadID: thread.threadID,
@@ -625,6 +636,7 @@ struct GuardianChatView: View {
     }
 
     private func startNewThread() {
+        guard !airReadOnly else { return }
         if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
         if !isNewThread {
             composer.select(nil)
@@ -713,7 +725,7 @@ struct GuardianChatView: View {
 
     private func createProject() async {
         let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
+        guard !airReadOnly, !name.isEmpty, let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         isCreatingProject = true
         defer { isCreatingProject = false }
         projectCreateError = nil
@@ -853,6 +865,7 @@ private struct ThreadMessagesView: View {
     @ObservedObject var conversation: ScoutConversationState
     @ObservedObject var composer: ScoutComposerFlow
     let isActive: Bool
+    let airReadOnly: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -910,17 +923,19 @@ private struct ThreadMessagesView: View {
             threadTitleHeader
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ScoutConversationBar(flow: composer, available: composerScope != nil,
-                hasMessages: messages?.isEmpty == false || composer.acceptedMessageID != nil,
-                send: { Task { await submitMessage() } },
-                sendOnly: { Task { await submitMessage(messageOnly: true) } },
-                requestResponse: { Task { await submitMessage(responseOnly: true) } },
-                checkResponse: { requestResponseRecovery() })
+            if !airReadOnly {
+                ScoutConversationBar(flow: composer, available: composerScope != nil,
+                    hasMessages: messages?.isEmpty == false || composer.acceptedMessageID != nil,
+                    send: { Task { await submitMessage() } },
+                    sendOnly: { Task { await submitMessage(messageOnly: true) } },
+                    requestResponse: { Task { await submitMessage(responseOnly: true) } },
+                    checkResponse: { requestResponseRecovery() })
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            if isActive {
+            if isActive && !airReadOnly {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         showThreadDetails = true
@@ -1090,7 +1105,7 @@ private struct ThreadMessagesView: View {
                 } else {
                     Section {
                         ForEach(Array(messages.enumerated()), id: \.offset) { _, msg in
-                            GuardianGenUIMessageRow(message: msg, threadId: threadId, isActive: isActive)
+                            GuardianGenUIMessageRow(message: msg, threadId: airReadOnly ? nil : threadId, isActive: isActive)
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
                         }
@@ -1133,7 +1148,8 @@ private struct ThreadMessagesView: View {
     }
 
     private var composerScope: ScoutComposerFlow.Scope? {
-        guard let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return nil }
+        guard !airReadOnly,
+              let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return nil }
         return .init(connection: .init(endpoint: profile), threadID: threadId, accountGeneration: accountGeneration)
     }
 
