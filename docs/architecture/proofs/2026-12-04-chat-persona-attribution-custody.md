@@ -111,3 +111,56 @@ The Alembic head remained `f2a6b1c9d704`. The patch whitespace check passed.
 Code inspection also confirmed that the existing thread task-list route
 authorizes the thread before listing attempts. Its receipt projection includes
 the new field. The scope of the proof remains admission and canonical readback.
+
+## G01A-R2 ORM compatibility reconciliation
+
+At PR #1128 head `363fc9f578e79c17b426bd71068b62bfacc1310b`,
+Architecture Contracts passed. Backend Tests failed while the unchanged
+accepted-intent fixture was building portable SQLite metadata. The container
+migration job was skipped because it depends on Backend Tests.
+[Backend CI failure](https://github.com/Resonant-Jones/Codexify/actions/runs/47392929371/job/145251010993)
+
+The fixture calls `as_generic()` on the mapped column type. SQLAlchemy 2.1.8
+infers the bare `TypeDecorator` as the generic type and attempts to
+instantiate it. The assertion about the missing `impl` comes from that
+base-class instance. The mapped subclass already has an implementation.
+
+The repair delegates `as_generic()` to the wrapped type, which yields
+portable JSON with `none_as_null=True`. The original fixture and the new
+single-column SQLite regression both failed before the repair and passed
+after it. The regression distinguishes SQL NULL from JSON null in the
+database and round-trips populated attribution. The mapped type still uses
+JSONB on PostgreSQL and omits unassigned attribution on historical inserts.
+General ORM loads defer the field, and canonical readers explicitly load it.
+
+The clean backend run also reached a G01A SQLite schema-copy failure in the
+Hosted Room invitation fixture. SQLAlchemy copies the CHECK expression but
+drops its `ddl_if` condition, which sent PostgreSQL JSONB syntax to SQLite.
+The mapped expression now compiles to an object-or-NULL shape check in SQLite,
+including in copied metadata. PostgreSQL still compiles the full migration
+expression. The mixed-principal invitation case and existing schema-projection
+assertion both passed without changes to their fixtures.
+
+| Local validation | Result |
+| --- | --- |
+| Focused regression and compatibility | 218 passed, zero failures or skips |
+| Disposable PostgreSQL 15.19 custody, concurrent first use, atomic linkage and historical migration suites | 14 passed, zero failures or skips |
+| Published migration claim | 1 passed |
+| Alembic graph and patch checks | Single head `f2a6b1c9d704` across 158 revisions, whitespace clean |
+
+The correction preserves the existing PostgreSQL constraints and triggers,
+historical unknowns, and the account and Persona binding authority. ADR-091
+continues to govern the attempt. Release remains HOLD.
+
+The local backend CI-equivalent command ran with Python 3.12.14 in a
+clean worktree and with disposable PostgreSQL. It reached both ORM
+regressions successfully. A workspace-only provider configuration affected
+the first run, and the clean run later reached a checkpoint fixture that
+requires writable `/var/tmp`. That case passed with write access. The run
+resumed from that case and stopped at
+`tests/qualification/test_qualification_registry.py::test_committed_registry_is_current`.
+The registry generator check passed at the original G01A parent
+`8a9888498` and reported drift at the original G01A commit `6d1821ee3`
+and the R1 head `363fc9f57`. The registry is outside the R2 file boundary.
+The full backend gate and its dependent container migration check require
+their own passing CI results on the published head.

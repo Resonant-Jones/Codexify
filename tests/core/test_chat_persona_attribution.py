@@ -3,8 +3,10 @@
 from unittest.mock import Mock
 
 import pytest
+import sqlalchemy as sa
 
 from guardian.core.chat_persona_attribution import capture_accepted_persona_attribution
+from guardian.db.models import ChatCompletionAttempt
 from guardian.tasks.types import PersonaSelectionSnapshot
 
 
@@ -39,3 +41,42 @@ def test_caller_cannot_supply_subject_evidence():
         capture_accepted_persona_attribution(
             Mock(), {"persona_subject_id": "forged"}, "owner"
         )
+
+
+def test_accepted_persona_column_supports_generic_sqlite_schema():
+    mapped_column = ChatCompletionAttempt.__table__.c.accepted_persona_attribution
+    metadata = sa.MetaData()
+    table = sa.Table(
+        "attempts",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column(mapped_column.name, mapped_column.type.as_generic()),
+    )
+    attribution = table.c.accepted_persona_attribution
+    record = {
+        "version": 1,
+        "profile_id": "selected",
+        "profile_revision": 9,
+        "persona_subject_id": None,
+        "binding_id": None,
+    }
+    engine = sa.create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            metadata.create_all(connection)
+            connection.execute(
+                table.insert(),
+                [
+                    {"id": 1, attribution.name: None},
+                    {"id": 2, attribution.name: sa.JSON.NULL},
+                    {"id": 3, attribution.name: record},
+                ],
+            )
+            assert connection.scalars(
+                sa.select(attribution.is_(None)).order_by(table.c.id)
+            ).all() == [True, False, False]
+            assert connection.scalars(
+                sa.select(attribution).order_by(table.c.id)
+            ).all() == [None, None, record]
+    finally:
+        engine.dispose()

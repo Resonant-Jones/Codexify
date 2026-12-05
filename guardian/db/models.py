@@ -1629,12 +1629,29 @@ def _compile_sqlite_intent_revision_check(_expr, _compiler, **_kwargs):
     return intent_schema.REVISION_CHECK_SQL.format(version_byte="X'01'")
 
 
+class _AcceptedPersonaAttributionCheck(TextClause):
+    """Keep the dialect-specific check when fixtures copy ORM metadata."""
+
+    inherit_cache = True
+
+
+@compiles(_AcceptedPersonaAttributionCheck, "sqlite")
+def _compile_sqlite_persona_attribution_check(_expr, _compiler, **_kwargs):
+    return (
+        "accepted_persona_attribution IS NULL OR "
+        "json_type(accepted_persona_attribution) = 'object'"
+    )
+
+
 class _AcceptedPersonaJSON(TypeDecorator):
     """Omit an unset attribute from INSERT and bind explicit None as SQL NULL."""
 
     impl = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
     should_evaluate_none = True
     cache_ok = True
+
+    def as_generic(self, allow_nulltype: bool = False) -> JSON:
+        return self.impl.as_generic(allow_nulltype=allow_nulltype)
 
 
 class ChatCompletionAttempt(Base):
@@ -1718,8 +1735,9 @@ class ChatCompletionAttempt(Base):
             name="ck_chat_attempt_source_requires_account",
         ),
         CheckConstraint(
-            persona_attribution_schema.SHAPE, name=persona_attribution_schema.CHECK
-        ).ddl_if(dialect="postgresql"),
+            _AcceptedPersonaAttributionCheck(persona_attribution_schema.SHAPE),
+            name=persona_attribution_schema.CHECK,
+        ),
         CheckConstraint(
             _AcceptedIntentRevisionCheck(intent_schema.REVISION_CHECK),
             name=intent_schema.CHECK,
