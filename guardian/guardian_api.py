@@ -829,6 +829,15 @@ async def _app_lifespan_body(app: FastAPI):
     except Exception as exc:
         logger.warning("[startup] warmup enqueue failed: %s", exc)
 
+    from guardian.core import scout_push
+
+    push_sender = scout_push.APNs.configured()
+    app.state.scout_push_ready = push_sender is not None
+    if push_sender is not None:
+        _schedule_background_startup_task(
+            app, asyncio.create_task(scout_push.run(push_sender, chatlog_db))
+        )
+
     logger.info("[startup] Guardian API ready")
 
     yield

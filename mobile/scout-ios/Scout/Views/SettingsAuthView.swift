@@ -24,6 +24,7 @@ struct SettingsAuthView: View {
 
     @StateObject private var accessSignIn = ScoutAccessSignIn()
     @StateObject private var accountSignIn = ScoutAccountSignIn()
+    @StateObject private var taskPush = ScoutTaskPush.shared
 
     private let keychainStore = ScoutKeychainStore()
 
@@ -44,6 +45,16 @@ struct SettingsAuthView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Guardian Task Updates") {
+                    Toggle("Reply notifications and Live Activities", isOn: Binding(
+                        get: { taskPush.enabled },
+                        set: { enabled in Task { await taskPush.setEnabled(enabled) } }
+                    ))
+                    .disabled(taskPush.changing || (!taskPush.enabled && !hasUsableAccount))
+                    if let message = taskPush.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if draftProfile.authenticationMode == .remoteSession {
                     Section("Account") {
                         Text(hasUsableAccount ? "Signed in on this device" : "Not signed in")

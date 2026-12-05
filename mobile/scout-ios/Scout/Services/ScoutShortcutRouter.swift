@@ -8,6 +8,7 @@ final class ScoutShortcutRouter: ObservableObject {
 
     enum Destination {
         case thread(ScoutThreadReference)
+        case task(ScoutThreadReference, taskID: String)
         case project(ScoutProjectReference)
         case library(ScoutLibraryReference)
         case draft(String, thread: ScoutThreadReference?, project: ScoutProjectReference?)
