@@ -142,3 +142,82 @@ def status_projection(db: Any, user_id: str) -> dict[str, Any]:
             else None
         ),
     }
+
+
+class AcquisitionRefreshPending(RuntimeError):
+    """The existing lifecycle owns an outstanding token rotation."""
+
+
+class AcquisitionConnection:
+    """Request-local custody fence. No credential or flow marker is exported."""
+
+    def __init__(self, db: Any, user_id: str):
+        self._db = db
+        self._user_id = user_id
+        self._binding: tuple | None = None
+        self.workspace_id: str | None = None
+
+    def _flow_count(self) -> int:
+        # begin_flow inserts one row atomically with invalidating the previous
+        # authorization. Refresh only updates the credential. Flow rows are
+        # retained by oauth_store. This distinguishes reconnecting even the
+        # same workspace/bot while a provider request is in flight.
+        with self._db.get_session() as session:
+            return (
+                session.query(db_models.KnowledgeOAuthFlow)
+                .filter_by(user_id=self._user_id, provider="notion")
+                .count()
+            )
+
+    def token(self) -> str:
+        db, owner = self._db, self._user_id
+        if (
+            knowledge_oauth.enabled()
+            and oauth_store.status(db, owner, "notion")["generation"]
+        ):
+            flow_count = self._flow_count()
+            snapshot = knowledge_oauth.credential(db, owner, "notion")
+            if snapshot is None:
+                with db.get_session() as session:
+                    pending = (
+                        session.query(db_models.KnowledgeOAuthCredential.user_id)
+                        .filter_by(user_id=owner, provider="notion", status="connected")
+                        .filter(
+                            db_models.KnowledgeOAuthCredential.refresh_claim.is_not(
+                                None
+                            )
+                        )
+                        .first()
+                    )
+                if pending:
+                    raise AcquisitionRefreshPending(
+                        "Notion credential refresh is outstanding"
+                    )
+                raise PermissionError("Notion connection is unavailable")
+            if self._flow_count() != flow_count:
+                raise PermissionError("Notion connection is unavailable")
+            workspace = snapshot.metadata.get("workspace_id")
+            bot = snapshot.metadata.get("bot_id")
+            if (
+                not isinstance(workspace, str)
+                or not workspace
+                or not isinstance(bot, str)
+                or not bot
+            ):
+                raise PermissionError("Notion source identity is unavailable")
+            binding = ("oauth", owner, workspace, bot, flow_count)
+            token = snapshot.access_token
+        else:
+            row = _record(db, owner)
+            if row is None or row.validation_status == VALIDATION_AUTHORIZATION_ERROR:
+                raise PermissionError("Notion connection is unavailable")
+            # configure_token writes fresh randomized ciphertext even when a
+            # user configures the same key again. Validation never rewrites it.
+            workspace = None
+            binding = ("integration", owner, row.id, row.encrypted_integration_token)
+            token = decrypt_token(row.encrypted_integration_token)
+        if not token or (self._binding is not None and self._binding != binding):
+            raise PermissionError("Notion connection changed during acquisition")
+        self._binding = binding
+        self.workspace_id = workspace
+        return token
