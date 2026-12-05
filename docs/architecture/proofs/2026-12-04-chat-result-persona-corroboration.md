@@ -37,11 +37,13 @@ explicit and inherited projections and an altered system message. The rescue
 and continuation paths call the same guarded dispatch port. Their provider
 transports were not individually qualified by this proof.
 
-Seven existing test fixtures required alignment with the exercised contracts.
+Eight existing test fixtures required alignment with the exercised contracts.
 The streaming, blank-output, Hosted Room, terminal-integrity and turn-integrity
 fixtures now represent historical SQL NULL explicitly. The RAG queue fixture
 projects the selection actually captured by its admission stub. The provider-resolution fixture supplies its synthetic
-empty tool checkpoint. Production still refuses an incomplete attempt record.
+empty tool checkpoint. The native-origin acknowledgement fixture uses the
+real shared message builder over a synthetic authored turn and deterministic
+inference. Production still refuses an incomplete attempt record.
 
 ## Real inference
 
@@ -91,3 +93,9 @@ completion-semantics suite stopped at its metadata-persistence test because
 that fixture supplies a null repository to the durable attempt reader. The
 integrated baseline also calls `_sa_session()` on that repository. The fixture
 is outside the backend CI command and the requested focused suites.
+
+The PostgreSQL-backed native-origin suite passed all 39 tests, including the
+eight producer/worker acknowledgement outcomes. The other CI worker-facing
+files that invoke the worker directly passed 221 tests with 39 integration
+cases deselected. The separate Guardian-only metadata-persistence failure
+also reproduced on the unchanged integrated source tree.
