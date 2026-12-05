@@ -211,7 +211,12 @@ def _make_client(
     app.dependency_overrides[get_request_user_scope] = _override_scope
     if bypass_api_key:
         app.dependency_overrides[require_api_key] = lambda: "test-api-key"
-    return TestClient(app)
+    client = TestClient(app)
+    if not bypass_api_key:
+        # The root conftest TestClient wrapper adds X-API-Key by default.
+        # Remove it here so authorization tests exercise the no-credential path.
+        client.headers.pop("X-API-Key", None)
+    return client
 
 
 @pytest.fixture
