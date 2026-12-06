@@ -1,13 +1,14 @@
 import Foundation
 
 enum ScoutRequestAuthenticationError: LocalizedError, Equatable {
-    case unsupportedRemoteSession
+    case unsupportedRemoteSession, airReadOnly
     case sessionRequired, expiredSession, invalidSession, wrongConnection, ingressRequired
 
     var errorDescription: String? {
         switch self {
         case .unsupportedRemoteSession:
             return "Remote-session authentication is not implemented in Scout yet. No request was sent."
+        case .airReadOnly: return "This Air account supports reading Projects, threads, and messages."
         case .sessionRequired: return "Sign in to Guardian for this connection. No account session is stored; no request was sent."
         case .expiredSession: return "Guardian account session has expired. Sign in again; no request was sent."
         case .invalidSession: return "Guardian account session is invalid. Sign in again."
@@ -34,12 +35,19 @@ struct ScoutRequestAuthentication {
         request.setValue(nil, forHTTPHeaderField: "X-API-Key")
         request.setValue(nil, forHTTPHeaderField: "X-Guardian-Account-Session")
         let origin = try validateTarget(request, endpoint: endpoint)
-        guard endpoint.authenticationMode == .remoteSession, origin == ScoutAccessOAuth.resource.absoluteString else {
+        let air = ScoutAirAccountConfiguration.isAir(endpoint)
+        if air { try requireAirReadScope(request, endpoint: endpoint) }
+        guard endpoint.authenticationMode == .remoteSession,
+              air || origin == ScoutAccessOAuth.resource.absoluteString else {
             try apply(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
             return
         }
-        guard let account = try accountSession ?? ScoutAccountSessionStore().load(for: endpoint) else {
+        let stored = try (air || accountSession == nil) ? ScoutAccountSessionStore().load(for: endpoint) : nil
+        guard let account = accountSession ?? stored else {
             throw ScoutRequestAuthenticationError.sessionRequired
+        }
+        if air && stored?.token != account.token {
+            throw ScoutRequestAuthenticationError.wrongConnection
         }
         try account.validate(for: endpoint)
         let generation = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
@@ -49,7 +57,7 @@ struct ScoutRequestAuthentication {
             throw ScoutRequestAuthenticationError.sessionRequired
         }
         // Reload stored account after the await so logout cannot restore authority.
-        if accountSession == nil {
+        if air || accountSession == nil {
             guard let current = try ScoutAccountSessionStore().load(for: endpoint), current.token == account.token else {
                 throw ScoutRequestAuthenticationError.sessionRequired
             }
@@ -63,6 +71,7 @@ struct ScoutRequestAuthentication {
     static func validate(response: HTTPURLResponse, endpoint: ScoutEndpointProfile, request: URLRequest) throws {
         guard endpoint.authenticationMode == .remoteSession, isInvalidAccountResponse(response) else { return }
         let hosted = try ScoutAccessOAuth.origin(for: endpoint) == ScoutAccessOAuth.resource.absoluteString
+            || ScoutAirAccountConfiguration.applies(to: endpoint)
         guard let rejected = selectedAccountToken(in: request, hosted: hosted) else { return }
         try ScoutAccountSessionStore().delete(for: endpoint, ifMatching: rejected)
         throw ScoutRequestAuthenticationError.invalidSession
@@ -73,6 +82,24 @@ struct ScoutRequestAuthentication {
         guard let bearer = request.value(forHTTPHeaderField: "Authorization"), bearer.hasPrefix("Bearer ") else { return nil }
         let token = String(bearer.dropFirst(7))
         return token.isEmpty ? nil : token
+    }
+
+    static func allowsAirAccountRequest(method: String, path: String) -> Bool {
+        if method == "POST" { return path == "/api/auth/logout" }
+        return method == "GET" && (
+            path == "/api/projects" || path == "/api/chat/threads"
+                || path.range(of: #"^/api/chat/[1-9][0-9]*/messages$"#, options: .regularExpression) != nil
+        )
+    }
+
+    private static func requireAirReadScope(_ request: URLRequest, endpoint: ScoutEndpointProfile) throws {
+        guard ScoutAirAccountConfiguration.applies(to: endpoint) else {
+            throw ScoutRequestAuthenticationError.unsupportedRemoteSession
+        }
+        guard let url = request.url,
+              allowsAirAccountRequest(method: request.httpMethod ?? "GET", path: url.path(percentEncoded: true)) else {
+            throw ScoutRequestAuthenticationError.airReadOnly
+        }
     }
 
     static func apply(
@@ -89,6 +116,19 @@ struct ScoutRequestAuthentication {
 
         let origin = try validateTarget(request, endpoint: endpoint)
         guard let url = request.url else { throw ScoutRequestAuthenticationError.wrongConnection }
+
+        if ScoutAirAccountConfiguration.isAir(endpoint) {
+            try requireAirReadScope(request, endpoint: endpoint)
+            guard let account = try accountSession ?? ScoutAccountSessionStore().load(for: endpoint) else {
+                throw ScoutRequestAuthenticationError.sessionRequired
+            }
+            try account.validate(for: endpoint, now: now)
+            guard let admission = try ingress ?? ScoutAccessCredentialStore().load(for: endpoint),
+                  admission.expiresAt > now else { throw ScoutRequestAuthenticationError.ingressRequired }
+            request.setValue("Bearer \(admission.accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue(account.token, forHTTPHeaderField: "X-Guardian-Account-Session")
+            return
+        }
 
         switch endpoint.authenticationMode {
         case .localAPIKey:
