@@ -19,3 +19,20 @@ Redis queues, locks, event streams and payloads, replaceable debug fields, and e
 ## Scope and consequences
 
 The shared service owns this invariant for all current completion producers. This decision does not implement the complete replay/orphan/request-state model or additional account identity. The task-event SSE route resolves `backend_task_id` through the durable attempt, authorizes its canonical `thread_id` through `require_thread_read_access`, and reaches Redis only after that decision succeeds. Unknown and Redis-only task IDs fail closed. This focused code/test qualification does not establish live public-ingress safety; the public-ingress proof remains HOLD, and no release support claim changes.
+
+## Completed Persona execution evidence
+
+The trusted native assistant writer may store a versioned request identity on
+the result it inserts. For this evidence, the worker compares the original
+attempt selection to both profile resolutions, checks the assembled system
+message at dispatch and correlates the successful inference attempt to the
+result. The writer rechecks admission custody under the locked attempt and
+commits the witness with the exact assistant link. Historical rows retain SQL
+NULL. PostgreSQL rejects witness changes after insertion.
+
+The internal account-scoped reader joins the owned thread, accepted attempt
+and exact native assistant. It rejects ambiguous links and checks the witness
+against the request. The immutable admission record supplies any subject and
+binding IDs. Generic metadata, old successful results, Hosted Room and
+account-less requests supply no completed Persona witness. This adds no route,
+queue field, access permission or release qualification.

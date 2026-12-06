@@ -855,8 +855,7 @@ def test_no_historical_recall_tool_becomes_visible(repo):
     assert not history_search_is_advertised(tools)
 
 
-@pytest.fixture
-def native_worker(repo, monkeypatch):
+def _native_worker(repo, monkeypatch, *, build_prompt=False):
     from unittest.mock import Mock
 
     from guardian.workers import chat_worker as worker
@@ -865,6 +864,7 @@ def native_worker(repo, monkeypatch):
         _TokenStream,
     )
 
+    original_builder = worker._build_messages_for_llm
     durable_names = (
         "_read_attempt_for_worker",
         "_record_chat_completion_attempt_terminal",
@@ -889,7 +889,59 @@ def native_worker(repo, monkeypatch):
     )
     monkeypatch.setattr(worker, "stream_local", generate)
     monkeypatch.setattr(worker._chat_completion_service, "stream_local", generate)
+    if build_prompt:
+        # Exercise the real profile/model projection and shared prompt assembly
+        # even while the deterministic provider waits on real acknowledgement.
+        from types import SimpleNamespace
+        from guardian.tests.test_persona_profile_runtime import _fake_retrieval_plan
+
+        monkeypatch.setattr(worker, "_build_messages_for_llm", original_builder)
+        monkeypatch.setattr(
+            worker, "get_settings", lambda: SimpleNamespace(LLM_PROVIDER="local")
+        )
+        monkeypatch.setattr(
+            worker, "resolve_provider_for_model", lambda *a, **kw: "local"
+        )
+        monkeypatch.setattr(worker, "validate_llm_config", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            worker,
+            "build_guardian_system_prompt",
+            lambda **kw: (
+                kw["profile"].system_prompt or "Synthetic default Persona.",
+                {"estimated_tokens": 4},
+            ),
+        )
+        service = worker._chat_completion_service
+        for name in (
+            "get_settings",
+            "validate_llm_config",
+            "ContextBroker",
+            "chat_with_ai",
+            "stream_local",
+            "build_guardian_system_prompt",
+            "build_context_system_message_with_meta",
+        ):
+            monkeypatch.setattr(service, name, getattr(service, name))
+        monkeypatch.setattr(
+            service, "resolve_retrieval_plan", lambda *a, **kw: _fake_retrieval_plan()
+        )
+
+        async def no_retrieval(*args, **kwargs):
+            return {}, None
+
+        monkeypatch.setattr(service, "_assemble_context_bundle", no_retrieval)
+        repo.create_message(10, "user", "Synthetic authored turn", user_id=ACCOUNT)
     return worker, published, generate
+
+
+@pytest.fixture
+def native_worker(repo, monkeypatch):
+    return _native_worker(repo, monkeypatch)
+
+
+@pytest.fixture
+def native_ack_worker(repo, monkeypatch):
+    return _native_worker(repo, monkeypatch, build_prompt=True)
 
 
 def _hosted_invocation(repo):
@@ -949,7 +1001,7 @@ def _hosted_invocation(repo):
     ],
 )
 def test_producer_acknowledgement_and_worker_persistence_order(
-    repo, native_worker, monkeypatch, outcome
+    repo, native_ack_worker, monkeypatch, outcome
 ):
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -964,7 +1016,7 @@ def test_producer_acknowledgement_and_worker_persistence_order(
     from guardian.queue.turn_lock import build_turn_lock_envelope
     from guardian.tasks.types import ChatCompletionTask, task_from_dict
 
-    worker, published, generate = native_worker
+    worker, published, generate = native_ack_worker
     task = ChatCompletionTask(
         thread_id=10,
         user_id=ACCOUNT,

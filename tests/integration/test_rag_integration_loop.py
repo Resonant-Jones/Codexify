@@ -530,6 +530,7 @@ async def test_rag_integration_memory_loop(monkeypatch):
         if not binding or binding.get("backend_task_id") != backend_task_id:
             return None
         snapshot = binding.get("deadline_snapshot")
+        selected = binding["persona_selection_snapshot"]
         return {
             "request_id": binding.get("request_id"),
             "backend_task_id": binding.get("backend_task_id"),
@@ -538,6 +539,15 @@ async def test_rag_integration_memory_loop(monkeypatch):
             "completed_message_id": observed.get("assistant_message_id"),
             "terminal_event_type": None,
             "terminal_outcome": None,
+            "accepted_account_id": binding.get("accepted_account_id"),
+            "thread_owner_id": chatlog.thread["user_id"],
+            "accepted_persona_attribution": {
+                "version": 1,
+                "profile_id": selected.profile_id,
+                "profile_revision": selected.profile_revision,
+                "persona_subject_id": None,
+                "binding_id": None,
+            } if selected is not None else None,
             "deadline_snapshot": (
                 snapshot.to_dict() if hasattr(snapshot, "to_dict") else snapshot
             ),

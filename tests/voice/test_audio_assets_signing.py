@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from sqlalchemy.orm.exc import DetachedInstanceError
 
+from guardian.core import media_signing
 from guardian.voice import audio_assets
 
 
@@ -70,24 +71,28 @@ class _DetachOnCloseRow:
 
 def test_signed_asset_url_signs_local_media_path(monkeypatch):
     monkeypatch.setenv("GUARDIAN_MEDIA_URL_SECRET", "voice-test-secret")
+    monkeypatch.setattr(media_signing.time, "time", lambda: 2_000_000_000)
 
     signed_url, expires_at = audio_assets._signed_asset_url(
         "/media/audio/messages/123.wav"
     )
 
     assert signed_url.startswith("/media/audio/messages/123.wav?sig=")
-    assert expires_at is None
+    assert "&exp=2000000900" in signed_url
+    assert expires_at == 2_000_000_900
 
 
 def test_signed_asset_url_signs_local_storage_key(monkeypatch):
     monkeypatch.setenv("GUARDIAN_MEDIA_URL_SECRET", "voice-test-secret")
+    monkeypatch.setattr(media_signing.time, "time", lambda: 2_000_000_000)
 
     signed_url, expires_at = audio_assets._signed_asset_url(
         "audio/messages/abc.wav"
     )
 
     assert signed_url.startswith("/media/audio/messages/abc.wav?sig=")
-    assert expires_at is None
+    assert "&exp=2000000900" in signed_url
+    assert expires_at == 2_000_000_900
 
 
 def test_signed_asset_url_uses_storage_signer_for_remote(monkeypatch):

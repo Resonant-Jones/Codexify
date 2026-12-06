@@ -66,6 +66,7 @@ from guardian.db.migrations.versions import (
 )
 from guardian.db.migrations.versions import (
     f2a6b1c9d704_accepted_chat_persona_attribution as persona_attribution_schema,
+    d8f127a9ce60_chat_result_persona_corroboration as persona_execution_schema,
 )
 from guardian.extensions.tokens import (
     CAPABILITY_ENTRY_PROVENANCE_CLASSES,
@@ -1805,6 +1806,9 @@ class ChatMessage(Base):
     native_origin_custody: Mapped[str | None] = mapped_column(
         Text().evaluates_none(), nullable=True, deferred=True
     )
+    persona_execution_witness: Mapped[str | None] = mapped_column(
+        Text().evaluates_none(), nullable=True, deferred=True
+    )
     imported_origin_custody: Mapped[str | None] = mapped_column(
         Text().evaluates_none(), nullable=True, deferred=True
     )
@@ -1834,6 +1838,7 @@ class ChatMessage(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     __table_args__ = (
+        CheckConstraint(persona_execution_schema.SHAPE, name=persona_execution_schema.CHECK),
         CheckConstraint(
             "("
             "hosted_room_participant_id IS NULL "
@@ -1932,6 +1937,14 @@ FOR EACH ROW EXECUTE FUNCTION chat_message_origin_custody_immutable()
 # =========================
 # Hosted Rooms
 # =========================
+
+
+for _persona_execution_ddl in persona_execution_schema.DDL:
+    event.listen(
+        ChatMessage.__table__,
+        "after_create",
+        DDL(_persona_execution_ddl).execute_if(dialect="postgresql"),
+    )
 
 
 class HostedRoom(Base):

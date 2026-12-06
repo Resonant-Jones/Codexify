@@ -995,15 +995,18 @@ def get_chat_completion_attempt_by_task_id(
 ) -> Optional[Dict[str, Any]]:
     """Read a durable task-to-thread binding without consulting Redis."""
     with chatlog_db._sa_session() as session:
-        attempt = (
-            session.query(ChatCompletionAttempt)
+        row = (
+            session.query(ChatCompletionAttempt, ChatThread.user_id)
+            .join(ChatThread, ChatThread.id == ChatCompletionAttempt.thread_id)
             .options(undefer(ChatCompletionAttempt.accepted_persona_attribution))
-            .filter_by(backend_task_id=backend_task_id)
+            .filter(ChatCompletionAttempt.backend_task_id == backend_task_id)
             .one_or_none()
         )
-        if attempt is None:
+        if row is None:
             return None
+        attempt, owner = row
         return {
+            "thread_owner_id": owner,
             "request_id": attempt.request_id,
             "backend_task_id": attempt.backend_task_id,
             "thread_id": attempt.thread_id,
@@ -1011,11 +1014,45 @@ def get_chat_completion_attempt_by_task_id(
             "completed_message_id": attempt.completed_message_id,
             "terminal_event_type": attempt.terminal_event_type,
             "terminal_outcome": attempt.terminal_outcome,
+            "accepted_account_id": attempt.accepted_account_id,
             "accepted_persona_attribution": attempt.accepted_persona_attribution,
             "deadline_snapshot": attempt.deadline_snapshot,
             "created_at": attempt.created_at,
             "accepted_at": attempt.accepted_at,
         }
+
+
+def read_completed_persona_attribution(
+    chatlog_db: Any, *, account_id: str, thread_id: int, request_id: str
+) -> dict | None:
+    """Read creation evidence for an authorized account's exact completed request."""
+    other = aliased(ChatCompletionAttempt)
+    with chatlog_db._sa_session() as session:
+        row = session.execute(
+            select(ChatMessage.id, ChatCompletionAttempt.accepted_persona_attribution)
+            .select_from(ChatCompletionAttempt)
+            .join(ChatMessage, ChatMessage.id == ChatCompletionAttempt.completed_message_id)
+            .join(ChatThread, ChatThread.id == ChatMessage.thread_id)
+            .where(
+                ChatCompletionAttempt.request_id == request_id,
+                ChatCompletionAttempt.thread_id == thread_id,
+                ChatCompletionAttempt.accepted_account_id == account_id,
+                ChatCompletionAttempt.accepted_at.is_not(None),
+                ChatCompletionAttempt.terminal_event_type.is_(None),
+                ChatMessage.thread_id == thread_id,
+                ChatThread.user_id == account_id,
+                ChatMessage.user_id == account_id,
+                ChatMessage.role == "assistant",
+                ChatMessage.persona_execution_witness == "v1:" + request_id,
+                ~select(other.request_id).where(
+                    other.completed_message_id == ChatMessage.id,
+                    other.request_id != request_id,
+                ).exists(),
+            )
+        ).one_or_none()
+        if row is None or row.accepted_persona_attribution is None:
+            return None
+        return {"message_id": row.id, **row.accepted_persona_attribution}
 
 
 def list_chat_completion_attempts_for_thread(
