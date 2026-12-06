@@ -428,6 +428,14 @@ lookups. This ADR does not change precedence between multiple mechanisms
 operator selector or a service-capability factor before classifying credential
 presence; the same key cannot fill both roles on that route.
 
+## Personal Air Scout account composition
+
+Personal Air reuses the Guardian account session purpose and native PKCE handoff in a separate, default-off composition. A fixed Air origin, its own signed Access admission and explicit app registration are required. The server gate requires the Personal Air deployment profile, remote multi-user authentication and the configured Access issuer and audience. Preview registration and admission remain separate.
+
+Guardian resolves the exact canonical account from the stored session and checks the Air approval policy at handoff, exchange, and every protected native request. The default also requires a redeemed and currently valid activation. An explicitly configured policy can admit approved existing accounts without activation, while continuing to require the exact canonical account and current approval. A verified ingress principal does not confer account authority.
+
+Native admission covers the canonical Project collection, thread list and thread message reads, plus revocation of the current native session. Project and conversation writes, individual Project routes and other transports remain outside this lane. The runtime preserves existing account ownership and grants no guest or operator authority. The app’s fresh Air ingress browser session changes presentation only. All server verification still applies.
+
 ## Implementation order and proof obligation
 
 1. Classify credential presence and reject mixed lanes before resource lookup.

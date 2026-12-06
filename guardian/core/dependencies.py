@@ -56,6 +56,7 @@ from guardian.core.hosted_room_session import (
 )
 from guardian.core.hosted_room_session import is_verified_guest_session_token
 from guardian.core.preview_access import is_private_preview, require_preview_principal
+from guardian.core.scout_air import read_principal as read_scout_air_principal
 from guardian.db.models import AuthenticatedPrincipal
 from guardian.protocol_tokens import ACCOUNT_AUTH_FAILURE_HEADER, ErrorCode
 
@@ -531,6 +532,14 @@ def get_request_user_scope(
     Single-user mode preserves the legacy `user_id` fallback behavior.
     Multi-user mode exposes the authenticated subject and stable account id.
     """
+    air = read_scout_air_principal(request)
+    if air is not None:
+        return RequestUserScope(
+            user_id=air.account_id,
+            subject_id=air.account_id,
+            account_id=air.account_id,
+            multi_user_enabled=True,
+        )
     if is_private_preview():
         principal = require_preview_principal(request)
         return RequestUserScope(
@@ -750,6 +759,9 @@ def verify_api_key(
 
     Note: GUARDIAN_EXPOSURE_MODE=public_allowlist always forces remote mode.
     """
+    air = read_scout_air_principal(request)
+    if air is not None:
+        return air.account_id
     private_preview = is_private_preview()
     remote_boundary = private_preview or _auth_mode() == "remote"
     reject_mixed_principal_credentials(
@@ -1076,6 +1088,9 @@ def verify_account_session(
     gc_session: Optional[str] = Cookie(None, alias="gc_session"),
 ) -> str:
     """Authenticate a frozen account route without changing other auth lanes."""
+    air = read_scout_air_principal(request)
+    if air is not None:
+        return air.account_id
     private_preview = is_private_preview()
     remote_boundary = private_preview or _auth_mode() == "remote"
     if not remote_boundary:

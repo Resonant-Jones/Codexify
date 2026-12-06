@@ -24,6 +24,7 @@ from guardian.account_observability.tokens import (
     ATTRIBUTION_COOKIE_NAME,
     AccountObservabilityInviteAuditAction,
 )
+from guardian.core import scout_air
 from guardian.core import scout_qualification as qualification
 from guardian.core.auth import ACCOUNT_SESSION_PURPOSE, issue_session_token
 from guardian.core.db import load_guardian_db_from_env
@@ -340,7 +341,12 @@ def activate_user(body: AuthActivateRequest, request: Request) -> dict[str, Any]
 def logout_user(
     authorization: str | None = Header(default=None, alias="Authorization"),
     gc_session: str | None = Cookie(default=None, alias="gc_session"),
+    request: Request = None,
 ) -> dict[str, Any]:
+    air = scout_air.logout_principal(request)
+    if air is not None:
+        scout_air.AirSessionStore().revoke_principal(air)
+        return {"ok": True}
     token = _resolve_token_from_request(authorization, gc_session)
     if not token:
         raise HTTPException(status_code=401, detail="Missing session token")

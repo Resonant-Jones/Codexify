@@ -265,9 +265,37 @@ describe("trusted remote login page", () => {
     setAuthToken("session-token");
     render(<LoginPage />);
     expect(screen.queryByRole("button", { name: "CONTINUE TO SCOUT" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "CONTINUE TO WORKSPACE" }));
+    await user.click(await screen.findByRole("button", { name: "CONTINUE TO WORKSPACE" }));
     expect(locationState.assign).toHaveBeenCalledWith("/");
     expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("checks the Air composition before returning the approved browser session to Scout", async () => {
+    const user = userEvent.setup();
+    const state = "s".repeat(43);
+    const challenge = "c".repeat(43);
+    const callback = `ai.resonantconstructs.codexify.scout://access-callback?code=${"g".repeat(43)}&state=${state}`;
+    window.location.origin = "https://air.codexify.space";
+    window.location.search = `?scout_state=${state}&scout_challenge=${challenge}`;
+    const configuration = vi.fn().mockResolvedValue({
+      ok: true, json: async () => ({ resource: "https://air.codexify.space" }),
+    });
+    vi.stubGlobal("fetch", configuration);
+    try {
+      const postSpy = vi.spyOn(api, "post").mockResolvedValue({ data: { callback } } as never);
+      setAuthToken("session-token");
+      render(<LoginPage />);
+      const confirm = await screen.findByRole("button", { name: "CONTINUE TO SCOUT" });
+      expect(configuration).toHaveBeenCalledWith("/api/auth/scout/air-configuration",
+        expect.objectContaining({ credentials: "same-origin", redirect: "error" }));
+      expect(postSpy).not.toHaveBeenCalled();
+      await user.click(confirm);
+      expect(postSpy).toHaveBeenCalledWith("/auth/scout/handoff", { state, challenge });
+      expect(locationState.assign).toHaveBeenCalledWith(callback);
+      expect(window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)).toBe("session-token");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("authorizes a separate native session only after explicit Scout confirmation", async () => {

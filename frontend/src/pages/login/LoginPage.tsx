@@ -31,11 +31,39 @@ export default function LoginPage() {
   const scoutParams = new URLSearchParams(window.location.search);
   const scoutState = scoutParams.get("scout_state") ?? "";
   const scoutChallenge = scoutParams.get("scout_challenge") ?? "";
-  const scoutFlow = window.location.origin === "https://preview.codexify.space" &&
-    /^[A-Za-z0-9_-]{43}$/.test(scoutState) &&
+  const validScoutRequest = /^[A-Za-z0-9_-]{43}$/.test(scoutState) &&
     /^[A-Za-z0-9_-]{43}$/.test(scoutChallenge) &&
     scoutParams.getAll("scout_state").length === 1 &&
     scoutParams.getAll("scout_challenge").length === 1;
+  const airRequested = validScoutRequest && window.location.origin === "https://air.codexify.space";
+  const [airConfiguration, setAirConfiguration] = useState<"pending" | "available" | "unavailable">("pending");
+  const airPending = airRequested && airConfiguration === "pending";
+  const scoutFlow = validScoutRequest && (
+    window.location.origin === "https://preview.codexify.space" ||
+    (airRequested && airConfiguration === "available")
+  );
+
+  useEffect(() => {
+    if (!airRequested) return;
+    const controller = new AbortController();
+    async function checkAir() {
+      try {
+        const response = await fetch("/api/auth/scout/air-configuration", {
+          credentials: "same-origin", signal: controller.signal, redirect: "error",
+        });
+        if (!response.ok) throw new Error("Air account configuration unavailable");
+        const config = await response.json();
+        if (!controller.signal.aborted) {
+          setAirConfiguration(config.resource === "https://air.codexify.space" ? "available" : "unavailable");
+        }
+      } catch {
+        if (!controller.signal.aborted) setAirConfiguration("unavailable");
+      }
+    }
+    void checkAir();
+    return () => controller.abort();
+  }, [airRequested]);
+
   // Independent public correlation ID, never derived from OAuth state/code.
   const candidateAttempt = scoutParams.get("scout_attempt") ?? "";
   const scoutAttempt = scoutFlow && window.location.origin === "https://preview.codexify.space" &&
@@ -73,7 +101,7 @@ export default function LoginPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || loading) return;
+    if (!canSubmit || loading || airPending) return;
     setLoading(true);
     setError(null);
     try {
@@ -105,6 +133,7 @@ export default function LoginPage() {
           callback.searchParams.getAll("state").length !== 1 ||
           callback.searchParams.get("state") !== scoutState ||
           callback.searchParams.getAll("code").length !== 1 ||
+          (airRequested && [...callback.searchParams.keys()].length !== 2) ||
           !/^[A-Za-z0-9_-]{43}$/.test(callback.searchParams.get("code") ?? "")) {
         throw new Error("Invalid handoff");
       }
@@ -176,7 +205,7 @@ export default function LoginPage() {
           </header>
 
           {scoutAttempt ? <p role="status">{qualification} Attempt {scoutAttempt}</p> : null}
-          {!auth.ready ? (
+          {!auth.ready || airPending ? (
             <div
               className="login-threshold__readiness"
               aria-label="Checking workspace access"
