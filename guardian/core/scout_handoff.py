@@ -39,17 +39,22 @@ def challenge_for(verifier: str) -> str:
 
 
 class ScoutHandoffStore:
-    def __init__(self, client=None):
+    def __init__(self, client=None, *, origin=ORIGIN):
+        from guardian.core.scout_air import AIR_ORIGIN
+
+        if origin not in {ORIGIN, AIR_ORIGIN}:
+            raise HandoffUnavailable()
         self.client = client
+        self.origin = origin
+        self.key_prefix = "scout:handoff:" if origin == ORIGIN else "scout:air:handoff:"
 
     def _client(self):
         return self.client if self.client is not None else get_session_store()._client()
 
-    @staticmethod
-    def _key(code):
+    def _key(self, code):
         if not _CHALLENGE.fullmatch(code):
             raise HandoffUnavailable()
-        return "scout:handoff:" + hashlib.sha256(code.encode("ascii")).hexdigest()
+        return self.key_prefix + hashlib.sha256(code.encode("ascii")).hexdigest()
 
     def create(
         self,
@@ -64,7 +69,7 @@ class ScoutHandoffStore:
         if (
             not _CHALLENGE.fullmatch(challenge)
             or not _CHALLENGE.fullmatch(state)
-            or origin != ORIGIN
+            or origin != self.origin
         ):
             raise HandoffUnavailable()
         code = secrets.token_urlsafe(32)
@@ -85,7 +90,7 @@ class ScoutHandoffStore:
         return code
 
     def consume(self, *, code: str, verifier: str, origin: str) -> dict:
-        if origin != ORIGIN:
+        if origin != self.origin:
             raise HandoffUnavailable()
         key = self._key(code)
         challenge = challenge_for(verifier)

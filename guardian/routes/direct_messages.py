@@ -26,6 +26,7 @@ from sqlalchemy.orm import defer
 from guardian.core.db import load_guardian_db_from_env
 from guardian.core.dependencies import RequestUserScope
 from guardian.core.dependencies import get_account_user_scope as get_request_user_scope
+from guardian.core.dependencies import require_api_key
 from guardian.core.document_delivery import deliver_document, document_media_path
 from guardian.core.storage import ensure_storage_base_path
 from guardian.db.models import (
@@ -41,7 +42,10 @@ from guardian.messaging.tokens import MessageRequestState
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Direct Messages"])
+router = APIRouter(
+    tags=["Direct Messages"],
+    dependencies=[Depends(require_api_key)],
+)
 
 
 def _db():
