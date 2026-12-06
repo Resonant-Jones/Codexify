@@ -161,20 +161,21 @@ describe("ChatGPTImportModal account export intake", () => {
       __resetAuthStateForTests();
     });
 
-    const signIn = () => screen.getByRole("link", { name: "Sign in" });
+    const signIn = () => screen.getByRole("link", { name: "Sign in to Codexify" });
 
     it("waits for auth, then offers a keyboard reachable sign-in without requesting sources", async () => {
       const user = userEvent.setup();
       const { container } = render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
       expect(screen.getByText("Checking your session…")).toBeVisible();
-      expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Sign in to Codexify" })).not.toBeInTheDocument();
       expect(apiMocks.listSources).not.toHaveBeenCalled();
 
       act(() => __setAuthStateForTests({ ready: true, status: "unauthenticated" }));
       expect(signIn()).toHaveAttribute("href", "/login");
-      signIn().focus();
+      await user.tab();
       expect(signIn()).toHaveFocus();
-      expect(screen.getByText("Sign in to load your saved OpenAI import sources.")).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Sign in to continue" })).toBeVisible();
+      expect(screen.getByText("Sign in to load your saved sources and import conversation history into your account.")).toBeVisible();
       expect(screen.queryByRole("button", { name: "Refresh sources" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
       await user.click(screen.getByRole("radio", { name: /Anthropic/ }));
@@ -195,7 +196,7 @@ describe("ChatGPTImportModal account export intake", () => {
       expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Sign in to Codexify" })).not.toBeInTheDocument();
     });
 
     it.each([401, 403, 503])("offers retry for an unmarked %s without clearing the session", async (status) => {
@@ -210,7 +211,7 @@ describe("ChatGPTImportModal account export intake", () => {
         render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
         expect(await screen.findByRole("button", { name: "Refresh sources" })).toBeVisible();
         expect(getAuthState().status).toBe("authenticated");
-        expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("link", { name: "Sign in to Codexify" })).not.toBeInTheDocument();
       } finally {
         actual.default.defaults.adapter = adapter;
         actual.setAuthToken(null);
@@ -237,7 +238,7 @@ describe("ChatGPTImportModal account export intake", () => {
         await user.click(screen.getByRole("radio", { name: /Anthropic/ }));
         apiMocks.listSources.mockImplementation(actual.listOpenAIImportSources);
         await user.click(screen.getByRole("radio", { name: /ChatGPT/ }));
-        expect(await screen.findByRole("link", { name: "Sign in" })).toBeVisible();
+        expect(await screen.findByRole("link", { name: "Sign in to Codexify" })).toBeVisible();
         expect(getAuthState().status).toBe("unauthenticated");
         await act(async () => resolveOld([{ id: "stale", label: "Stale source" }]));
         expect(screen.queryByText("Stale source")).not.toBeInTheDocument();

@@ -1,0 +1,53 @@
+.surface {
+  /* The nearest surface's color-scheme drives both the backing and the action. */
+  --sign-in-fill: light-dark(#000, #fff);
+  --sign-in-foreground: light-dark(#fff, #000);
+  position: relative;
+  isolation: isolate;
+  background-color: var(--sign-in-foreground);
+  color: var(--sign-in-fill);
+}
+
+.surface::before {
+  /* Cap the tint even when the inherited sheet is translucent or from another theme. */
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--panel-sheet, transparent);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  min-block-size: 44px;
+  padding: 0.625rem 1.125rem;
+  border-radius: var(--radius-micro, 12px);
+  background-color: var(--sign-in-fill);
+  color: var(--sign-in-foreground);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.arrow {
+  flex-shrink: 0;
+}
+
+.action:hover .arrow {
+  transform: translateX(2px);
+}
+
+.action:active {
+  transform: translateY(1px);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--sign-in-fill);
+  outline-offset: 3px;
+}
