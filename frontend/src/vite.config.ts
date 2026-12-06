@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import type { IncomingMessage } from 'node:http'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -29,6 +30,24 @@ const ADDITIONAL_ALLOWED_HOSTS = (
   .split(',')
   .map((host) => host.trim())
   .filter(Boolean);
+const PRESERVE_PERSONAL_AIR_HOST =
+  !IS_DEV &&
+  process.env.VITE_GUARDIAN_AUTH_MODE === 'remote' &&
+  process.env.VITE_PRIVATE_PREVIEW === 'true' &&
+  ADDITIONAL_ALLOWED_HOSTS.includes('air.codexify.space');
+
+function personalAirHost(req: IncomingMessage): string | undefined {
+  const host = req.headers.host;
+  return host === 'air.codexify.space' || host === 'air.codexify.space:443' ? host : undefined;
+}
+
+// The account header selects transport. Guardian validates the assertion and session.
+function nativeAirProjectHost(req: IncomingMessage): string | undefined {
+  if (req.method === 'GET' && req.headers['x-guardian-account-session'] !== undefined) {
+    return personalAirHost(req);
+  }
+}
+
 const DEV_ALLOWED_HOSTS = Array.from(
   new Set([
     'axisnode',
@@ -110,6 +129,39 @@ export default defineConfig({
     allowedHosts: DEV_ALLOWED_HOSTS,
     strictPort: false,
     proxy: {
+      // Pass the Air Tunnel's Host and credentials to Guardian without rewriting
+      // the request or adding a development key. Guardian verifies Access.
+      ...(PRESERVE_PERSONAL_AIR_HOST ? {
+        '^/api/(?:auth/(?:scout/(?:air-configuration|handoff|exchange)|logout)|chat/(?:threads|[1-9][0-9]*/messages))(?=\\?|$)': {
+          target: PROXY_TARGET,
+          changeOrigin: true,
+          secure: false,
+          configure(proxy) {
+            proxy.on('proxyReq', (upstream, req) => {
+              const host = personalAirHost(req);
+              if (host) upstream.setHeader('Host', host);
+            });
+          },
+        },
+        '^/api/projects(?=\\?|$)': {
+          target: PROXY_TARGET,
+          changeOrigin: true,
+          secure: false,
+          bypass(req) {
+            // The existing Projects proxy rewrites only the bare collection to /projects.
+            if (req.url === '/api/projects' && !nativeAirProjectHost(req)) {
+              req.url = '/projects';
+            }
+          },
+          configure(proxy) {
+            proxy.on('proxyReq', (upstream, req) => {
+              const host = nativeAirProjectHost(req);
+              if (host) upstream.setHeader('Host', host);
+            });
+          },
+        },
+      } : {}),
+
       // SSE: proxy to backend without rewriting path; backend supports /api/events
       '/api/events': {
         target: PROXY_TARGET,

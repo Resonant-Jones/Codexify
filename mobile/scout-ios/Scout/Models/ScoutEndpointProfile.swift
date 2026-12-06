@@ -193,3 +193,38 @@ struct ScoutEndpointProfile: Identifiable, Equatable, Codable {
         }
     }
 }
+
+enum ScoutServerPreset: String, CaseIterable, Identifiable, Codable {
+    case preview
+    case air
+
+    var id: Self { self }
+    var title: String { self == .preview ? "Preview" : "MacBook Air" }
+    var url: URL {
+        switch self {
+        case .preview: return URL(string: "https://preview.codexify.space")!
+        case .air: return URL(string: "https://air.codexify.space")!
+        }
+    }
+    var authenticationMode: ScoutEndpointAuthenticationMode {
+        .remoteSession
+    }
+
+    func matches(_ profile: ScoutEndpointProfile) -> Bool {
+        profile.authenticationMode == authenticationMode &&
+            (try? ScoutAccessOAuth.origin(for: profile)) == url.absoluteString &&
+            ScoutAccessOAuth.isRootEndpoint(profile)
+    }
+
+    func activate(current: ScoutEndpointProfile?, saved: inout [Self: ScoutEndpointProfile]) -> ScoutEndpointProfile {
+        if let current, let currentPreset = Self.allCases.first(where: { $0.matches(current) }) {
+            saved[currentPreset] = current
+        }
+        if let stored = saved[self], matches(stored) { return stored }
+        let profile = ScoutEndpointProfile(id: UUID(), name: title, baseURL: url.absoluteString,
+            transportType: .custom, authenticationState: .unconfigured,
+            validationState: .unconfigured, lastConnectedAt: nil, authenticationMode: authenticationMode)
+        saved[self] = profile
+        return profile
+    }
+}
