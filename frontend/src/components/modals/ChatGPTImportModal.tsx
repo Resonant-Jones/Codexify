@@ -9,7 +9,7 @@ import React, { useState, useRef, useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useAuthState } from "@/lib/authState";
-import { getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
+import { getRuntimeConfigSync, getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
 import {
   clearAccountImportCoordinatorResult,
   getAccountImportCoordinatorSnapshot,
@@ -207,6 +207,10 @@ export function ChatGPTImportModal({
     getRuntimeConfigVersion,
     getRuntimeConfigVersion,
   );
+  const { mode, authMode } = getRuntimeConfigSync();
+  const remoteWeb = mode === "web" && authMode === "remote";
+  const importAuthBlocked = remoteWeb && (!auth.ready || auth.status !== "authenticated");
+  const showSignIn = remoteWeb && auth.ready && auth.status === "unauthenticated";
   const [openAISources, setOpenAISources] = useState<OpenAIImportSource[]>([]);
   const [selectedOpenAISource, setSelectedOpenAISource] = useState("");
   const [newSourceLabel, setNewSourceLabel] = useState("");
@@ -243,13 +247,14 @@ export function ChatGPTImportModal({
 
   const receiving = accountImport.job?.status === "receiving";
   const selectingOpenAISource = sourceSystem === "openai" && !receiving;
-  const sourceSelected = selectingOpenAISource && openAISources.some(
+  const sourceSelected = selectingOpenAISource && !importAuthBlocked && openAISources.some(
     (source) => source.id === selectedOpenAISource
   );
   const needsOpenAISource = selectingOpenAISource && !sourceSelected;
   const exportHeadingId = React.useId();
   const exportInstructionsId = React.useId();
   const transferBusy = status === "uploading" || accountImportInProgress;
+  const exportControlsDisabled = importAuthBlocked || transferBusy || needsOpenAISource || sourceSaving;
   const dropContext = useRef({ open, auth, runtimeVersion, sourceSystem, selectedOpenAISource, receiving, transferBusy });
   dropContext.current = { open, auth, runtimeVersion, sourceSystem, selectedOpenAISource, receiving, transferBusy };
   React.useEffect(() => {
@@ -267,8 +272,8 @@ export function ChatGPTImportModal({
     setSourceLoadError(null);
     setSourceSaveError(null);
     setSourceSaving(false);
-    setSourceLoading(open && selectingOpenAISource);
-    if (!open || !selectingOpenAISource) return;
+    setSourceLoading(open && selectingOpenAISource && !importAuthBlocked);
+    if (!open || !selectingOpenAISource || importAuthBlocked) return;
     const request = new AbortController();
     sourceRequest.current = request;
     void listOpenAIImportSources(request.signal)
@@ -287,11 +292,11 @@ export function ChatGPTImportModal({
       sourceCreation.current?.abort();
       sourceCreation.current = null;
     };
-  }, [open, selectingOpenAISource, auth, runtimeVersion, sourceReload]);
+  }, [open, selectingOpenAISource, importAuthBlocked, auth, runtimeVersion, sourceReload]);
 
   const handleCreateOpenAISource = async () => {
     const label = newSourceLabel.trim();
-    if (!label || !sourceRequest.current || sourceCreation.current || transferBusy || sourceLoading || sourceLoadError) return;
+    if (importAuthBlocked || !label || !sourceRequest.current || sourceCreation.current || transferBusy || sourceLoading || sourceLoadError) return;
     const creation = new AbortController();
     sourceCreation.current = creation;
     setSourceSaving(true);
@@ -329,6 +334,7 @@ export function ChatGPTImportModal({
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (importAuthBlocked) return;
     const f = e.target.files?.[0];
     if (!f) {
       return;
@@ -337,7 +343,7 @@ export function ChatGPTImportModal({
   };
 
   const startFolderImport = (files: AccountImportBrowserFile[]) => {
-    if (transferBusy || sourceSaving) return;
+    if (importAuthBlocked || transferBusy || sourceSaving) return;
     if (needsOpenAISource) {
       setSourceValidationError("Select or create a saved OpenAI import source before uploading.");
       return;
@@ -373,7 +379,7 @@ export function ChatGPTImportModal({
     e.preventDefault();
     e.stopPropagation();
     setIsDragOver(false);
-    if (transferBusy || sourceSaving) return;
+    if (importAuthBlocked || transferBusy || sourceSaving) return;
     if (needsOpenAISource) {
       setSourceValidationError("Select or create a saved OpenAI import source before uploading.");
       return;
@@ -525,7 +531,23 @@ export function ChatGPTImportModal({
               );
             })}
           </div>
-          {selectingOpenAISource && (
+          {importAuthBlocked && (
+            <div role="status" className="mt-3 space-y-1">
+              {showSignIn ? (
+                <>
+                  <p>{sourceSystem === "openai"
+                    ? "Sign in to load your saved OpenAI import sources."
+                    : "Sign in to import your conversation history."}</p>
+                  <a href="/login" className="inline-flex rounded px-1 py-1 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2">
+                    Sign in
+                  </a>
+                </>
+              ) : (
+                <p>Checking your session…</p>
+              )}
+            </div>
+          )}
+          {selectingOpenAISource && !importAuthBlocked && (
             <div className="mt-3 grid gap-3 rounded-lg border p-3" style={{ borderColor: "var(--panel-border)" }}>
               <div>
                 <p className="font-semibold">Saved source required</p>
@@ -642,7 +664,7 @@ export function ChatGPTImportModal({
               accept={CHATGPT_EXPORT_ACCEPT}
               className="hidden"
               onChange={handleFileSelect}
-              disabled={transferBusy || needsOpenAISource || sourceSaving}
+              disabled={exportControlsDisabled}
             />
             <input
               ref={folderRef}
@@ -650,11 +672,11 @@ export function ChatGPTImportModal({
               multiple
               className="hidden"
               onChange={handleFolderSelect}
-              disabled={transferBusy || needsOpenAISource || sourceSaving}
+              disabled={exportControlsDisabled}
               {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
             />
             <div id={exportInstructionsId} className="mt-1 space-y-2 text-xs">
-              {needsOpenAISource && (
+              {needsOpenAISource && !importAuthBlocked && (
                 <p className="font-medium">Choose or save a source in step 1 to unlock these buttons.</p>
               )}
               <p style={{ color: "var(--muted)" }}>
@@ -668,7 +690,7 @@ export function ChatGPTImportModal({
                 size="sm"
                 aria-describedby={exportInstructionsId}
                 onClick={() => folderRef.current?.click()}
-                disabled={transferBusy || needsOpenAISource || sourceSaving}
+                disabled={exportControlsDisabled}
               >
                 Choose Folder
               </Button>
@@ -678,7 +700,7 @@ export function ChatGPTImportModal({
                 size="sm"
                 aria-describedby={exportInstructionsId}
                 onClick={() => fileRef.current?.click()}
-                disabled={transferBusy || needsOpenAISource || sourceSaving}
+                disabled={exportControlsDisabled}
               >
                 Choose File
               </Button>
@@ -919,7 +941,7 @@ export function ChatGPTImportModal({
               ) : null}
             </div>
           )}
-          {!accountImport.job && hasArchivedAccountImport() && (
+          {!importAuthBlocked && !accountImport.job && hasArchivedAccountImport() && (
             <Button
               type="button"
               size="sm"
@@ -945,7 +967,7 @@ export function ChatGPTImportModal({
             <Button
               type="button"
               onClick={handleMigrate}
-              disabled={!file || transferBusy || needsOpenAISource || sourceSaving}
+              disabled={!file || exportControlsDisabled}
               className="rounded-full px-4"
             >
               {status === "uploading" ? (
