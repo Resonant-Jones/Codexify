@@ -33,11 +33,12 @@ const providerState = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   ready: true,
-  status: "authenticated" as const,
+  status: "authenticated" as "unknown" | "authenticated" | "unauthenticated",
   token: "test-token",
 }));
 const runtimeAuthState = vi.hoisted(() => ({
   isTauri: false,
+  mode: "local" as "local" | "remote",
   desktopAuthConfig: null as
     | null
     | {
@@ -288,6 +289,7 @@ vi.mock("@/features/workspace/WorkspacePane", () => ({ default: () => null }));
 vi.mock("@/lib/runtimeConfig", () => ({
   isTauriRuntime: () => runtimeAuthState.isTauri,
   getDesktopRuntimeAuthConfig: () => runtimeAuthState.desktopAuthConfig,
+  getRuntimeConfigSync: () => ({ authMode: runtimeAuthState.mode }),
 }));
 
 vi.mock("@/lib/runtimeRouteCapabilities", () => ({
@@ -478,6 +480,9 @@ describe("GuardianChatWithSidebar stability contract", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     authState.token = "test-token";
+    authState.ready = true;
+    authState.status = "authenticated";
+    runtimeAuthState.mode = "local";
     __resetThreadRefreshGuardForTests();
     sessionSpineInstances.length = 0;
     sessionHooksState.railSlice = { tabs: [], activeTabId: null };
@@ -532,6 +537,24 @@ describe("GuardianChatWithSidebar stability contract", () => {
         dispatchEvent: vi.fn(),
       })),
     });
+  });
+
+  it("offers same-origin sign-in only after remote auth resolves as signed out", () => {
+    runtimeAuthState.mode = "remote";
+    authState.status = "unknown";
+    authState.ready = false;
+    const ui = <GuardianChatWithSidebar guardianName="Guardian" userName="User" />;
+    const { rerender } = render(ui);
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+
+    authState.status = "unauthenticated";
+    authState.ready = true;
+    rerender(<GuardianChatWithSidebar guardianName="Guardian" userName="User" />);
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+
+    runtimeAuthState.mode = "local";
+    rerender(<GuardianChatWithSidebar guardianName="Guardian" userName="User" />);
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
   });
 
   it("does not probe /ui/session when the restricted profile marks ui_session unavailable", async () => {

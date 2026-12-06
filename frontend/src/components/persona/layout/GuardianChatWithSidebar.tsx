@@ -67,7 +67,7 @@ import {
   requireAuthReady,
   useAuthState,
 } from "@/lib/authState";
-import { getDesktopRuntimeAuthConfig, isTauriRuntime } from "@/lib/runtimeConfig";
+import { getDesktopRuntimeAuthConfig, getRuntimeConfigSync, isTauriRuntime } from "@/lib/runtimeConfig";
 import {
   normalizeProviderRuntimeState,
   PROVIDER_RUNTIME_STATES,
@@ -2351,7 +2351,11 @@ export default function GuardianChatWithSidebar({
                   style={{ borderColor: "var(--panel-border)", color: "var(--text)" }}
                 >
                   <div>Authentication required.</div>
-                  {formatDesktopAuthDiagnostics().length ? (
+                  {!isTauriRuntime() && getRuntimeConfigSync().authMode === "remote" ? (
+                    <a href="/login" className="mt-1 inline-flex rounded px-1 py-1 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2">
+                      Sign in
+                    </a>
+                  ) : formatDesktopAuthDiagnostics().length ? (
                     <div className="mt-1 space-y-0.5 text-[11px] leading-5 text-[color:var(--muted)]">
                       {formatDesktopAuthDiagnostics().map((line) => (
                         <div key={line}>{line}</div>
