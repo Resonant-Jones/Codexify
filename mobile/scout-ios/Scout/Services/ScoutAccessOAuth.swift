@@ -8,8 +8,69 @@ enum ScoutAccessOAuthError: Error {
     case expiredCredential, superseded, randomGenerationFailed
 }
 
+struct ScoutAirAccountConfiguration: Decodable, Equatable {
+    let resource: String
+    let issuer: String
+    let client_id: String
+    let audience: String
+
+    static let current = configured(Bundle.main.infoDictionary ?? [:])
+
+    static func configured(_ values: [String: Any]) -> Self? {
+        guard values["ScoutAirAccountsEnabled"] as? String == "1",
+              let issuer = values["ScoutAirAccessIssuer"] as? String,
+              let url = URL(string: issuer), let host = url.host,
+              host.range(of: #"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$"#, options: .regularExpression) != nil,
+              issuer == "https://" + host,
+              let clientID = values["ScoutAirAccessClientID"] as? String,
+              UUID(uuidString: clientID)?.uuidString.lowercased() == clientID,
+              clientID != ScoutAccessOAuth.clientID,
+              let audience = values["ScoutAirAccessAudience"] as? String,
+              audience.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil,
+              audience != "c8cee0fe30547bc752dcbf295fac2a734657668fe6238df8a782e5e9b7bc1b51" else {
+            return nil
+        }
+        return Self(resource: ScoutServerPreset.air.url.absoluteString, issuer: issuer,
+                    client_id: clientID, audience: audience)
+    }
+
+    static func isAir(_ profile: ScoutEndpointProfile) -> Bool {
+        (try? ScoutAccessOAuth.origin(for: profile)) == ScoutServerPreset.air.url.absoluteString
+    }
+
+    static func applies(to profile: ScoutEndpointProfile) -> Bool {
+        current != nil && profile.authenticationMode == .remoteSession
+            && isAir(profile) && ScoutAccessOAuth.isRootEndpoint(profile)
+    }
+
+    static func configurationRequest(
+        profile: ScoutEndpointProfile, ingress: ScoutAccessOAuth.Credential
+    ) throws -> URLRequest {
+        guard applies(to: profile), ingress.expiresAt > Date() else {
+            throw ScoutAccessOAuthError.unsupportedConnection
+        }
+        var request = URLRequest(url: configurationURL)
+        request.setValue("Bearer " + ingress.accessToken, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        return request
+    }
+
+    private static var configurationURL: URL {
+        ScoutServerPreset.air.url.appendingPathComponent("api/auth/scout/air-configuration")
+            .appending(queryItems: [URLQueryItem(name: "native", value: "1")])
+    }
+
+    static func validateConfiguration(_ data: Data, response: URLResponse) throws {
+        guard let current, let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url == configurationURL,
+              try JSONDecoder().decode(Self.self, from: data) == current else {
+            throw ScoutAccessOAuthError.unsupportedConnection
+        }
+    }
+}
+
 struct ScoutAccessOAuth {
-    static let resource = URL(string: "https://preview.codexify.space")!
+    static let resource = ScoutServerPreset.preview.url
     static let issuer = URL(string: "https://resonant-constructs.cloudflareaccess.com")!
     static let callback = URL(string: "ai.resonantconstructs.codexify.scout://access-callback")!
     // Public registration metadata; no client secret exists.
@@ -30,19 +91,19 @@ struct ScoutAccessOAuth {
 
     static func requireHosted(_ profile: ScoutEndpointProfile) throws {
         guard profile.authenticationMode == .remoteSession,
-              try origin(for: profile) == resource.absoluteString,
-              isRootEndpoint(profile) else {
+              (try? origin(for: profile)) == resource.absoluteString, isRootEndpoint(profile) else {
             throw ScoutAccessOAuthError.unsupportedConnection
         }
     }
 
-    private static func isRootEndpoint(_ profile: ScoutEndpointProfile) -> Bool {
+    static func isRootEndpoint(_ profile: ScoutEndpointProfile) -> Bool {
         let url = URL(string: profile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
         return url?.path.isEmpty == true || url?.path == "/"
     }
 
     static func supportsAccountSignIn(_ profile: ScoutEndpointProfile) -> Bool {
-        (try? origin(for: profile)) == resource.absoluteString && isRootEndpoint(profile)
+        ((try? origin(for: profile)) == resource.absoluteString && isRootEndpoint(profile))
+            || ScoutAirAccountConfiguration.applies(to: profile)
     }
 
     static func hostedProfile(preserving profile: ScoutEndpointProfile?) -> ScoutEndpointProfile {
@@ -52,8 +113,32 @@ struct ScoutAccessOAuth {
             lastConnectedAt: nil, authenticationMode: .remoteSession)
     }
 
+    struct Registration {
+        let resource: URL
+        let clientID: String
+        var issuer: URL = ScoutAccessOAuth.issuer
+
+        var authorizationEndpoint: URL { issuer.appendingPathComponent("cdn-cgi/access/oauth/authorization") }
+        var tokenEndpoint: URL { issuer.appendingPathComponent("cdn-cgi/access/oauth/token") }
+        var revocationEndpoint: URL { issuer.appendingPathComponent("cdn-cgi/access/oauth/revoke") }
+    }
+
+    static func registration(for profile: ScoutEndpointProfile) throws -> Registration {
+        if ScoutAirAccountConfiguration.applies(to: profile), let air = ScoutAirAccountConfiguration.current,
+           let issuer = URL(string: air.issuer) {
+            return Registration(resource: ScoutServerPreset.air.url, clientID: air.client_id, issuer: issuer)
+        }
+        try requireHosted(profile)
+        return previewRegistration
+    }
+
+    private static let previewRegistration = Registration(resource: resource, clientID: clientID)
+
     static func credentialAccount(for profile: ScoutEndpointProfile) throws -> String {
-        let scope = profile.id.uuidString + "|" + (try origin(for: profile))
+        var scope = profile.id.uuidString + "|" + (try origin(for: profile))
+        if ScoutAirAccountConfiguration.applies(to: profile), let air = ScoutAirAccountConfiguration.current {
+            scope += "|" + air.issuer + "|" + air.client_id + "|" + air.audience
+        }
         return "access-oauth." + base64URL(Data(SHA256.hash(data: Data(scope.utf8))))
     }
 
@@ -73,29 +158,46 @@ struct ScoutAccessOAuth {
     struct Attempt {
         private let verifier: String
         private let state: String
+        private let registration: Registration
         private var consumed = false
 
-        init() throws {
-            verifier = try ScoutAccessOAuth.randomValue()
-            state = try ScoutAccessOAuth.randomValue()
+        init(
+            profile: ScoutEndpointProfile,
+            randomValue: () throws -> String = ScoutAccessOAuth.randomValue
+        ) throws {
+            registration = try ScoutAccessOAuth.registration(for: profile)
+            var candidate: String
+            var challenge: String
+            // Cloudflare Access can reject challenges that begin with "-" or "_".
+            repeat {
+                candidate = try randomValue()
+                challenge = Self.codeChallenge(for: candidate)
+            } while challenge.hasPrefix("-") || challenge.hasPrefix("_")
+            verifier = candidate
+            state = try randomValue()
+        }
+
+        private static func codeChallenge(for verifier: String) -> String {
+            base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
         }
 
         // Deterministic input is used only by protocol regression tests.
-        init(verifier: String, state: String) {
+        init(verifier: String, state: String, registration: Registration = ScoutAccessOAuth.previewRegistration) {
+            self.registration = registration
             self.verifier = verifier
             self.state = state
         }
 
         var authorizationURL: URL {
-            var url = URLComponents(url: authorizationEndpoint, resolvingAgainstBaseURL: false)!
+            var url = URLComponents(url: registration.authorizationEndpoint, resolvingAgainstBaseURL: false)!
             url.queryItems = [
                 URLQueryItem(name: "response_type", value: "code"),
-                URLQueryItem(name: "client_id", value: clientID),
+                URLQueryItem(name: "client_id", value: registration.clientID),
                 URLQueryItem(name: "redirect_uri", value: callback.absoluteString),
-                URLQueryItem(name: "resource", value: resource.absoluteString),
+                URLQueryItem(name: "resource", value: registration.resource.absoluteString),
                 URLQueryItem(name: "state", value: state),
                 URLQueryItem(name: "code_challenge_method", value: "S256"),
-                URLQueryItem(name: "code_challenge", value: base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))))
+                URLQueryItem(name: "code_challenge", value: Self.codeChallenge(for: verifier))
             ]
             return url.url!
         }
@@ -115,10 +217,10 @@ struct ScoutAccessOAuth {
             guard value("state") == state else { throw ScoutAccessOAuthError.invalidCallback }
             guard !items.contains(where: { $0.name == "error" }),
                   let code = value("code"), !code.isEmpty else { throw ScoutAccessOAuthError.rejectedAuthorization }
-            return formRequest(url: tokenEndpoint, fields: [
-                "grant_type": "authorization_code", "client_id": clientID,
+            return formRequest(url: registration.tokenEndpoint, fields: [
+                "grant_type": "authorization_code", "client_id": registration.clientID,
                 "redirect_uri": callback.absoluteString, "code": code,
-                "code_verifier": verifier, "resource": resource.absoluteString
+                "code_verifier": verifier, "resource": registration.resource.absoluteString
             ])
         }
     }
@@ -136,13 +238,13 @@ struct ScoutAccessOAuth {
     }
 
     static func refreshRequest(credential: Credential, profile: ScoutEndpointProfile) throws -> URLRequest {
-        try requireHosted(profile)
+        let registration = try registration(for: profile)
         guard let token = credential.refreshToken, !token.isEmpty else {
             throw ScoutAccessOAuthError.expiredCredential
         }
-        var request = formRequest(url: tokenEndpoint, fields: [
-            "grant_type": "refresh_token", "client_id": clientID,
-            "refresh_token": token, "resource": resource.absoluteString
+        var request = formRequest(url: registration.tokenEndpoint, fields: [
+            "grant_type": "refresh_token", "client_id": registration.clientID,
+            "refresh_token": token, "resource": registration.resource.absoluteString
         ])
         request.timeoutInterval = 15
         return request

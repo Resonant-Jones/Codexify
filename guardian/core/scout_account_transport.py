@@ -8,6 +8,7 @@ It does not issue tokens, resolve users, or supply a validation fallback.
 from __future__ import annotations
 
 import os
+import re
 from http.cookies import SimpleCookie
 
 import jwt
@@ -16,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from guardian.core import scout_air
 from guardian.core import scout_qualification as qualification
 
 ACCOUNT_HEADER = b"x-guardian-account-session"
@@ -150,6 +152,10 @@ class ScoutAccountTransportMiddleware:
 
         # Never log header values or exception details: both tokens are sensitive.
         request = Request(scope)
+        if request.url.hostname == scout_air.AIR_HOST:
+            air = scout_air.configuration(AUDIENCE)
+            if air is not None:
+                return await self.air_account(request, receive, send, air)
         accepted = (
             len(account_values) == 1
             and os.getenv("GUARDIAN_EXPOSURE_MODE") == "private_preview"
@@ -260,3 +266,52 @@ class ScoutAccountTransportMiddleware:
             await send(message)
 
         return await self.app(normalized, receive, qualified_send)
+
+    async def air_account(self, request, receive, send, config):
+        try:
+            if not scout_air.account_route(request.method, request.url.path):
+                raise HTTPException(400, "Air account transport rejected")
+            scout_air.require_native_shape(request, config, with_account=True)
+            await scout_air.require_access(request, config)
+            token = request.headers[scout_air.ACCOUNT_HEADER]
+            if not re.fullmatch(r"[!-~]{1,8192}", token):
+                raise HTTPException(400, "Air account transport rejected")
+            subject = await run_in_threadpool(scout_air.native_account, token, config)
+        except HTTPException as exc:
+            response = JSONResponse(
+                {"detail": exc.detail},
+                status_code=exc.status_code,
+                headers={**scout_air.SAFE_HEADERS, **(exc.headers or {})},
+            )
+            return await response(request.scope, receive, send)
+
+        # Keep canonical route mounting and exposure gates in the request path.
+        # Downstream sees the scoped principal and a store key, never the bearer.
+        scope = dict(request.scope)
+        scope["state"] = {
+            **scope.get("state", {}),
+            "scout_air_principal": scout_air.AirNativePrincipal(
+                subject, scout_air.air_session_key(token)
+            ),
+        }
+        scope["headers"] = [
+            (name, value)
+            for name, value in scope["headers"]
+            if name.lower()
+            not in {ACCOUNT_HEADER, b"authorization", b"cf-access-jwt-assertion"}
+        ]
+
+        async def private_send(message):
+            if message["type"] == "http.response.start":
+                message = {
+                    **message,
+                    "headers": [
+                        (name, value)
+                        for name, value in message.get("headers", [])
+                        if name.lower() != b"cache-control"
+                    ]
+                    + [(b"cache-control", b"no-store")],
+                }
+            await send(message)
+
+        return await self.app(scope, receive, private_send)

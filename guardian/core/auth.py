@@ -213,6 +213,7 @@ def issue_session_token(
     ttl_seconds: int = 24 * 3600,
     *,
     purpose: str,
+    signing_key: bytes | None = None,
 ) -> tuple[str, int]:
     """
     Issue an HMAC-signed opaque session token.
@@ -237,7 +238,11 @@ def issue_session_token(
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
-    sig = hmac.new(_session_secret(), payload, hashlib.sha256).digest()
+    sig = hmac.new(
+        signing_key if signing_key is not None else _session_secret(),
+        payload,
+        hashlib.sha256,
+    ).digest()
     packed = ".".join(
         (
             base64.urlsafe_b64encode(payload).decode("ascii").rstrip("="),
@@ -247,7 +252,9 @@ def issue_session_token(
     return packed, exp
 
 
-def _verified_session_token_claims(token: str) -> dict[str, Any] | None:
+def _verified_session_token_claims(
+    token: str, *, signing_key: bytes | None = None
+) -> dict[str, Any] | None:
     """Return structurally valid claims from a signed current-format token."""
     try:
         packed = (token or "").strip()
@@ -267,7 +274,9 @@ def _verified_session_token_claims(token: str) -> dict[str, Any] | None:
         if payload is None or signature is None:
             return None
         expected_signature = hmac.new(
-            _session_secret(), payload, hashlib.sha256
+            signing_key if signing_key is not None else _session_secret(),
+            payload,
+            hashlib.sha256,
         ).digest()
         if not hmac.compare_digest(signature, expected_signature):
             return None

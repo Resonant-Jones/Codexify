@@ -6,17 +6,21 @@ struct ScoutAccountHandoffAttempt {
     private let state: String
     private var consumed = false
     let qualificationID: UUID?
+    let resource: URL
 
-    init(qualificationID: UUID? = nil) throws {
+    init(qualificationID: UUID? = nil, resource: URL = ScoutAccessOAuth.resource) throws {
         verifier = try ScoutAccessOAuth.randomValue(); state = try ScoutAccessOAuth.randomValue()
         self.qualificationID = qualificationID
+        self.resource = resource
     }
-    init(verifier: String, state: String, qualificationID: UUID? = nil) {
+    init(verifier: String, state: String, qualificationID: UUID? = nil,
+         resource: URL = ScoutAccessOAuth.resource) {
         self.verifier = verifier; self.state = state; self.qualificationID = qualificationID
+        self.resource = resource
     }
 
     var browserURL: URL {
-        var url = URLComponents(url: ScoutAccessOAuth.resource.appendingPathComponent("login"), resolvingAgainstBaseURL: false)!
+        var url = URLComponents(url: resource.appendingPathComponent("login"), resolvingAgainstBaseURL: false)!
         url.queryItems = [URLQueryItem(name: "scout_state", value: state), URLQueryItem(name: "scout_challenge",
             value: ScoutAccessOAuth.base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))))]
         if let qualificationID { url.queryItems!.append(URLQueryItem(name: "scout_attempt", value: qualificationID.uuidString.lowercased())) }
@@ -40,7 +44,7 @@ struct ScoutAccountHandoffAttempt {
               code.count == 43, code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
             throw ScoutAccessOAuthError.invalidCallback
         }
-        var request = URLRequest(url: ScoutAccessOAuth.resource.appendingPathComponent("api/auth/scout/exchange"))
+        var request = URLRequest(url: resource.appendingPathComponent("api/auth/scout/exchange"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -190,6 +194,10 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
 
     func signIn(profile: ScoutEndpointProfile) async {
         guard !isWorking else { return }
+        if ScoutAirAccountConfiguration.applies(to: profile) {
+            await signInAir(profile: profile)
+            return
+        }
         let identity = UUID(); operation = identity; isWorking = true
         var stage = ScoutAuthenticationQualification.Stage.ingress
         defer {
@@ -300,6 +308,63 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
         }
     }
 
+    private func signInAir(profile: ScoutEndpointProfile) async {
+        let identity = UUID()
+        operation = identity
+        qualification = nil
+        isWorking = true
+        message = "Checking this Air connection."
+        defer { if operation == identity { isWorking = false; browser = nil } }
+        let generation = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
+        func checkCurrent() throws {
+            guard operation == identity,
+                  UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == generation else {
+                throw ScoutAccessOAuthError.superseded
+            }
+        }
+        do {
+            let ingress = try await ScoutIngressRenewal.shared.credential(for: profile)
+            try checkCurrent()
+            let configuration = try ScoutAirAccountConfiguration.configurationRequest(profile: profile, ingress: ingress)
+            let (configData, configResponse) = try await URLSession.scoutAuthenticated.data(for: configuration)
+            try checkCurrent()
+            try ScoutAirAccountConfiguration.validateConfiguration(configData, response: configResponse)
+
+            var attempt = try ScoutAccountHandoffAttempt(resource: ScoutServerPreset.air.url)
+            message = "Sign in to your Air account, then choose Continue to Scout."
+            let callback = try await authorize(attempt.browserURL) {}
+            try checkCurrent()
+            let renewed = try await ScoutIngressRenewal.shared.credential(for: profile)
+            try checkCurrent()
+            let request = try attempt.exchangeRequest(callback: callback, ingress: renewed)
+            let (data, response) = try await URLSession.scoutAuthenticated.data(for: request)
+            try checkCurrent()
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url == request.url,
+                  http.value(forHTTPHeaderField: "X-Scout-Native-Session-Issued") == "true" else {
+                throw ScoutAccessOAuthError.invalidResponse
+            }
+            let account = try ScoutAccountHandoffAttempt.decode(data, profile: profile)
+            var probe = URLRequest(url: ScoutServerPreset.air.url.appendingPathComponent("api/chat/threads"))
+            probe.timeoutInterval = 10
+            try ScoutRequestAuthentication.apply(to: &probe, endpoint: profile, apiKey: nil,
+                                                 accountSession: account, ingress: renewed)
+            try checkCurrent()
+            let (threads, protected) = try await URLSession.scoutAuthenticated.data(for: probe)
+            try checkCurrent()
+            guard let read = protected as? HTTPURLResponse, read.url == probe.url, read.statusCode == 200,
+                  try JSONDecoder().decode(ScoutChatThreadsResponse.self, from: threads).threads != nil else {
+                throw ScoutAccessOAuthError.invalidResponse
+            }
+            try store.save(account, for: profile)
+            accountFingerprint = fingerprint(account)
+            message = "Signed in to Air. Protected thread read succeeded."
+        } catch {
+            guard operation == identity else { return }
+            message = "Air account sign-in did not finish. Check this connection and try again."
+        }
+    }
+
     private func qualifyProtectedRead(profile: ScoutEndpointProfile, identity: UUID) async {
         do {
             _ = try await ScoutIngressRenewal.shared.credential(for: profile)
@@ -362,10 +427,25 @@ final class ScoutAccountSignIn: NSObject, ObservableObject, ASWebAuthenticationP
             var request = URLRequest(url: base.appendingPathComponent("api/auth/logout"))
             request.httpMethod = "POST"
             // Remove local authority even if ingress/session expiry prevents revocation.
-            let preparation = Result { try ScoutRequestAuthentication.apply(to: &request, endpoint: profile, apiKey: nil) }
-            try store.delete(for: profile)
+            if ScoutAirAccountConfiguration.applies(to: profile) {
+                guard let account = try store.load(for: profile) else {
+                    throw ScoutRequestAuthenticationError.sessionRequired
+                }
+                do {
+                    try await ScoutRequestAuthentication.prepare(to: &request, endpoint: profile, apiKey: nil)
+                    guard operation == identity else { return }
+                    guard try store.delete(for: profile, ifMatching: account.token) else { return }
+                } catch {
+                    try store.delete(for: profile, ifMatching: account.token)
+                    throw error
+                }
+            } else {
+                let preparation = Result { try ScoutRequestAuthentication.apply(to: &request, endpoint: profile, apiKey: nil) }
+                try store.delete(for: profile)
+                accountFingerprint = nil
+                try preparation.get()
+            }
             accountFingerprint = nil
-            try preparation.get()
             let (_, response) = try await URLSession.scoutAuthenticated.data(for: request)
             guard operation == identity else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
