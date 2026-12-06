@@ -9,6 +9,7 @@ import requests
 from fastapi import HTTPException
 
 import guardian.core.ai_router as ai_router
+import guardian.core.media_signing as media_signing
 import guardian.core.provider_registry as provider_registry
 import guardian.core.supported_profile as supported_profile
 from guardian.core.ai_router import (
@@ -108,6 +109,20 @@ def test_storage_image_loading_requires_media_signature(
     monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path))
     monkeypatch.setenv("GUARDIAN_MEDIA_URL_SECRET", "test-media-secret")
     assert ai_router._encode_image_url_to_base64(f"/media/image.png{signature}") is None
+
+
+def test_storage_image_loading_rejects_expired_media_signature(
+    monkeypatch, tmp_path
+):
+    (tmp_path / "image.png").write_bytes(b"private image")
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path))
+    monkeypatch.setenv("GUARDIAN_MEDIA_URL_SECRET", "test-media-secret")
+    monkeypatch.setattr(media_signing.time, "time", lambda: 2_000_000_000)
+    signed_url = sign_media_url("/media/image.png")
+
+    monkeypatch.setattr(media_signing.time, "time", lambda: 2_000_000_900)
+
+    assert ai_router._encode_image_url_to_base64(signed_url) is None
 
 
 @pytest.mark.parametrize("path", ["documents/private.pdf", "images/document-link.png"])
