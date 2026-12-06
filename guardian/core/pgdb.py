@@ -31,6 +31,7 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from guardian.core.chat_persona_attribution import corroborate_queue_selection
 from guardian.core.db import (
     MERGE_MESSAGE_METADATA_SQL,
     NATIVE_ASSISTANT_ORIGIN_CUSTODY,
@@ -79,7 +80,7 @@ from guardian.protocol_tokens import (
     ProjectMemoryPolicyMode,
 )
 from guardian.services.openai_account_import import AccountImportError
-from guardian.tasks.types import ChatCompletionTask
+from guardian.tasks.types import ChatCompletionTask, PersonaSelectionSnapshot
 
 from .chat_db import ChatDB, validate_message_provenance
 from .chat_postgres_deadline import (
@@ -2074,6 +2075,7 @@ class PgDB(ChatDB):
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
         native_creation: _NativeMessageCreation | None = None,
+        persona_execution_witness: str | None = None,
         imported_creation: ImportedOriginAssertion | None = None,
         event_at: str | None = None,
     ) -> int:
@@ -2112,6 +2114,9 @@ class PgDB(ChatDB):
         if native_creation is not None and native_creation.custody is not None:
             columns.append("native_origin_custody")
             values.append(native_creation.custody)
+        if persona_execution_witness is not None:
+            columns.append("persona_execution_witness")
+            values.append(persona_execution_witness)
         if imported_creation is not None:
             columns.append(IMPORTED_CUSTODY_FIELD)
             values.append(OPENAI_SAVED_SOURCE_CUSTODY)
@@ -2204,6 +2209,7 @@ class PgDB(ChatDB):
         hosted_room_participant_id: str | None = None,
         sender_display_name_snapshot: str | None = None,
         extra_meta: dict[str, Any] | None = None,
+        observed_persona: PersonaSelectionSnapshot | None = None,
         require_existing_attempt: bool = False,
         hosted_task: ChatCompletionTask | None = None,
     ) -> tuple[int, bool]:
@@ -2348,6 +2354,22 @@ class PgDB(ChatDB):
                         build_native_origin_assertion(), NATIVE_ASSISTANT_ORIGIN_CUSTODY
                     )
 
+            witness = None
+            if observed_persona is not None:
+                if attempt is None:
+                    raise ValueError("Observed Persona lacks an exact attempt")
+                if creation is not None and attempt["accepted_account_id"] is not None:
+                    with self._connect() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT accepted_persona_attribution, accepted_account_id "
+                            "FROM chat_completion_attempts WHERE request_id = %s",
+                            (request_id,),
+                        )
+                        custody = cur.fetchone()
+                    if corroborate_queue_selection(custody, observed_persona) is None:
+                        raise ValueError("Observed Persona lacks admission evidence")
+                    witness = "v1:" + request_id
+
             message_id = self._insert_message(
                 thread_id,
                 "assistant",
@@ -2356,6 +2378,7 @@ class PgDB(ChatDB):
                 hosted_room_participant_id=hosted_room_participant_id,
                 sender_display_name_snapshot=sender_display_name_snapshot,
                 extra_meta=extra_meta,
+                **({"persona_execution_witness": witness} if witness else {}),
                 native_creation=creation,
             )
             if attempt is None:
