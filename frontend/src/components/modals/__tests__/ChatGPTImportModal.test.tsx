@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const coordinator = vi.hoisted(() => {
   const idle = {
@@ -57,6 +57,10 @@ import {
   ChatGPTImportModal,
   enumerateOpenAIExportDrop,
 } from "@/components/modals/ChatGPTImportModal";
+
+import { __resetAuthStateForTests, __setAuthStateForTests, getAuthState } from "@/lib/authState";
+import { initRuntimeConfig } from "@/lib/runtimeConfig";
+import { ACCOUNT_AUTH_FAILURE_CODES, ACCOUNT_AUTH_FAILURE_HEADER } from "@/contracts/runtimeTokens";
 
 const queuedJob = {
   job_id: "job-12345678",
@@ -142,6 +146,108 @@ describe("ChatGPTImportModal account export intake", () => {
       { id: "saved-pro-id", label: "Saved Pro" },
     ]);
     apiMocks.createSource.mockReset();
+  });
+
+  describe("remote WebUI sign-in recovery", () => {
+    beforeEach(async () => {
+      vi.stubEnv("GUARDIAN_AUTH_MODE", "remote");
+      await initRuntimeConfig({ force: true });
+      __resetAuthStateForTests();
+    });
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await initRuntimeConfig({ force: true });
+      __resetAuthStateForTests();
+    });
+
+    const signIn = () => screen.getByRole("link", { name: "Sign in" });
+
+    it("waits for auth, then offers a keyboard reachable sign-in without requesting sources", async () => {
+      const user = userEvent.setup();
+      const { container } = render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
+      expect(screen.getByText("Checking your session…")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+      expect(apiMocks.listSources).not.toHaveBeenCalled();
+
+      act(() => __setAuthStateForTests({ ready: true, status: "unauthenticated" }));
+      expect(signIn()).toHaveAttribute("href", "/login");
+      signIn().focus();
+      expect(signIn()).toHaveFocus();
+      expect(screen.getByText("Sign in to load your saved OpenAI import sources.")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Refresh sources" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
+      await user.click(screen.getByRole("radio", { name: /Anthropic/ }));
+      expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
+      fireEvent.drop(container.querySelector('section[aria-labelledby]')!, {
+        dataTransfer: { items: [], files: [new File(["{}"], "synthetic.zip")] },
+      });
+      expect(coordinator.start).not.toHaveBeenCalled();
+      expect(apiMocks.listSources).not.toHaveBeenCalled();
+    });
+
+    it("treats a valid empty list as a successful first-time import state", async () => {
+      act(() => __setAuthStateForTests({ ready: true, status: "authenticated", token: "fixture-session" }));
+      apiMocks.listSources.mockResolvedValue([]);
+      const user = userEvent.setup();
+      render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
+      await user.type(await screen.findByRole("textbox", { name: "New source name" }), "Synthetic");
+      expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    });
+
+    it.each([401, 403, 503])("offers retry for an unmarked %s without clearing the session", async (status) => {
+      const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
+      actual.setAuthToken("fixture-session");
+      const adapter = actual.default.defaults.adapter;
+      actual.default.defaults.adapter = async (config) => {
+        throw { config, response: { status, headers: {}, data: {} } };
+      };
+      apiMocks.listSources.mockImplementation(actual.listOpenAIImportSources);
+      try {
+        render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
+        expect(await screen.findByRole("button", { name: "Refresh sources" })).toBeVisible();
+        expect(getAuthState().status).toBe("authenticated");
+        expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+      } finally {
+        actual.default.defaults.adapter = adapter;
+        actual.setAuthToken(null);
+      }
+    });
+
+    it("uses the real marked-401 interceptor and ignores an older list after expiry", async () => {
+      const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
+      actual.setAuthToken("fixture-session");
+      const adapter = actual.default.defaults.adapter;
+      actual.default.defaults.adapter = async (config) => {
+        throw { config, response: {
+          status: 401,
+          headers: { [ACCOUNT_AUTH_FAILURE_HEADER.toLowerCase()]: ACCOUNT_AUTH_FAILURE_CODES.SESSION_INVALID },
+          data: {},
+        } };
+      };
+      let resolveOld!: (items: { id: string; label: string }[]) => void;
+      apiMocks.listSources.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+      const user = userEvent.setup();
+      try {
+        render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
+        await waitFor(() => expect(apiMocks.listSources).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole("radio", { name: /Anthropic/ }));
+        apiMocks.listSources.mockImplementation(actual.listOpenAIImportSources);
+        await user.click(screen.getByRole("radio", { name: /ChatGPT/ }));
+        expect(await screen.findByRole("link", { name: "Sign in" })).toBeVisible();
+        expect(getAuthState().status).toBe("unauthenticated");
+        await act(async () => resolveOld([{ id: "stale", label: "Stale source" }]));
+        expect(screen.queryByText("Stale source")).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Refresh sources" })).not.toBeInTheDocument();
+        expect(coordinator.start).not.toHaveBeenCalled();
+      } finally {
+        actual.default.defaults.adapter = adapter;
+        actual.setAuthToken(null);
+      }
+    });
   });
 
   it("preserves the receiving job when Choose File reselects the original ZIP", () => {

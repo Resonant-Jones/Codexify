@@ -1055,7 +1055,14 @@ export async function listOpenAIImportSources(signal?: AbortSignal): Promise<Ope
     `${ACCOUNT_IMPORT_BASE_PATH}/sources`,
     { ...ACCOUNT_IMPORT_REQUEST_CONFIG, signal }
   );
-  return response.data.sources;
+  const sources = response.data?.sources;
+  if (!Array.isArray(sources) || sources.some((source) =>
+    !source || typeof source.id !== "string" || !source.id.trim() ||
+    typeof source.label !== "string" || !source.label.trim()
+  )) {
+    throw new Error("Invalid OpenAI import source list response.");
+  }
+  return sources;
 }
 
 export async function createOpenAIImportSource(label: string, signal?: AbortSignal): Promise<OpenAIImportSource> {
