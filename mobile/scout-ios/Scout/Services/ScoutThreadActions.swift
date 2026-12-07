@@ -165,6 +165,16 @@ struct ScoutThreadActionContext {
     }
 }
 
+extension ScoutDockPreferences {
+    static let standard = Self {
+        let generationKey = "scout.accountSessionGeneration"
+        let generation = UserDefaults.standard.integer(forKey: generationKey)
+        guard let context = try? ScoutThreadActionContext.selected(),
+              generation == UserDefaults.standard.integer(forKey: generationKey) else { return nil }
+        return Selection(scope: context.scope, accountGeneration: generation)
+    }
+}
+
 // Shared thread services plus selection checks; no App Intents, HTTP or auth implementation here.
 struct ScoutThreadActions {
     let current: () throws -> ScoutThreadActionContext

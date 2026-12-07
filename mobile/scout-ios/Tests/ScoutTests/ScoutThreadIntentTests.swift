@@ -124,6 +124,42 @@ final class ScoutThreadIntentTests: XCTestCase {
         XCTAssertEqual(selected.scope, try context(profile("https://PERSONAL.example:443/vault/", id: p.id)).scope)
     }
 
+    func testDockPreferencesKeepAccountsAndConnectionsIsolated() throws {
+        let suiteName = "ScoutThreadIntentTests.dock." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let endpoint = profile(mode: .remoteSession)
+        var selected = try remote(endpoint, user: "account-a")
+        let preferences = ScoutDockPreferences(defaults: defaults) {
+            .init(scope: selected.scope, accountGeneration: 1)
+        }
+        XCTAssertTrue(preferences.save([.projects], from: preferences.load()))
+
+        selected = try remote(endpoint, user: "account-b")
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        XCTAssertTrue(preferences.save([.library], from: preferences.load()))
+
+        for other in [profile(endpoint.baseURL, mode: .remoteSession),
+                      profile("https://other.example/vault", id: endpoint.id, mode: .remoteSession),
+                      profile("https://personal.example/other", id: endpoint.id, mode: .remoteSession)] {
+            selected = try remote(other, user: "account-a")
+            XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        }
+
+        let local = profile(endpoint.baseURL, id: endpoint.id)
+        selected = try context(local)
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        XCTAssertTrue(preferences.save([], from: preferences.load()))
+        selected = try context(local, key: "replacement-fixture-key")
+        XCTAssertEqual(preferences.load().order, [])
+
+        selected = try remote(endpoint, user: "account-a", token: "replacement-account")
+        XCTAssertEqual(preferences.load().order, [.projects])
+        selected = try remote(endpoint, user: "account-b")
+        XCTAssertEqual(preferences.load().order, [.library])
+    }
+
     func testWrongScopeAndMalformedReferenceFailBeforeDispatch() async throws {
         let selected = try context()
         for id in [try context().reference(id: 7, title: nil).id, selected.reference(id: 0, title: nil).id,

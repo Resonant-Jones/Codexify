@@ -21,6 +21,7 @@ let package = Package(
             ],
             sources: [
                 "Models/ScoutAppRoute.swift",
+                "Models/ScoutDockShortcut.swift",
                 "Models/ScoutPushWatch.swift",
                 "Models/ScoutSidebarGesture.swift",
                 "Models/ScoutEndpointProfile.swift",
@@ -31,6 +32,7 @@ let package = Package(
                 "Models/ScoutChatMessageSummary.swift",
                 "Models/ScoutChatPhoto.swift",
                 "Services/ScoutConversationState.swift",
+                "Services/ScoutDockPreferences.swift",
                 "Services/ScoutComposerFlow.swift",
                 "Services/ScoutGenerativeUI.swift",
                 "Services/ScoutOpenUI.swift",

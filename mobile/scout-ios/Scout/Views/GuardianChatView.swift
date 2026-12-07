@@ -25,10 +25,8 @@ struct GuardianChatView: View {
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
     @FocusState private var searchFocused: Bool
     @State private var selectedThread: ThreadNav?
-    @State private var selectedRoute: ScoutAppRoute = .guardian
-    @State private var visitedRoutes: Set<ScoutAppRoute> = [.guardian]
+    @State private var navigation = ScoutNavigationState()
     @State private var navigationPath = NavigationPath()
-    @State private var isSidebarOpen = false
     @State private var isNavigationExpanded = false
     @AccessibilityFocusState private var historyButtonFocused: Bool
     @AccessibilityFocusState private var sidebarCloseFocused: Bool
@@ -43,7 +41,6 @@ struct GuardianChatView: View {
     @State private var threads: [ScoutChatThreadSummary]?
     @State private var projects: [ScoutProject]?
     @State private var selectedProjectID: Int?
-    @State private var sidebarTab = 0
     @State private var searchText = ""
     @State private var source = "all"
     @State private var projectsError: String?
@@ -96,10 +93,10 @@ struct GuardianChatView: View {
                             }
                         }
                 }
-                .allowsHitTesting(!isSidebarOpen)
-                .accessibilityHidden(isSidebarOpen)
+                .allowsHitTesting(!navigation.isSidebarOpen)
+                .accessibilityHidden(navigation.isSidebarOpen)
 
-                if isSidebarOpen {
+                if navigation.isSidebarOpen {
                     Color.black.opacity(0.4)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
@@ -142,7 +139,7 @@ struct GuardianChatView: View {
         .onReceive(NotificationCenter.default.publisher(for: ScoutThreadRenamedNotification)) { _ in
             Task { await loadThreads() }
         }
-        .onChange(of: sidebarTab) { _, _ in searchText = "" }
+        .onChange(of: navigation.sidebarTab) { _, _ in searchText = "" }
         .alert("Unable to Open Shortcut", isPresented: Binding(
             get: { shortcutError != nil }, set: { if !$0 { shortcutError = nil } }
         )) {
@@ -155,25 +152,25 @@ struct GuardianChatView: View {
     private var workspaceContent: some View {
         ZStack {
             routeLayer(.guardian) { conversationPane }
-            if visitedRoutes.contains(.feed) {
+            if navigation.visitedRoutes.contains(.feed) {
                 routeLayer(.feed) { ActivityStreamView() }
             }
-            if visitedRoutes.contains(.library) {
-                routeLayer(.library) { ArtifactsView(isActive: selectedRoute == .library) }
+            if navigation.visitedRoutes.contains(.library) {
+                routeLayer(.library) { ArtifactsView(isActive: navigation.selectedRoute == .library) }
             }
-            if visitedRoutes.contains(.spaces) {
+            if navigation.visitedRoutes.contains(.spaces) {
                 routeLayer(.spaces) { SpacesView() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle(selectedRoute == .guardian ? "" : selectedRoute.title)
+        .navigationTitle(navigation.selectedRoute == .guardian ? "" : navigation.selectedRoute.title)
     }
 
     private func routeLayer<Content: View>(_ route: ScoutAppRoute, @ViewBuilder content: () -> Content) -> some View {
         content()
-            .opacity(selectedRoute == route ? 1 : 0)
-            .allowsHitTesting(selectedRoute == route)
-            .accessibilityHidden(selectedRoute != route)
+            .opacity(navigation.selectedRoute == route ? 1 : 0)
+            .allowsHitTesting(navigation.selectedRoute == route)
+            .accessibilityHidden(navigation.selectedRoute != route)
     }
 
     private var airReadOnly: Bool {
@@ -195,7 +192,7 @@ struct GuardianChatView: View {
                 .id(selectedDraftID)
         } else if let thread = selectedThread {
             ThreadMessagesView(threadId: thread.id, threadTitle: thread.title, conversation: conversation,
-                               composer: composer, isActive: selectedRoute == .guardian, airReadOnly: airReadOnly)
+                               composer: composer, isActive: navigation.selectedRoute == .guardian, airReadOnly: airReadOnly)
                 .id(thread.id)
         } else {
             ContentUnavailableView {
@@ -234,7 +231,7 @@ struct GuardianChatView: View {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        TextField(sidebarTab == 0 ? "Search threads…" : "Search projects…", text: $searchText)
+                        TextField(navigation.sidebarTab == .threads ? "Search threads…" : "Search projects…", text: $searchText)
                             .textFieldStyle(.plain)
                             .autocorrectionDisabled()
                             .focused($searchFocused)
@@ -243,7 +240,7 @@ struct GuardianChatView: View {
                     .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     .background(Color(uiColor: .secondarySystemBackground), in: searchShape)
                     .overlay(searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color(uiColor: .separator)))
-                    if !storedProfileData.isEmpty || sidebarTab == 0 {
+                    if !storedProfileData.isEmpty || navigation.sidebarTab == .threads {
                         HStack(spacing: ScoutVisualStyle.inset / 2) {
                             if !storedProfileData.isEmpty && !airReadOnly {
                                 Button("New Thread", systemImage: "square.and.pencil") {
@@ -253,7 +250,7 @@ struct GuardianChatView: View {
                                 .disabled(projects == nil || isLoading)
                             }
 
-                            if sidebarTab == 0 {
+                            if navigation.sidebarTab == .threads {
                                 sidebarProjectMenu
                             } else {
                                 Spacer(minLength: 0)
@@ -270,7 +267,7 @@ struct GuardianChatView: View {
                         .buttonStyle(.borderless)
                         .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     }
-                    if sidebarTab == 0 {
+                    if navigation.sidebarTab == .threads {
                         sourceFilter
                     }
                     if isLoading { ProgressView("Loading sidebar…") }
@@ -279,7 +276,7 @@ struct GuardianChatView: View {
                     if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                     if storedProfileData.isEmpty {
                         Text("Set up a connection in Settings to load conversations.").font(.subheadline).foregroundStyle(.secondary)
-                    } else if sidebarTab == 0, let threads {
+                    } else if navigation.sidebarTab == .threads, let threads {
                         let visible =
                             projects == nil
                             ? ScoutSidebarThreadFilter.withoutProjects(threads, source: source, searchText: searchText)
@@ -301,14 +298,16 @@ struct GuardianChatView: View {
                                 }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
                             }
                         }
-                    } else if sidebarTab == 1 {
+                    } else if navigation.sidebarTab == .projects {
                         if let projects {
                             let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
                             let visible = projects.filter { $0.archived_at == nil && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
                             if visible.isEmpty && !isLoading { Text("No matching projects.").foregroundStyle(.secondary) }
                             ForEach(visible) { project in
                                 Button {
-                                    selectProject(project.id); searchText = ""; sidebarTab = 0
+                                    selectProject(project.id)
+                                    searchText = ""
+                                    navigation.sidebarTab = .threads
                                 } label: {
                                     HStack {
                                         Label(project.name, systemImage: "folder"); Spacer(); if project.id == selectedProjectID { Image(systemName: "checkmark") }
@@ -370,18 +369,17 @@ struct GuardianChatView: View {
     private var sidebarNavigation: some View {
         VStack(alignment: .leading, spacing: ScoutVisualStyle.inset / 2) {
             ForEach(ScoutAppRoute.allCases) { route in
+                let action = ScoutNavigationAction.route(route)
+                let selected = navigation.activeAction == action
                 Button {
-                    visitedRoutes.insert(route)
-                    if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-                    selectedRoute = route
-                    closeSidebar()
+                    activateNavigation(action)
                 } label: {
                     Text(route.title)
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
                         .padding(.horizontal, ScoutVisualStyle.inset)
                         .background {
-                            if selectedRoute == route {
+                            if selected {
                                 RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
                                     .fill(accentTheme.tint.opacity(0.24))
                             }
@@ -389,7 +387,7 @@ struct GuardianChatView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selectedRoute == route ? .isSelected : [])
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Divider()
             Button("Settings") {
@@ -409,8 +407,12 @@ struct GuardianChatView: View {
             ? AnyLayout(VStackLayout(spacing: 2))
             : AnyLayout(HStackLayout(spacing: 2))
         return layout {
-            sidebarTabButton("Threads", value: 0)
-            sidebarTabButton("Projects", value: 1)
+            sidebarTabButton("Threads", tab: .threads) {
+                navigation.sidebarTab = .threads
+            }
+            sidebarTabButton(ScoutDockShortcut.projects.title, tab: .projects) {
+                activateNavigation(ScoutDockShortcut.projects.action)
+            }
         }
         .padding(2)
         .background(
@@ -498,9 +500,13 @@ struct GuardianChatView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func sidebarTabButton(_ title: String, value: Int) -> some View {
-        let selected = sidebarTab == value
-        return Button(title) { sidebarTab = value }
+    private func sidebarTabButton(
+        _ title: String,
+        tab: ScoutNavigationState.SidebarTab,
+        action: @escaping () -> Void
+    ) -> some View {
+        let selected = navigation.sidebarTab == tab
+        return Button(title, action: action)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(selected ? accentTheme.textOnTint : Color.primary)
             .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
@@ -516,7 +522,7 @@ struct GuardianChatView: View {
         DragGesture(minimumDistance: ScoutVisualStyle.inset)
             .onEnded { gesture in
                 let movement = gesture.translation
-                if ScoutSidebarGesture.opens(isOpen: isSidebarOpen, startX: gesture.startLocation.x,
+                if ScoutSidebarGesture.opens(isOpen: navigation.isSidebarOpen, startX: gesture.startLocation.x,
                                              horizontal: movement.width, vertical: movement.height,
                                              edgeWidth: ScoutVisualStyle.inset * 2,
                                              minimumDistance: ScoutVisualStyle.controlMinimum) {
@@ -537,13 +543,21 @@ struct GuardianChatView: View {
     }
 
     private func openSidebar() {
-        isSidebarOpen = true
+        navigation.isSidebarOpen = true
     }
 
     private func closeSidebar() {
-        isSidebarOpen = false
+        navigation.isSidebarOpen = false
         searchFocused = false
         historyButtonFocused = true
+    }
+
+    private func activateNavigation(_ action: ScoutNavigationAction) {
+        if case .route = action {
+            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+            if navigation.isSidebarOpen { closeSidebar() }
+        }
+        navigation.activate(action)
     }
 
     private func handleShortcut() {
@@ -590,15 +604,12 @@ struct GuardianChatView: View {
             if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
             selectProject(project.project.id)
             shortcutProjectName = project.project.name
-            selectedRoute = .guardian
-            sidebarTab = 0
+            navigation.selectedRoute = .guardian
+            navigation.sidebarTab = .threads
             searchText = ""
             openSidebar()
         case .library(let reference):
-            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
-            visitedRoutes.insert(.library)
-            selectedRoute = .library
-            if isSidebarOpen { closeSidebar() }
+            activateNavigation(.route(.library))
             shortcutLibraryItem = reference
         case .draft(let text, let thread, let project):
             guard !airReadOnly else {
@@ -631,8 +642,8 @@ struct GuardianChatView: View {
             }
             selectedThread = ThreadNav(id: id, title: title)
         }
-        selectedRoute = .guardian
-        if isSidebarOpen { closeSidebar() }
+        navigation.selectedRoute = .guardian
+        if navigation.isSidebarOpen { closeSidebar() }
     }
 
     private func startNewThread() {
@@ -646,8 +657,8 @@ struct GuardianChatView: View {
             shortcutProjectName = nil
             isNewThread = true
         }
-        selectedRoute = .guardian
-        if isSidebarOpen { closeSidebar() }
+        navigation.selectedRoute = .guardian
+        if navigation.isSidebarOpen { closeSidebar() }
     }
 
     private func selectProject(_ id: Int?) {
@@ -736,7 +747,9 @@ struct GuardianChatView: View {
         if let project = result.projects?.first {
             showNewProject = false; newProjectName = ""
             projects = (projects ?? []).filter { $0.id != project.id } + [project]
-            selectProject(project.id); sidebarTab = 0; searchText = ""
+            selectProject(project.id)
+            navigation.sidebarTab = .threads
+            searchText = ""
             await loadThreads()
         } else { projectCreateError = result.message }
     }
