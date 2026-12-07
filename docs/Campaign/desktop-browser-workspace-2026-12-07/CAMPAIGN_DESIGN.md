@@ -1,7 +1,7 @@
 # Desktop Browser Workspace campaign design
 
 **Campaign:** `2026-12-07::desktop_browser_workspace::001` (proposed planning identifier, not a Runner-issued run or audit ID)
-**Status:** Human review requested; no implementation or execution authorized by this packet.
+**Status:** Design reviewed and accepted on 2026-12-07; campaign baseline frozen for execution planning. Changes require review. Acceptance does not authorize B00-A execution, implementation, distribution or release.
 **Evidence baseline:** repository `e8a7ec508`, inspected 2026-12-07; live environment and artifacts must be rechecked at execution.
 **Objective:** complete a bounded, human-operated, macOS Codexify Desktop Browser Workspace, including deliberate Guardian context transfer, and establish its precise internal qualification posture. External distribution is a separately gated follow-on.
 
@@ -72,7 +72,7 @@ flowchart LR
   GUARD -->|separately authorized scoped conversation context| CHAT[Selected Guardian conversation]
 ```
 
-The target drawing states responsibilities, not a chosen compositor or proof of shipping. A managed native window may qualify lifecycle and context transfer as an intermediate surface. It is not automatically the final integrated workspace. A feasibility gate must test cross-process composition, focus, resize, z-order, occlusion, Spaces/fullscreen, accessibility, crash containment, shutdown and credential isolation. If the intended workspace cannot be achieved within ADR-054, stop and present alternatives for human architectural decision. Do not load arbitrary sites in the privileged Tauri renderer or silently substitute an engine.
+The target drawing states responsibilities, not a chosen compositor or proof of shipping. A managed native window may qualify lifecycle and context transfer as an intermediate surface. It is not automatically the final integrated workspace. A feasibility gate must test cross-process composition, focus, resize, z-order, occlusion, Spaces/fullscreen, accessibility, crash containment, shutdown and credential isolation. If a topology-compliant integrated workspace proves impractical, stop and present alternatives for a deliberate human product and architectural decision; do not default to brittle window positioning as simulated docking. Do not load arbitrary sites in the privileged Tauri renderer or silently substitute an engine.
 
 Scout, the optional Chrome side panel, external browsers, Guardian web retrieval and agent automation retain their distinct scopes. [ADR-051](../../architecture/adr/051-chrome-side-panel-dual-auth-client-contract.md) is not replaced by this host. ADR-070 is proposed and its future Browser Episode/Recall semantics are not prerequisites for ephemeral attachment. Account, identity, retrieval, operator and network rules must be checked against ADR-003/004/005 and applicable ADR-021/039/040 and their actual status before each affected task.
 
@@ -80,7 +80,7 @@ Scout, the optional Chrome side panel, external browsers, Guardian web retrieval
 
 ### Entry and control
 
-Human review of this packet is required before any execution. Each slice requires a scoped packet, evidence, current-base/dirty-tree check and authorization appropriate to the task and decision, including authorization already granted. Local artifact proof can proceed independently of the UI. A functional-browser branch may not bypass negotiation or switch on development-only routes as a production shortcut. The current host negotiates before creating its remote view; decide whether supported negotiation is required for browsing or whether a separately governed standalone mode is warranted before changing that invariant.
+The human review of this design is complete; execution requires authorization appropriate to the task and decision, including authorization already granted. Each slice requires a scoped packet, evidence and a current-base/dirty-tree check. Local artifact proof can proceed independently of the UI once authorized. A functional-browser branch may not bypass negotiation or switch on development-only routes as a production shortcut. The current host negotiates before creating its remote view; decide whether supported negotiation is required for browsing or whether a separately governed standalone mode is warranted before changing that invariant.
 
 ```mermaid
 flowchart TD
@@ -125,7 +125,7 @@ Lanes use `campaign_set.schema.json` values; `area` and `risk` are planning meta
 | B06-A `qualify_internal_workspace` | proof_runbook; testing; HIGH | B00-C, B04-C, B05-B | End-to-end session on a named, reviewed internal macOS qualification composition plus negative, recovery, resource, accessibility and teardown evidence on a named source/artifact and explicit internal posture. |
 | B06-B `decide_distribution_campaign` | discovery; tooling; HIGH | B06-A | Human decision on separate signed/notarized distribution campaign, updater/rollback and Chromium patch/security ownership. No automatic beta/public promotion. |
 
-**Atomicity caveat:** B03-B, B04-C and B05-B are milestones, not pre-authorized single implementation tasks. Decompose at their decision gates into independently testable work packets; avoid inventing files and proof commands before design decisions. B00-A is the sole execution-ready spec. No agent should interpret this register as task-dispatch authority.
+**Atomicity caveat:** B03-B, B04-C and B05-B are milestones, not pre-authorized single implementation tasks. After their prerequisite decisions, decompose each into independently testable, reviewed atomic Task Specs. Do not materialize or dispatch any milestone as an executable Runner task before that decomposition; avoid inventing files and proof commands before design decisions. B00-A is the sole execution-ready spec. No agent should interpret this register as task-dispatch authority.
 
 ### Runner compatibility
 
