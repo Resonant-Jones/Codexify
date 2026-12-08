@@ -1,11 +1,25 @@
 # ADR-112: Trusted Worker Account-Bound Dispatch
 
-- Status: Accepted architecture decision; implementation pending
+- Status: Accepted architecture decision; G2.4a dispatch implemented, later slices pending
 - Date / accepted: 2026-11-13
 - Decision owner and human approver: Resonant Jones
-- Scope: trusted Private Preview GitHub/Notion read-only connector pilot and independently authorized continuity reads under GOV-01 and GOV-02 Revision 2
+- Scope: trusted Private Preview GitHub/Notion read-only connector pilot and independently authorized continuity reads under GOV-01 and GOV-02 Revision 2. The G2.4 amendment below separately designates the existing Guardian account-import worker for explicitly admitted structured imports.
 - Evidence posture: documented-contract and inspected code paths, not runtime proof
 - Release posture: HOLD unchanged
+
+The G2.4a branch implementation establishes only the internal structured-import acquisition dispatch described below. It has focused Command Bus and PostgreSQL proof; private staging, atomic publication, full recovery, and release qualification remain pending. This branch evidence does not change release posture.
+
+## Explicitly admitted structured imports on the Guardian import worker
+
+The G2.4 decision authorizes the existing Guardian account-import worker to resume the reads of one explicitly admitted structured import. Guardian authenticates the accepting account and records the destination Project, operation, exact selected resources, logical connection and authorization epoch (or equivalent invalidation marker). On every execution attempt Guardian resolves that admission and its fenced attempt from canonical storage. A queue delivery identifies work to inspect. It grants no access to credentials or content.
+
+Before each outbound request, including pagination, locator renewal and retries, verify the original accepting account, current Project ownership and availability, original selection, permitted operation and resource scope, current logical connection and grant, cancellation, current attempt ownership and any original deadline. Use the existing Command Bus and provider-specific checks. Keep credentials, signed locators and raw transport envelopes out of durable intent, receipts and logs. Routine credential refresh can continue within the same authorization identity. Disconnect, replacement, reconnection, credential-type changes and loss of required scope deny further access under the old grant. The worker cannot impersonate an HTTP account session or fall back to an operator credential.
+
+Verified private staged bytes may be reused after checking their integrity, original selection and provenance and revalidating current authority. At the first user-visible materialization, one PostgreSQL transaction must fence uniqueness and serialize publication against takeover, cancellation and locally recorded changes to authority. Commit the materialization, original provenance and terminal import receipt together. Listings, indexes and notifications must respect that boundary. External Notion revocation cannot participate atomically in PostgreSQL. Enforce provider outcomes at fetch and recheck local authority at publication. After commit, recover the existing receipt under current visibility authorization without repeating source reads or publication.
+
+This exception does not authorize connector writes, a scheduler, alternate import executors, production download origins or public activation. The archive worker retains its existing staged-export lifecycle. The G2.3 snapshot receipt remains immutable and current attachment custody remains separately governed. The first-visibility requirement applies to the whole admitted operation, including its selected attachments. Implementation and release qualification require separate proof. Release posture remains HOLD.
+
+For the G2.4a slice, the existing worker invokes the internal `internal::guardian.structured_import.acquire` Command Bus operation with only a durable job ID and fenced attempt generation. Guardian reloads the admitted owner, active Project, exact selection, operation posture, logical Connection continuity, cancellation state and current attempt from durable state before acquisition and before each provider request. The operation is included only in the trusted worker command manifest, requires an ephemeral in-process worker context, and is not an HTTP route or general Connection capability. The normalized acquisition result remains transient to that worker context; this slice publishes no documents, attachment bindings or binary assets. Routine authorized credential refresh preserves the logical Connection binding. This implementation detail records the G2.4a boundary and does not satisfy the later publication or recovery proofs.
 
 ## Recall on the trusted Preview worker
 

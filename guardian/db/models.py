@@ -4308,6 +4308,9 @@ class OpenAIAccountImportJob(Base):
         String(32), nullable=False, server_default="openai"
     )
     source_export_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    # Stable idempotency key for an explicitly admitted structured-content
+    # import. Archive jobs retain their existing upload fingerprint path.
+    structured_admission_key: Mapped[str | None] = mapped_column(String(255))
     openai_import_source_id: Mapped[str | None] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(
         String(32),
@@ -4396,8 +4399,20 @@ class OpenAIAccountImportJob(Base):
             name="openai_account_import_jobs_status_check",
         ),
         CheckConstraint(
-            "total_file_count > 0 AND total_byte_count >= 0",
+            "((source_system IN ('openai','anthropic') AND total_file_count > 0) "
+            "OR (source_system = 'notion' AND total_file_count = 0)) "
+            "AND total_byte_count >= 0",
             name="openai_account_import_jobs_declared_counts_check",
+        ),
+        CheckConstraint(
+            "(source_system = 'notion' AND structured_admission_key IS NOT NULL) "
+            "OR (source_system <> 'notion' AND structured_admission_key IS NULL)",
+            name="ck_openai_import_jobs_structured_admission_key",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "structured_admission_key",
+            name="uq_openai_import_jobs_structured_admission_owner_key",
         ),
     )
     __mapper_args__ = {"eager_defaults": True}

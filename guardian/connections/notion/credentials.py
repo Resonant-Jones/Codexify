@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any
 
+from guardian.connections import knowledge_oauth, oauth_store
 from guardian.connectors.oauth_crypto import decrypt_token, encrypt_token
 from guardian.db import models as db_models
-from guardian.connections import knowledge_oauth, oauth_store
 
 VALIDATION_UNVALIDATED = "unvalidated"
 VALIDATION_VALID = "valid"
@@ -221,6 +223,23 @@ class AcquisitionConnection:
         self._binding = binding
         self.workspace_id = workspace
         return token
+
+    def continuity_fingerprint(self) -> str:
+        """Return a stable, secret-free identity for the current grant.
+
+        OAuth refresh changes tokens but not the grant identity. A new OAuth
+        flow changes the retained flow count; a replacement integration token
+        changes its encrypted record binding. The fingerprint is only a
+        comparison witness and cannot be used to resolve a credential.
+        """
+        if self._binding is None:
+            self.token()
+        if self._binding is None:
+            raise PermissionError("Notion connection is unavailable")
+        material = json.dumps(
+            list(self._binding), ensure_ascii=True, separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(material).hexdigest()
 
     def require_current(self, session) -> None:
         """Fence publication against replacement; never refresh over HTTP here."""
