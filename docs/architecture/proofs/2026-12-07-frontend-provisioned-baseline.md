@@ -473,3 +473,169 @@ local Node 24 result, even if later successful, would not by itself prove
 Node 20 CI equivalence. Suggested Axis KB addition: the retry's successful
 frozen install and graph checks, followed by the distinct native-module
 Team-ID load failure before test collection.
+
+---
+
+# 2026-12-08 authorized Node 20 qualification and baseline continuation
+
+## Verdict
+
+**B00-B frontend baseline passed; ready for separately authorized B01
+validation.** The retained dependency environment was reused without
+reinstallation or changes to its lockfile, store, reconstructed source inputs,
+or dependency tree. A bounded search found no suitable local Node 20. The
+authorized single Node.js 20.20.2 macOS arm64 archive was downloaded into the
+task-owned directory and matched its published SHA-256. That binary passed
+strict code-signature verification, ran as Node v20.20.2, loaded Rollup's
+native module under the network-denied profile, and ran both focused baseline
+files: **2 files passed, 77 tests passed**. This establishes the local B00-B
+baseline criterion only; it is not Linux CI equivalence, B01 behavior proof,
+release qualification, or a recommendation to adopt end-of-life Node 20 as a
+product runtime. No B01 work was started.
+
+## Authorization, source, and retained-environment revalidation
+
+Execution was explicitly authorized for `TASK_B00_B_NODE20.md`, including its
+conditional isolated Node download. The repository HEAD at execution was
+`4c2a34245248ffc4c3c610fe2069934fe239bd5c`; prior proof commit
+`2d0e73b4ff0b6517638e7ea27703b2304adf85e8` remained an ancestor. `git diff`
+from archived source commit `9f2e30c4e28c49dbe8bc051cca9279b569b8f0d1` to
+HEAD for `pnpm-lock.yaml`, `pnpm-workspace.yaml`, and `frontend/src` was clean.
+The root lock SHA-256 remained
+`a50991f6b918dac018d8efdac4dfeb32bf0b93e3a6a95969242291fc2221cf96`; the
+workspace definition SHA-256 remained
+`0e3102f00fc35a99decc9a2016fcc89da27ce089ec164f07b5f54e805e04f429`.
+
+The retained task root `/private/tmp/codexify-b00bp.06reQDx1` resolved to
+itself, was owned by UID 501, and had mode `0700`. `source.tar` matched recorded
+SHA-256
+`9389ac5ebf1d89f93f3ff5de5fa39385a2e7285ca9a31068dfd9c621729a7049`.
+All 794 archived tracked files matched the committed Git blobs and the
+retained snapshot; the only content differences were the previously recorded
+11 LFS payloads (9 reconstructed during the earlier continuation and 2
+already hydrated). The 36-pointer inventory therefore remains: 11 verified
+payloads and 25 pointers not hydrated for this frontend task. All 3,911
+dependency symlinks resolved, with zero dangling or task-root-escaping links.
+The installed snapshot metadata still reported Vitest **4.0.13**, Vite
+**7.3.1**, and Rollup **4.52.0**. The no-network profile SHA-256 remained
+`f1b6eaf3bb89bd87afb65110cf0389fc4dbfda752c5a9c84f16f9842b3aaafe2`.
+
+Two initial read-only audit script attempts used incorrect assumptions about
+archive path prefixes and the distinction between Git LFS pointer blobs and
+payload hashes; each stopped at its assertion before any write or runtime
+execution. The corrected comparison directly checked every archived file
+against its committed blob and every snapshot file against either that blob
+or its authorized LFS payload; it found zero mismatches. These checker errors
+did not indicate source drift.
+
+## Candidate search and conditional archive
+
+The bounded local search covered `command -v node`,
+`/opt/homebrew/opt/node@20/bin/node`,
+`/usr/local/opt/node@20/bin/node`, the specified nvm, fnm and asdf Node 20
+patterns, `/opt/homebrew/bin/node`, and `/usr/local/bin/node`. No local Node 20
+candidate was present. The PATH candidate was the symlink
+`/Applications/ChatGPT.app/Contents/Resources/node`, SHA-256
+`fc9fe6415d4708934b41ae64626d7f466faf189508ebdac788d2da8f4b1a6927`, arm64,
+v24.22.3. Its displayed Developer ID signature and strict verification both
+exited 0; the signature Team ID was `2DC432GLL2`. It did not qualify for this
+Node 20 check and was not altered.
+
+The sole authorized URL,
+`https://nodejs.org/dist/v20.20.2/node-v20.20.2-darwin-arm64.tar.gz`, was
+requested with curl under the write-confined provisioning profile, with
+redirect following disabled and a sanitized environment. Curl exited 0 with
+no stderr. The archive size was **41,511,345 bytes** and SHA-256 was
+`466e05f3477c20dfb723054dfebffe55bc74660ee77f612166fca121dacb65b6`, matching
+the digest published in the Node.js 20.20.2 release notice. This comparison
+does not independently verify a PGP signature. Only the single regular member
+`node-v20.20.2-darwin-arm64/bin/node` was present under that exact name and
+was copied with exclusive file creation to
+`/private/tmp/codexify-b00bp.06reQDx1/node20-qualification-20261208/node`.
+No installer or other archive member was run or extracted.
+
+The binary was a Mach-O arm64 executable, SHA-256
+`38de4fc456c0c439bac48c727d378f749abb4e31f4116703bb1ee9a746fccbb6`. Its
+signature displayed `Developer ID Application: Node.js Foundation`
+(Team ID `HX7739G8FX`); `codesign --verify --strict --verbose=2` exited 0 and
+reported valid on disk and satisfying its designated requirement. In the
+network-denied sandbox, `--version` exited 0 and printed `v20.20.2`.
+
+## Sandbox qualification and native-module proof
+
+The retained test profile was unchanged. Its write probe created a file under
+the task root (exit 0). A fresh outside sentinel write attempt exited 1 with
+`Operation not permitted`; the sentinel inode, size (22 bytes), and SHA-256
+`506098f69320becc8902800b54d63a2ab2c1300e2ec0521117fb3bdc663574c1` were
+unchanged before removal. A positive control connected to a local listener;
+the sandboxed connection to a second local listener exited 0 after
+`PermissionError` errno 1, and that listener accepted no connection. This
+demonstrates the tested profile's local network denial and write boundary for
+these probes, not a general operating-system security guarantee.
+
+From `/private/tmp/codexify-b00bp.06reQDx1/snapshot`, using the exact Node
+binary above, `env -i`, task-owned `TMPDIR`/cache paths and `test.sb`, the
+authorized native-load command was:
+
+```sh
+"/private/tmp/codexify-b00bp.06reQDx1/node20-qualification-20261208/node" -e 'const n=require("./node_modules/.pnpm/rollup@4.52.0/node_modules/rollup/dist/native.js"); if(typeof n.parse!=="function") process.exit(2); console.log("rollup native parse export loaded")'
+```
+
+The full invocation used `sandbox-exec -D
+TASK_DIR=/private/tmp/codexify-b00bp.06reQDx1 -f
+/private/tmp/codexify-b00bp.06reQDx1/test.sb /usr/bin/env -i` with only
+task-owned temp/cache variables before the binary. It exited 0 and printed
+`rollup native parse export loaded`; stderr was empty. This is native-module
+load evidence only, distinct from the baseline result below.
+
+## Focused baseline result
+
+From
+`/private/tmp/codexify-b00bp.06reQDx1/snapshot/frontend/src`, the exact test
+command used the same Node binary, the same network-denied profile and
+sanitized environment, with `CI=true` and `VITEST_MAX_WORKERS=3`:
+
+```sh
+"/private/tmp/codexify-b00bp.06reQDx1/node20-qualification-20261208/node" node_modules/vitest/vitest.mjs run --config vitest.config.ts components/persona/layout/__tests__/AppShell.test.tsx components/persona/layout/UnifiedDesktopCompositor.test.tsx
+```
+
+The full command was wrapped in `sandbox-exec` with `TASK_DIR` and the retained
+`test.sb`. It exited **0**. Vitest reported **2 test files passed and 77 tests
+passed**. The complete sanitized output is retained at
+`node20-qualification-20261208/logs/frontend-baseline-node20.log`, SHA-256
+`76be806af8e7b1f9507cf0770023506153d32249e576b45137fac31cc8668fab`. The run
+showed expected application/test warnings about relative `/api/onboarding`
+URL parsing and React updates not wrapped in `act`; they did not fail tests.
+The tests ran with network access denied by the tested profile.
+
+## Resource monitoring, retention, and next boundary
+
+Before the archive download, free space was above the required 15 GiB. The
+corrected monitor retained `du` status/stdout/stderr and filesystem free-space
+measurements. For the download, the peak sampled task-root size was
+879,382,528 bytes; native loading sampled 992,428,032 bytes; and the test run
+sampled a peak of 999,317,504 bytes. The lowest sampled free-space value was
+151,804,289,024 bytes. There were no monitor measurement failures, limit
+breaches, or forced stops. The final `du -sk` result was 969,376 KiB, about
+947 MiB, with about 141 GiB available on `/private/tmp`. These are sampled
+measurements, not a guaranteed quota. The task root, original provisioned
+environment, archive, binary, sandbox probes and logs remain in place; no
+cleanup is authorized.
+
+The proof receipt was the only intended repository change. Before recording
+this continuation, the index was empty, there were no unmerged entries, and
+the receipt had no pre-existing diff. Existing unrelated untracked paths were
+left untouched. After the receipt is committed, a separate execution
+authorization is still required for B01. The existing B01 handoff applies:
+revalidate this retained environment, validate only B01-authorized changes in
+a task-owned copy, and run both baseline and B01 behavior tests with network
+denied. This baseline does not prove B01 behavior. ADR-054, architecture, and
+release posture are unchanged. Node 20 is end-of-life and was used only for
+this isolated CI-major-alignment check; CI runs on a different operating
+system, so CI equivalence remains unproven. No Git LFS installation,
+dependency reinstall, security-policy change, application launch, push, or
+B01 work occurred.
+
+Suggested Axis KB addition: the Node 20.20.2 native Rollup load and 77-test
+local baseline pass, with the archive checksum provenance, Node 20 EOL and
+macOS-versus-Linux limitations retained alongside the evidence.
