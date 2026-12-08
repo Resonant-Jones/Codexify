@@ -363,3 +363,113 @@ launch, Git LFS installation, original dependency modification or B01
 execution occurred. Suggested Axis KB addition: the reconstructed-object
 inventory, passed scoped negative sandbox probes, and operator-induced
 monitoring stop with unknown underlying `du` diagnostic.
+
+---
+
+# 2026-12-08 authorized install retry and baseline result
+
+## Verdict
+
+**Frozen installation passed; baseline blocked before test collection.** The
+user authorized one retry of the isolated install with corrected resource
+monitoring and the two baseline tests if installation succeeded, while
+excluding B01. The install exited 0 and the selected lockfile importer
+resolutions and requested Vitest/Vite versions matched. The baseline exited 1
+before either test file was collected: macOS rejected the Rollup native module
+for use in the chosen Node process because their signing Team IDs differed.
+No baseline test counts are available, and B01 validation readiness is not
+established.
+
+The earlier blocked attempts above remain historical evidence. This retry
+started from repository head `e3aec56254d6334f689f4544dd328869fa5d85be` and
+the retained snapshot archived from
+`9f2e30c4e28c49dbe8bc051cca9279b569b8f0d1`. It did not modify the original
+checkout's application source or dependency trees.
+
+## Retry preflight and monitoring
+
+The task directory `/private/tmp/codexify-b00bp.06reQDx1` still had the
+original owner UID 501 and mode `drwx------`. The archive and snapshot lockfile
+hashes matched the previous receipt. A fresh comparison verified all 794
+archived tracked files, including the 11 reconstructed LFS inputs, with zero
+hash or mode mismatches. The locally held pnpm tarball still matched its
+recorded registry metadata SHA-512; 901 extracted pnpm files were compared with
+the tarball and had zero mismatches. Node remained `v24.22.3`; the original
+provision and no-network test sandbox profiles were unchanged.
+
+The retry used the same snapshot-local pnpm 9.12.1 command, filters, isolated
+store, `--frozen-lockfile`, `--ignore-scripts`, `sandbox-exec` provisioning
+profile and sanitized environment recorded in the prior continuation. The
+corrected watchdog captured each `/usr/bin/du -sk` exit status, stdout and
+stderr, checked free space independently, and allowed up to three consecutive
+measurement failures while enforcing the 8 GiB task-size and 10 GiB free-space
+limits. `pnpm-install-retry-result.json` records install exit **0**, no stop
+reason, two measurement errors (maximum two consecutive), a peak sampled size
+of 861,052,928 bytes, and 153,375,625,216 free bytes after the run. The two
+recorded `du` diagnostics each reported `No such file or directory` for a
+store file during the active install; a later measurement succeeded. This
+explains these two recorded transient observations, not the unrecorded error
+from the earlier attempt. `pnpm-install-retry.log` reported the lockfile up to
+date, two workspace projects selected and completion in 9.3 seconds.
+
+The install reused data within the task-owned partial store. Package-manager
+output and explicit registry configuration do not prove exhaustive network
+egress enforcement. The lockfile's exact GitHub codeload tarball lacks a
+recorded integrity digest, as disclosed above; no independent archive
+integrity claim is made. Registry metadata and the pnpm tarball came from the
+same source and do not establish an independent signature.
+
+## Graph and baseline checks
+
+The checkout and snapshot lockfile SHA-256 both remained
+`a50991f6b918dac018d8efdac4dfeb32bf0b93e3a6a95969242291fc2221cf96`.
+The installed pnpm lock metadata is a filtered lockfile and differs bytewise
+from the full workspace lockfile; direct comparisons of the root and
+`frontend/src` importer sections both matched. The isolated package metadata
+reported **Vitest 4.0.13** and **Vite 7.3.1**. A read-only traversal inspected
+3,911 snapshot symlinks with zero dangling or task-directory-escaping links;
+Vitest's entry point, Vite's package metadata and the test config all resolved
+inside the task directory. These checks and pnpm's frozen install establish the
+stated local provenance/containment evidence, subject to the tarball and
+network limitations above.
+
+The baseline ran with the previously tested no-network sandbox profile,
+`env -i`, task-owned temp/cache paths, `CI=true`, and
+`VITEST_MAX_WORKERS=3`, from `snapshot/frontend/src`:
+
+```sh
+/Applications/ChatGPT.app/Contents/Resources/node node_modules/vitest/vitest.mjs run --config vitest.config.ts components/persona/layout/__tests__/AppShell.test.tsx components/persona/layout/UnifiedDesktopCompositor.test.tsx
+```
+
+`vitest-baseline-result.json` records test process exit **1**, with no resource
+monitor stop. `vitest-baseline.log` shows Rollup's wrapper reporting a missing
+optional module, but its nested cause is more specific: `ERR_DLOPEN_FAILED`
+for the existing `rollup.darwin-arm64.node`, with macOS reporting that the
+mapping process and mapped non-platform file have different Team IDs. Neither
+file was collected and no test count was reported. The wrapper's suggestion to
+remove files and reinstall was not followed. No signing, Gatekeeper, security
+settings or host software were changed. The error is evidence of this specific
+Node/native-module load failure, not proof of a wider application defect or of
+the behavior of another Node distribution.
+
+## Retention and closeout
+
+The environment, profiles and logs remain under
+`/private/tmp/codexify-b00bp.06reQDx1`; final measured size was approximately
+821 MiB with approximately 143 GiB free on that filesystem. Relevant retained
+logs include `pnpm-install-retry.log`, `pnpm-retry-monitor.jsonl`,
+`pnpm-install-retry-result.json`, `vitest-baseline.log`,
+`vitest-monitor.jsonl` and `vitest-baseline-result.json`. The temporary location
+may be removed by the OS; this receipt does not authorize disposal or further
+execution. No original dependencies, lockfiles, LFS store or source were
+changed; no Git LFS installation, application launch, B01 implementation,
+ADR-054 amendment, release promotion or push occurred.
+
+The smallest follow-up is a separately reviewed toolchain/host qualification
+that can load the lockfile's native Rollup module without weakening system
+security, then re-run the baseline under the approved isolation and resource
+limits. Do not infer a passing test from the successful package install. A
+local Node 24 result, even if later successful, would not by itself prove
+Node 20 CI equivalence. Suggested Axis KB addition: the retry's successful
+frozen install and graph checks, followed by the distinct native-module
+Team-ID load failure before test collection.
