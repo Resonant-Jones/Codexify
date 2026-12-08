@@ -81,6 +81,7 @@ def _install_attempt_harness(monkeypatch):
         "thread_id": task.thread_id, "turn_id": chat_worker._extract_turn_id(task),
         "completed_message_id": None, "terminal_event_type": None,
         "terminal_outcome": None, "deadline_snapshot": None,
+        "accepted_persona_attribution": None,
     })
     monkeypatch.setattr(chat_worker, "_record_chat_completion_attempt_terminal", lambda *_: True)
     monkeypatch.setattr(chat_worker, "_observe_and_cleanup_terminal_attempt", lambda *_: None)

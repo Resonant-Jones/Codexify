@@ -125,6 +125,7 @@ from guardian.core.completion_terminal import (
     successful_non_stream_terminal,
 )
 from guardian.core.config import LLMConfigError, get_settings, validate_llm_config
+from guardian.core.chat_persona_attribution import execution_observation
 from guardian.core.db import (
     AuthoredChatTurn,
     ChatToolCheckpointError,
@@ -1883,6 +1884,9 @@ def _execute_completion_attempt(
     cancel_check: Callable[[], bool] | None = None,
     tool_exposure: dict[str, Any] | None = None,
 ) -> CompletionAttemptResult:
+    observation = execution_observation.get()
+    if observation is not None:
+        observation.verify_dispatch(messages_for_llm)
     accepted_deadline = accepted_chat_deadline_for_task(task)
     if accepted_deadline and datetime.now(UTC) >= accepted_deadline.work_deadline_at:
         raise AcceptedChatTaskDeadlineExceeded()
@@ -1915,6 +1919,8 @@ def _execute_completion_attempt(
             cancel_check=cancel_check,
             tool_exposure=tool_exposure,
         )
+    if observation is not None:
+        observation.dispatched_attempt_id = result.attempt_id
     try:
         _record_observed_provider_usage(
             task,
@@ -5656,6 +5662,9 @@ async def build_messages_for_llm(
             )
             resolved_profile = None
 
+    observation = execution_observation.get()
+    resolved_selection = observation.verify(resolved_profile) if observation else None
+
     profile_provider = None
     profile_model = None
     profile_temperature = None
@@ -5984,6 +5993,9 @@ async def build_messages_for_llm(
                 profile=resolved_profile,
                 identity_context=identity_context,
             )
+            if observation is not None:
+                observation.assembled = resolved_selection
+                observation.system_message = system_content.strip()
             token_est = prompt_meta.get(
                 "estimated_tokens", _estimate_tokens(system_content)
             )
@@ -5999,6 +6011,8 @@ async def build_messages_for_llm(
     except AcceptedChatTaskDeadlineExceeded:
         raise
     except Exception as exc:
+        if observation is not None:
+            raise
         logger.warning("[chat-completion] failed to build system prompt: %s", exc)
         system_content = GUARDIAN_ROLE_PROMPT
 

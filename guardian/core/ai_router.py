@@ -1332,7 +1332,9 @@ def _encode_image_url_to_base64(url: str) -> str | None:
             if local_root and media_path:
                 signatures = parse_qs(parsed.query).get("sig")
                 signature = signatures[0] if signatures else None
-                if not verify_media_signature(parsed.path, signature):
+                expirations = parse_qs(parsed.query).get("exp")
+                expires_at = expirations[0] if expirations else None
+                if not verify_media_signature(parsed.path, signature, expires_at):
                     return None
                 root = Path(local_root).resolve()
                 file_path = (root / media_path).resolve()

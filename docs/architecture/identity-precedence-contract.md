@@ -404,3 +404,21 @@ acceptance-time snapshotting, worker execution, Imprint ownership, prompt order,
 or inspector evidence claims, update this contract and the governing ADR in the
 same authorized architecture-impact change and add proof for the affected
 surface.
+
+## Accepted Persona selection at worker dispatch
+
+For an ordinary chat with recorded admission custody, the worker compares the
+queued profile ID and revision with the original attempt. Account-bound work
+also requires the same queued account, accepted account and live thread owner.
+Both model projection and prompt assembly must resolve the accepted selection.
+The worker checks the assembled system message in each inference dispatch,
+including rescue and continuation. A mismatch stops that delivery before the
+affected dispatch. Terminal replay, cancellation and work deadlines keep their
+existing precedence.
+
+A verified historical SQL NULL permits the previous queue-snapshot behavior.
+An absent snapshot on that historical path resolves the live selection. Both
+have unknown executed attribution. Explicit no-profile and a revisionless
+catalog or flow selection have distinct resolver sources. An exact revision
+uses the immutable manifest under live ownership. The existing model precedence
+continues to govern independent overrides and inherited preferences.

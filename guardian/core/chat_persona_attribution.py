@@ -1,6 +1,11 @@
 """Capture descriptive Persona evidence in the caller's admission transaction."""
 
-from dataclasses import asdict
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from guardian.cognition.system_profiles.resolver import ResolvedSystemProfile
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -76,3 +81,86 @@ def capture_accepted_persona_attribution(
         )
     record.update(persona_subject_id=subject.persona_subject_id, binding_id=binding_id)
     return record
+
+
+@dataclass
+class PersonaExecutionObservation:
+    """Worker-local evidence, scoped to one invocation and never deserialized."""
+
+    selection: PersonaSelectionSnapshot
+    projected: PersonaSelectionSnapshot | None = None
+    assembled: PersonaSelectionSnapshot | None = None
+
+    system_message: str = field(default="", repr=False)
+    dispatched_attempt_id: str | None = None
+
+    def verify_dispatch(self, messages: list[dict[str, Any]]) -> None:
+        if not self.system_message or not any(
+            message.get("role") == "system"
+            and isinstance(message.get("content"), str)
+            and self.system_message in message["content"]
+            for message in messages
+        ):
+            raise ValueError("Dispatch lost the assembled Persona system message")
+
+    def verify(
+        self, profile: "ResolvedSystemProfile | None"
+    ) -> PersonaSelectionSnapshot:
+        if self.selection.profile_revision is not None:
+            sources = {"persona_profile_revision"}
+        elif self.selection.profile_id is None:
+            sources = {"default"}
+        else:
+            sources = {"catalog", "flow_override", "catalog+flow_override"}
+        if profile is None or profile.source not in sources:
+            raise ValueError("Unexpected Persona resolution source")
+        resolved = PersonaSelectionSnapshot(
+            profile.active_profile_id, profile.active_profile_revision
+        )
+        if resolved != self.selection:
+            raise ValueError("Resolved Persona differs from accepted selection")
+        return resolved
+
+
+execution_observation: ContextVar[PersonaExecutionObservation | None] = ContextVar(
+    "persona_execution_observation", default=None
+)
+
+
+def corroborate_queue_selection(
+    attempt: dict, selection: PersonaSelectionSnapshot | None
+) -> PersonaExecutionObservation | None:
+    """Only a verified SQL NULL selects historical behavior."""
+    record = attempt["accepted_persona_attribution"]
+    if record is None:
+        return None
+    if (
+        not isinstance(record, dict)
+        or set(record)
+        != {
+            "version",
+            "profile_id",
+            "profile_revision",
+            "persona_subject_id",
+            "binding_id",
+        }
+        or type(record["version"]) is not int
+        or record["version"] != 1
+    ):
+        raise ValueError("Invalid accepted Persona attribution")
+    accepted = PersonaSelectionSnapshot(
+        record["profile_id"], record["profile_revision"]
+    )
+    if not isinstance(selection, PersonaSelectionSnapshot) or selection != accepted:
+        raise ValueError("Queue Persona differs from accepted selection")
+    subject = record["persona_subject_id"]
+    binding = record["binding_id"]
+    has_account = attempt["accepted_account_id"] is not None
+    if has_account and accepted.profile_revision is not None:
+        if not all(
+            isinstance(value, str) and value.strip() for value in (subject, binding)
+        ):
+            raise ValueError("Invalid accepted Persona binding")
+    elif subject is not None or binding is not None:
+        raise ValueError("Unexpected accepted Persona binding")
+    return PersonaExecutionObservation(accepted)

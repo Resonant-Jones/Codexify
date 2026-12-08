@@ -62,10 +62,12 @@ try:
         get_current_user_id,
     )
     from guardian.core.dependencies import (
+        _auth_mode,
         RequestUserScope,
         chatlog_db,
         get_account_user_scope as get_request_user_scope,
         get_single_user_id,
+        is_private_preview,
         require_account_session as require_api_key,
     )
 except ImportError:
@@ -83,6 +85,12 @@ except ImportError:
 
     def get_current_user_id(request):  # type: ignore[unused-argument]
         return get_single_user_id()
+
+    def _auth_mode() -> str:
+        return "remote"
+
+    def is_private_preview() -> bool:
+        return True
 
 
 # Helper: ensure default project exists at startup
@@ -376,12 +384,40 @@ def _repository_import_error_response(exc: Exception) -> HTTPException:
     )
 
 
+def _require_local_repository_import(
+    request_user_scope: RequestUserScope,
+) -> None:
+    """Keep caller-selected server paths inside the local single-user posture."""
+    try:
+        allowed = (
+            not getattr(request_user_scope, "multi_user_enabled", False)
+            and not is_private_preview()
+            and _auth_mode() == "local"
+        )
+    except Exception:
+        allowed = False
+    if allowed:
+        return
+
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "code": "repository_import_forbidden",
+            "message": (
+                "Raw-path repository import is available only in the local "
+                "single-user profile."
+            ),
+        },
+    )
+
+
 @api_router.post("/repository-import")
 def import_repository_candidate_route(
     body: RepositoryCandidateImportRequest,
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
     """Explicit authenticated candidate import; route owns commit or rollback."""
+    _require_local_repository_import(request_user_scope)
     account_id = _request_account_id(request_user_scope)
     if chatlog_db is None or not hasattr(chatlog_db, "get_session"):
         raise _repository_import_error_response(RuntimeError("database unavailable"))

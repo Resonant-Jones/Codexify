@@ -40,11 +40,13 @@ class _Database:
         yield self.session
 
 
-def _scope(account_id: str = "account-a") -> RequestUserScope:
+def _scope(
+    account_id: str = "account-a", *, multi_user_enabled: bool = False
+) -> RequestUserScope:
     return RequestUserScope(
         user_id=account_id,
         account_id=account_id,
-        multi_user_enabled=True,
+        multi_user_enabled=multi_user_enabled,
     )
 
 
@@ -57,6 +59,12 @@ def _body(**overrides: object) -> projects_routes.RepositoryCandidateImportReque
     }
     payload.update(overrides)
     return projects_routes.RepositoryCandidateImportRequest.model_validate(payload)
+
+
+@pytest.fixture(autouse=True)
+def _local_repository_import_posture(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "local")
+    monkeypatch.setenv("GUARDIAN_EXPOSURE_MODE", "local_safe")
 
 
 def test_repository_import_route_is_api_only_and_request_surface_is_bounded() -> None:
@@ -90,6 +98,52 @@ def test_repository_import_route_is_api_only_and_request_surface_is_bounded() ->
                 "user_id": "body-controlled-owner",
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "exposure_mode"),
+    [
+        ("remote", "local_safe"),
+        ("local", "private_preview"),
+        ("local", "public_allowlist"),
+    ],
+)
+def test_raw_path_import_is_rejected_in_remote_postures(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: str,
+    exposure_mode: str,
+) -> None:
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", auth_mode)
+    monkeypatch.setenv("GUARDIAN_EXPOSURE_MODE", exposure_mode)
+    monkeypatch.setattr(projects_routes, "chatlog_db", None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        projects_routes.import_repository_candidate_route(
+            _body(), request_user_scope=_scope()
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == {
+        "code": "repository_import_forbidden",
+        "message": (
+            "Raw-path repository import is available only in the local "
+            "single-user profile."
+        ),
+    }
+
+
+def test_raw_path_import_is_rejected_for_multi_user_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(projects_routes, "chatlog_db", None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        projects_routes.import_repository_candidate_route(
+            _body(), request_user_scope=_scope(multi_user_enabled=True)
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail["code"] == "repository_import_forbidden"
 
 
 def test_successful_new_project_import_passes_scope_identity_and_commits_once(

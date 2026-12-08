@@ -14,6 +14,16 @@ describe("bounded account import transport", () => {
     expect(post).toHaveBeenCalledWith("/api/imports/openai-account/sources", { label: "Pro" }, expect.objectContaining({ signal }));
   });
 
+  it("rejects malformed source responses without treating them as empty lists", async () => {
+    const get = vi.spyOn(api, "get");
+    for (const data of ["<html>Sign in</html>", {}, { sources: null }, { sources: [null] }, { sources: [{ label: "No ID" }] }]) {
+      get.mockResolvedValueOnce({ data });
+      await expect(listOpenAIImportSources()).rejects.toThrow("Invalid OpenAI import source list response.");
+    }
+    get.mockResolvedValueOnce({ data: { sources: [] } });
+    await expect(listOpenAIImportSources()).resolves.toEqual([]);
+  });
+
   it("adds a selected source ID to the create job request, not a label or user ID", async () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
     const declaration = { source_system: "openai", total_file_count: 1, total_byte_count: 2, openai_import_source_id: "saved-id" } as const;
