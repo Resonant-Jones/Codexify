@@ -563,6 +563,19 @@ def _distinct_obligation_subject(subject: str, topic: re.Pattern[str]) -> bool:
     return bool(match and _DISTINCT_OBLIGATION_MODIFIER.search(subject[: match.start()]))
 
 
+def _completion_applies_to_topic(
+    subject: str, topic: re.Pattern[str], qualified_topic: re.Pattern[str] | None
+) -> bool:
+    if not topic.search(subject):
+        return False
+    if qualified_topic is None:
+        return True
+    # Conflicting historical/current labels are ambiguous: fail closed.
+    return not _distinct_obligation_subject(subject, topic) or bool(
+        qualified_topic.search(subject)
+    )
+
+
 # ── Release-gate contract ───────────────────────────────────────────────────
 #
 # The canonical current phase states the gate positively: "The current release
@@ -604,7 +617,7 @@ _RELEASE_GATE_NEGATIVE = re.compile(
     r"open|go|ready|released|lifted|cleared|removed|dropped|waived|rescinded|retired)\b"
     r"|\brelease\s+(?:gate|posture)\s+(?:currently\s+)?(?:is|remains?|stays?)\s+"
     r"(?:(?:currently|still|on)\s+)*`?HOLD`?,?\s+(?:and|but|yet)\s+(?:it\s+)?"
-    r"(?:is\s+)?(?:(?:now|currently)\s+)?"
+    r"(?:(?:is|was|has\s+been)\s+)?(?:(?:now|currently)\s+)?"
     r"(?:open|go|ready|released|lifted|cleared|removed|dropped|waived|rescinded|retired)\b",
     re.IGNORECASE,
 )
@@ -693,6 +706,16 @@ _ANAPHORIC_UNSUPPORTED_PROFILE = re.compile(
     r"(?:not\s+supported|no\s+longer\s+supported|unsupported|deprecated|retired)\b",
     re.IGNORECASE,
 )
+_CANONICAL_PROFILE_SUBJECT = re.compile(
+    rf"^(?:[-*+]\s+)?(?:the\s+)?(?:local\s+Docker\s+Compose\s+profile\s+)?"
+    rf"`?{re.escape(_SUPPORTED_PROFILE_NAME)}`?(?:\s+profile)?\s*$",
+    re.IGNORECASE,
+)
+_SHARED_UNSUPPORTED_PROFILE = re.compile(
+    r"(?:are|were|remain)\s+(?:(?:currently|now|still)\s+)?"
+    r"(?:not\s+supported|no\s+longer\s+supported|unsupported|deprecated|retired)\b",
+    re.IGNORECASE,
+)
 
 # A Markdown list marker: "-", "*", "+", "1." or "1)".
 _LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
@@ -767,7 +790,9 @@ def _supported_compose_profile_declared(section: str) -> bool:
     canonical_in_prior_clause = False
     for clause in _clauses(section):
         canonical_index = clause.lower().find(_SUPPORTED_PROFILE_NAME)
-        if _UNSUPPORTED_CLAIM.search(clause):
+        if _UNSUPPORTED_CLAIM.search(clause) or _shared_unsupported_compose_profile(
+            clause
+        ):
             return False
         if canonical_index >= 0:
             # Anaphoric references immediately following this profile concern it.
@@ -787,6 +812,24 @@ def _supported_compose_profile_declared(section: str) -> bool:
         # not allow an indefinite pronoun to carry across sections or bullets.
         canonical_in_prior_clause = canonical_index >= 0
     return positive
+
+
+def _shared_unsupported_compose_profile(clause: str) -> bool:
+    """Reject an unsupported predicate shared by the canonical profile."""
+    scopes = _status_scopes(clause)
+    for index, (subject, _) in enumerate(scopes):
+        if not _CANONICAL_PROFILE_SUBJECT.fullmatch(subject):
+            continue
+        for continuation, separator in scopes[index + 1 :]:
+            if not _COORDINATION_BOUNDARY.fullmatch(separator):
+                break
+            predicate = _COMPLETION_COPULA.search(continuation)
+            if predicate:
+                if _SHARED_UNSUPPORTED_PROFILE.match(continuation, predicate.start()):
+                    return True
+                # The first predicate owns this coordination; do not skip it.
+                break
+    return False
 
 
 def _blocker_bullets(section: str) -> list[str]:
@@ -999,7 +1042,12 @@ def _forecasts_completion(text: str, position: int) -> bool:
     return bool(_FUTURE_MODAL_COMPLETION.search(text[:position]))
 
 
-def _scope_completes(scope: str, subject: str, topic: re.Pattern[str]) -> bool:
+def _scope_completes(
+    scope: str,
+    subject: str,
+    topic: re.Pattern[str],
+    qualified_topic: re.Pattern[str] | None,
+) -> bool:
     """True when the statement claims the matched obligation is finished.
 
     A completion word either modifies the noun phrase that follows it, or is
@@ -1015,10 +1063,10 @@ def _scope_completes(scope: str, subject: str, topic: re.Pattern[str]) -> bool:
             continue
         noun_phrase = _completion_object_phrase(scope, match, topic)
         if noun_phrase and _names_a_subject(noun_phrase):
-            if topic.search(noun_phrase):
+            if _completion_applies_to_topic(noun_phrase, topic, qualified_topic):
                 return True
             continue
-        if topic.search(subject):
+        if _completion_applies_to_topic(subject, topic, qualified_topic):
             return True
     return False
 
@@ -1100,7 +1148,11 @@ def _inherits_coordinated_predicate(index: int, scopes: list[tuple[str, str]]) -
 
 
 def _clause_obligation_status(
-    clause: str, topic: re.Pattern[str], prior_subject: str = ""
+    clause: str,
+    topic: re.Pattern[str],
+    prior_subject: str = "",
+    *,
+    qualified_topic: re.Pattern[str] | None = None,
 ) -> tuple[str, str]:
     """Return the status the clause states for the matched obligation.
 
@@ -1126,14 +1178,20 @@ def _clause_obligation_status(
             subject = carried
         if not (topic.search(scope) or topic.search(subject)):
             continue
-        if _scope_completes(scope, subject, topic):
+        if _scope_completes(scope, subject, topic, qualified_topic):
             return _OBLIGATION_COMPLETED, carried
         if _has_unresolved_state(scope):
             status = _OBLIGATION_UNRESOLVED
         elif not _scope_has_own_predicate(scope):
             shared = _shared_predicate_scope(index, scopes)
             if shared is not None:
-                status = _trailing_status(shared)
+                inherited = _trailing_status(shared)
+                if inherited == _OBLIGATION_COMPLETED:
+                    # Evaluate the owner here, before carrying the next subject.
+                    if _completion_applies_to_topic(subject, topic, qualified_topic):
+                        return inherited, carried
+                else:
+                    status = inherited
     return status, carried
 
 
@@ -1160,17 +1218,15 @@ def _require_unresolved_obligation(
         carried = ""
         qualified_carried = ""
         for clause in _clauses(bullet):
-            status, carried = _clause_obligation_status(clause, topic, carried)
+            status, carried = _clause_obligation_status(
+                clause, topic, carried, qualified_topic=qualified_topic
+            )
             qualified_status, qualified_carried = _clause_obligation_status(
                 clause, qualified_topic, qualified_carried
             )
             if topic.search(clause):
                 mentioned = True
-            if status == _OBLIGATION_COMPLETED and (
-                not _distinct_obligation_subject(carried, topic)
-                or qualified_topic.search(carried)
-            ):
-                # Conflicting historical/current labels are ambiguous: fail closed.
+            if status == _OBLIGATION_COMPLETED:
                 completed = True
             qualified_scopes = [
                 scope for scope, _ in _status_scopes(clause)
@@ -2534,3 +2590,74 @@ def test_qualified_obligation_requires_current_natural_subject_and_catches_unqua
         _assert_beta_release_current_state_contract(
             _synthetic_current_state(blockers=blockers)
         )
+
+
+@pytest.mark.parametrize(
+    "state, reason",
+    [
+        pytest.param(
+            {
+                "phase": (
+                    "`main` remains in local-first Beta hardening. "
+                    "The release gate remains HOLD, but has been lifted."
+                )
+            },
+            "Current phase must not negate, lift or open the release gate",
+            id="elided-passive-gate-lift",
+        ),
+        pytest.param(
+            {
+                "supported": (
+                    "- The named supported install path is local Docker Compose "
+                    "profile v1-local-core-web-mcp.\n"
+                    "- The local Docker Compose profile v1-local-core-web-mcp "
+                    "and its replacement are unsupported."
+                ),
+            },
+            "Supported reality must positively declare",
+            id="shared-profile-support",
+        ),
+        pytest.param(
+            {
+                "blockers": (
+                    "- A fresh current-tip supported-Compose qualification is missing.",
+                    "- The natural import-to-recall proof remains open.",
+                    "- The natural import-to-recall proof and synthetic import-to-recall "
+                    "test are complete.",
+                ),
+            },
+            "natural import-to-recall proof obligation as complete",
+            id="shared-natural-proof-completion",
+        ),
+        pytest.param(
+            {
+                "blockers": (
+                    "- A fresh current-tip supported-Compose qualification is missing.",
+                    "- The natural import-to-recall proof remains open.",
+                    "- The current-tip supported-Compose qualification and historical "
+                    "supported-Compose qualification are complete.",
+                ),
+            },
+            "current-tip supported-Compose qualification obligation as complete",
+            id="shared-current-compose-completion",
+        ),
+    ],
+)
+def test_beta_release_contract_rejects_continued_or_shared_contradictions(
+    state: dict[str, Any],
+    reason: str,
+) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _assert_beta_release_current_state_contract(_synthetic_current_state(**state))
+
+
+def test_beta_release_contract_allows_separately_scoped_legacy_profile_status():
+    _assert_beta_release_current_state_contract(
+        _synthetic_current_state(
+            supported=(
+                "- The named supported install path is local Docker Compose "
+                "profile v1-local-core-web-mcp, and the legacy local Docker "
+                "Compose profile v0 is unsupported."
+            ),
+        )
+    )
