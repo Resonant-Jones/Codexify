@@ -19,6 +19,7 @@ class StructuredImportWorkerContext:
     job_id: str
     attempt_generation: int
     acquired: Any = None
+    stage_for_publication: bool = False
 
 
 def build_command_specs() -> list[CommandSpec]:
@@ -93,12 +94,13 @@ def execute(
         job_id=context.job_id,
         attempt_generation=context.attempt_generation,
         auth_subject=str(auth_subject or ""),
+        stage_private=context.stage_for_publication,
     )
     context.acquired = captured
     # CommandRun stores only bounded coverage evidence. The normalized source
     # content stays in the ephemeral worker context for the next authorized
     # in-process stage and never becomes a second durable document surface.
-    return {
+    result = {
         "job_id": context.job_id,
         "attempt_generation": context.attempt_generation,
         "traversal_complete": bool(captured.coverage.traversal_complete),
@@ -107,6 +109,15 @@ def execute(
         "request_count": int(captured.coverage.requests),
         "bytes_read": int(captured.coverage.bytes_read),
     }
+    if context.stage_for_publication:
+        if not captured.stage_manifest:
+            raise RuntimeError("Private structured import staging did not complete")
+        result["staging_complete"] = True
+        result["document_count"] = len(captured.stage_manifest.get("body_files") or [])
+        result["attachment_count"] = len(
+            captured.stage_manifest.get("attachment_outcomes") or []
+        )
+    return result
 
 
 def _empty() -> dict[str, Any]:

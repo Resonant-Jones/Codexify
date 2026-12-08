@@ -291,6 +291,7 @@ def process_account_import_task(
                     owner=attempt["user_id"],
                     attempt_generation=attempt["attempt_generation"],
                     project_id=attempt["project_id"],
+                    publish=True,
                 )
                 return captured is not None
 
@@ -733,6 +734,7 @@ def dispatch_structured_import_acquisition(
     attempt_generation: int,
     project_id: int,
     app: Any = None,
+    publish: bool = False,
 ) -> AcquiredContent:
     """Use the Command Bus for one already claimed structured-import attempt."""
     if app is None:
@@ -744,6 +746,7 @@ def dispatch_structured_import_acquisition(
         app=app,
         job_id=str(job_id),
         attempt_generation=attempt_generation,
+        stage_for_publication=publish,
     )
     payload = InvokeRequest(
         invoke_version="1.0",
@@ -785,6 +788,23 @@ def dispatch_structured_import_acquisition(
     )
     if result.get("status") != "completed" or context.acquired is None:
         raise PermissionError("Structured import acquisition was not authorized")
+    if publish:
+        from guardian.core.storage import (
+            create_import_staging_storage_from_env,
+            create_storage_from_env,
+        )
+        from guardian.services.structured_content_store import (
+            publish_staged_worker_import,
+        )
+
+        publish_staged_worker_import(
+            db=db,
+            job_id=str(job_id),
+            attempt_generation=attempt_generation,
+            app=app,
+            stage_storage=create_import_staging_storage_from_env(),
+            storage=create_storage_from_env(),
+        )
     return context.acquired
 
 

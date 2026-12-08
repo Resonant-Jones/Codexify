@@ -1,13 +1,13 @@
 # ADR-112: Trusted Worker Account-Bound Dispatch
 
-- Status: Accepted architecture decision; G2.4a dispatch implemented, later slices pending
+- Status: Accepted architecture decision; G2.4a dispatch and G2.4b staging/publication implemented, G2.4c pending
 - Date / accepted: 2026-11-13
 - Decision owner and human approver: Resonant Jones
 - Scope: trusted Private Preview GitHub/Notion read-only connector pilot and independently authorized continuity reads under GOV-01 and GOV-02 Revision 2. The G2.4 amendment below separately designates the existing Guardian account-import worker for explicitly admitted structured imports.
-- Evidence posture: documented-contract and inspected code paths, not runtime proof
+- Evidence posture: documented-contract / proven-test / PostgreSQL runtime proof for G2.4a and G2.4b
 - Release posture: HOLD unchanged
 
-The G2.4a branch implementation establishes only the internal structured-import acquisition dispatch described below. It has focused Command Bus and PostgreSQL proof; private staging, atomic publication, full recovery, and release qualification remain pending. This branch evidence does not change release posture.
+The G2.4a branch implementation establishes the internal structured-import acquisition dispatch described below. G2.4b composes it with private staging and atomic PostgreSQL publication, with focused scripted-provider and disposable PostgreSQL proof. Full restart recovery and release qualification remain pending. This branch evidence does not change release posture.
 
 ## Explicitly admitted structured imports on the Guardian import worker
 
@@ -16,6 +16,8 @@ The G2.4 decision authorizes the existing Guardian account-import worker to resu
 Before each outbound request, including pagination, locator renewal and retries, verify the original accepting account, current Project ownership and availability, original selection, permitted operation and resource scope, current logical connection and grant, cancellation, current attempt ownership and any original deadline. Use the existing Command Bus and provider-specific checks. Keep credentials, signed locators and raw transport envelopes out of durable intent, receipts and logs. Routine credential refresh can continue within the same authorization identity. Disconnect, replacement, reconnection, credential-type changes and loss of required scope deny further access under the old grant. The worker cannot impersonate an HTTP account session or fall back to an operator credential.
 
 Verified private staged bytes may be reused after checking their integrity, original selection and provenance and revalidating current authority. At the first user-visible materialization, one PostgreSQL transaction must fence uniqueness and serialize publication against takeover, cancellation and locally recorded changes to authority. Commit the materialization, original provenance and terminal import receipt together. Listings, indexes and notifications must respect that boundary. External Notion revocation cannot participate atomically in PostgreSQL. Enforce provider outcomes at fetch and recheck local authority at publication. After commit, recover the existing receipt under current visibility authorization without repeating source reads or publication.
+
+The G2.4b implementation uses the existing account-import job checkpoint and isolated import-staging storage for the bounded staged manifest, without creating a separate document or custody authority. Normalized bodies and verified attachment bytes remain outside ordinary media access until canonical storage and the corresponding Guardian records are published. Provider requests and byte verification occur outside the SQL transaction. A single PostgreSQL transaction writes documents, memberships, mappings, attachment assets and occurrence custody, immutable snapshot provenance, explicit incomplete outcomes and the durable terminal execution result. SQL publication may be partial with respect to attachment acquisition when the recorded occurrence outcomes are truthful; authority failures still reject publication. Canonical storage writes are external to PostgreSQL and are guarded by verification and unreferenced-object cleanup, not represented as an atomic distributed transaction. The existing post-publication custody resolver remains valid. Full restart orchestration belongs to G2.4c.
 
 This exception does not authorize connector writes, a scheduler, alternate import executors, production download origins or public activation. The archive worker retains its existing staged-export lifecycle. The G2.3 snapshot receipt remains immutable and current attachment custody remains separately governed. The first-visibility requirement applies to the whole admitted operation, including its selected attachments. Implementation and release qualification require separate proof. Release posture remains HOLD.
 

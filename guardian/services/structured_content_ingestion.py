@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +19,11 @@ from guardian.connections.notion import (
     credentials,
     normalization,
 )
-from guardian.core.storage import StorageError, create_storage_from_env
+from guardian.core.storage import (
+    StorageError,
+    create_import_staging_storage_from_env,
+    create_storage_from_env,
+)
 from guardian.db import models as db_models
 from guardian.protocol_tokens import AccountImportStatus
 from guardian.protocol_tokens import (
@@ -66,6 +70,7 @@ class AcquiredContent:
     finished_at: str
     coverage: acquisition.Coverage
     normalized: NormalizedContent | None
+    stage_manifest: dict[str, Any] | None = None
 
 
 def _now() -> str:
@@ -239,6 +244,11 @@ def cancel_notion_structured_import(db: Any, *, job_id: str, owner: str) -> None
         )
         if job is None:
             raise PermissionError("Structured import is unavailable")
+        if job.status not in {
+            AccountImportStatus.QUEUED.value,
+            AccountImportStatus.RUNNING.value,
+        }:
+            raise PermissionError("Structured import is no longer cancellable")
         checkpoint = dict(job.checkpoint or {})
         intent = dict(checkpoint.get("structured_content") or {})
         intent["cancel_requested"] = True
@@ -326,9 +336,11 @@ def acquire_admitted_notion_content(
     job_id: str,
     attempt_generation: int,
     auth_subject: str,
-    limits: acquisition.Limits = acquisition.Limits(),
+    limits: acquisition.Limits | None = None,
+    stage_private: bool = False,
 ) -> AcquiredContent:
     """Acquire only the selection bound to the current durable worker attempt."""
+    limits = limits or acquisition.Limits()
     _require_operation_app(app)
     owner = str(auth_subject or "").strip()
     if not owner:
@@ -410,7 +422,7 @@ def acquire_admitted_notion_content(
         return token
 
     started = _now()
-    result, _, _ = _acquire_with_authority(
+    result, _, files = _acquire_with_authority(
         db,
         selection,
         owner,
@@ -418,9 +430,329 @@ def acquire_admitted_notion_content(
         authorize,
         started,
         limits,
-        retain_files=False,
+        retain_files=stage_private,
     )
+    if stage_private and result.normalized is not None:
+        private_storage = create_import_staging_storage_from_env()
+        result = replace(
+            result,
+            stage_manifest=_stage_admitted_capture(
+                db=db,
+                job_id=job_id,
+                attempt_generation=attempt_generation,
+                owner=owner,
+                selection=selection,
+                connection=connection,
+                authorize=authorize,
+                capture=result,
+                candidates=files,
+                private_storage=private_storage,
+            ),
+        )
     return result
+
+
+def _stage_admitted_capture(
+    *,
+    db,
+    job_id,
+    attempt_generation,
+    owner,
+    selection,
+    connection,
+    authorize,
+    capture,
+    candidates,
+    private_storage,
+):
+    """Persist verified provider-independent staging evidence on the admitted job."""
+    if capture.normalized is None:
+        raise ValueError("A normalized capture is required for private staging")
+    receipt = store._receipt(capture)
+    fingerprint = store._fingerprint(receipt, capture.normalized)
+    selection_fingerprint = store.compute_content_hash(
+        store._bytes(_selection_payload(selection))
+    )
+    with db.get_session() as session:
+        job = (
+            session.query(db_models.OpenAIAccountImportJob)
+            .filter_by(id=str(job_id), source_system="notion", user_id=owner)
+            .with_for_update()
+            .one_or_none()
+        )
+        intent = (
+            dict((job.checkpoint or {}).get("structured_content") or {}) if job else {}
+        )
+        if (
+            job is None
+            or job.status != AccountImportStatus.RUNNING.value
+            or job.structured_admission_key is None
+            or intent.get("attempt_generation") != attempt_generation
+            or intent.get("cancel_requested") is True
+            or intent.get("selection") != _selection_payload(selection)
+        ):
+            raise PermissionError("Structured import staging is no longer authorized")
+        staging_locator = job.staging_locator
+        connection.require_current(session)
+        previous = intent.get("staging")
+        if previous is not None and (
+            previous.get("fingerprint") != fingerprint
+            or previous.get("selection_fingerprint") != selection_fingerprint
+            or previous.get("snapshot_id") is None
+        ):
+            raise ValueError("Structured import staging conflicts with its admission")
+        if previous is None:
+            document_ids = {key: str(uuid4()) for key in capture.normalized.documents}
+            body_asset_ids = {key: str(uuid4()) for key in capture.normalized.documents}
+            previous = {
+                "version": 1,
+                "snapshot_id": str(uuid4()),
+                "fingerprint": fingerprint,
+                "selection_fingerprint": selection_fingerprint,
+                "admission_key_hash": store.compute_content_hash(
+                    job.structured_admission_key.encode("utf-8")
+                ),
+                "project_id": selection.project_id,
+                "namespace": selection.namespace,
+                "connection_fingerprint": intent.get("connection_fingerprint"),
+                "document_ids": document_ids,
+                "body_asset_ids": body_asset_ids,
+                "attachment_outcomes": [],
+                "body_files": [],
+                "receipt": receipt,
+                "state": "acquiring_attachments",
+            }
+        else:
+            document_ids = previous.get("document_ids") or {}
+            body_asset_ids = previous.get("body_asset_ids") or {}
+            if set(document_ids) != set(capture.normalized.documents) or set(
+                body_asset_ids
+            ) != set(capture.normalized.documents):
+                raise ValueError("Staged document identity set is invalid")
+        intent["capture_fingerprint"] = fingerprint
+        intent["staging"] = previous
+        checkpoint = dict(job.checkpoint or {})
+        checkpoint["structured_content"] = intent
+        job.checkpoint = checkpoint
+        session.commit()
+
+    occurrence_rows = []
+    for source_id, native in capture.normalized.documents.items():
+        projected = store._native_value(native, document_ids)
+        for path, _ in custody.occurrences(projected):
+            occurrence_rows.append((source_id, path))
+
+    existing_outcomes = {
+        (item["source_id"], tuple(item["path"])): item
+        for item in previous.get("attachment_outcomes", [])
+    }
+    outcomes = dict(existing_outcomes)
+    budget = attachments.Budget()
+    stage_prefix = f"{staging_locator}/private-v1"
+    canonical_storage = create_storage_from_env()
+    staged_assets = {}
+    for source_id, path in occurrence_rows:
+        existing = outcomes.get((source_id, path))
+        if existing and existing.get("state") == State.VERIFIED.value:
+            authorize()
+            facts = custody.Binary(
+                existing["asset_id"],
+                existing["staging_key"],
+                existing["sha256"],
+                existing["size"],
+                existing["mime_type"],
+            )
+            with TemporaryDirectory() as temp:
+                custody._verify_copy(
+                    private_storage, facts, Path(temp) / "verified-stage"
+                )
+            continue
+        candidate = candidates.get((source_id, path))
+        outcome = {
+            "source_id": source_id,
+            "path": list(path),
+            "state": State.UNAVAILABLE.value,
+            "reason": Reason.CONTINUITY.value,
+            "retryable": False,
+            "source_evidence": {},
+        }
+        try:
+            budget.begin()
+            authorize()
+            if candidate is None:
+                raise attachments.Refusal(Reason.CONTINUITY, State.UNAVAILABLE)
+            with TemporaryDirectory() as temp:
+                original = Path(temp) / "original"
+                verified = attachments.acquire(candidate, original, authorize, budget)
+                evidence = candidate.evidence()
+                authority = custody.Authority(
+                    owner, selection.project_id, source_id, ""
+                )
+                with db.get_session() as session:
+                    existing_asset = custody._matching(session, authority, verified)
+                if existing_asset is not None:
+                    custody._verify_copy(
+                        canonical_storage,
+                        existing_asset,
+                        Path(temp) / "existing-asset",
+                    )
+                path_hash = custody.Occurrence(
+                    previous["snapshot_id"], document_ids[source_id], path
+                ).path_hash
+                staging_key = (
+                    f"{stage_prefix}/attachments/{document_ids[source_id]}/{path_hash}"
+                )
+                current = custody.Binary(
+                    (
+                        existing_asset.ident
+                        if existing_asset
+                        else staged_assets.get(
+                            (verified.digest, verified.mime), str(uuid4())
+                        )
+                    ),
+                    staging_key,
+                    verified.digest,
+                    verified.size,
+                    verified.mime,
+                )
+                with original.open("rb") as stream:
+                    private_storage.upload_stream(stream, staging_key, verified.mime)
+                custody._verify_copy(
+                    private_storage, current, Path(temp) / "verified-stage"
+                )
+                outcome = {
+                    "source_id": source_id,
+                    "path": list(path),
+                    "state": State.VERIFIED.value,
+                    "reason": None,
+                    "retryable": False,
+                    "source_evidence": evidence,
+                    "asset_id": current.ident,
+                    "staging_key": current.key,
+                    "sha256": current.digest,
+                    "size": current.size,
+                    "mime_type": current.mime,
+                    "reuse_existing": existing_asset is not None,
+                }
+                staged_assets[(verified.digest, verified.mime)] = current.ident
+        except PermissionError:
+            raise
+        except attachments.Refusal as exc:
+            try:
+                source_evidence = candidate.evidence() if candidate else {}
+            except attachments.Refusal:
+                source_evidence = {}
+            outcome.update(
+                state=exc.state.value,
+                reason=exc.reason.value,
+                retryable=exc.retryable,
+                source_evidence=source_evidence,
+            )
+        except (OSError, StorageError):
+            try:
+                source_evidence = candidate.evidence() if candidate else {}
+            except attachments.Refusal:
+                source_evidence = {}
+            outcome.update(
+                state=State.FAILED.value,
+                reason=Reason.STORAGE.value,
+                retryable=True,
+                source_evidence=source_evidence,
+            )
+        outcomes[(source_id, path)] = outcome
+        _record_staged_attachment(
+            db,
+            job_id=job_id,
+            attempt_generation=attempt_generation,
+            owner=owner,
+            selection=selection,
+            connection=connection,
+            manifest=previous,
+            outcomes=outcomes,
+        )
+
+    binding_map = {key: value for key, value in outcomes.items()}
+    body_keys = []
+    records = store._stage(
+        canonical_storage,
+        body_keys,
+        capture,
+        previous["snapshot_id"],
+        receipt,
+        stage_storage=private_storage,
+        staging_prefix=stage_prefix,
+        document_ids=document_ids,
+        body_asset_ids=body_asset_ids,
+        attachment_bindings=binding_map,
+    )
+    body_files = []
+    for asset, doc, _link, mapping in records:
+        key = f"{stage_prefix}/bodies/{asset.id}.json"
+        data = private_storage.download_file(key)
+        if (
+            len(data) != asset.filesize
+            or store.compute_content_hash(data) != asset.content_hash
+        ):
+            raise OSError("Staged structured body failed verification")
+        body_files.append(
+            {
+                "document_id": doc.id,
+                "asset_id": asset.id,
+                "source_id": mapping.source_id,
+                "source_kind": mapping.source_kind,
+                "staging_key": key,
+                "sha256": asset.content_hash,
+                "size": asset.filesize,
+                "deterministic_id": asset.deterministic_id,
+                "normalized_slug": asset.normalized_slug,
+            }
+        )
+    previous["attachment_outcomes"] = list(outcomes.values())
+    previous["body_files"] = body_files
+    previous["state"] = "staged"
+    _record_staged_attachment(
+        db,
+        job_id=job_id,
+        attempt_generation=attempt_generation,
+        owner=owner,
+        selection=selection,
+        connection=connection,
+        manifest=previous,
+        outcomes=outcomes,
+    )
+    return previous
+
+
+def _record_staged_attachment(
+    db, *, job_id, attempt_generation, owner, selection, connection, manifest, outcomes
+):
+    manifest = dict(manifest)
+    manifest["attachment_outcomes"] = list(outcomes.values())
+    with db.get_session() as session:
+        job = (
+            session.query(db_models.OpenAIAccountImportJob)
+            .filter_by(id=str(job_id), source_system="notion", user_id=owner)
+            .with_for_update()
+            .one_or_none()
+        )
+        if job is None or job.status != AccountImportStatus.RUNNING.value:
+            raise PermissionError("Structured import attempt is unavailable")
+        intent = dict((job.checkpoint or {}).get("structured_content") or {})
+        if (
+            intent.get("cancel_requested") is True
+            or intent.get("attempt_generation") != attempt_generation
+            or intent.get("selection") != _selection_payload(selection)
+            or intent.get("capture_fingerprint") != manifest.get("fingerprint")
+        ):
+            raise PermissionError("Structured import attempt is no longer authorized")
+        connection.require_current(session)
+        store.require_project(session, owner, selection.project_id, lock=True)
+        checkpoint = dict(job.checkpoint or {})
+        current = dict(checkpoint.get("structured_content") or {})
+        current["staging"] = manifest
+        checkpoint["structured_content"] = current
+        job.checkpoint = checkpoint
+        session.commit()
 
 
 def persist_selected_notion_content(

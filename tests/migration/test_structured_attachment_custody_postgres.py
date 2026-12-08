@@ -1,5 +1,8 @@
 """Mandatory disposable PostgreSQL schema, transaction and filesystem custody proof."""
 
+# Imported pytest fixtures intentionally share names with fixture arguments.
+# ruff: noqa: F811
+
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from hashlib import sha256
@@ -9,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,13 +21,15 @@ from guardian.connections.notion import attachments
 from guardian.db import models
 from guardian.services import (
     structured_attachment_store as custody,
+)
+from guardian.services import (
     structured_content_store as documents,
 )
 from tests.connections.test_notion_attachment_acquisition import PDF
 from tests.migration.test_structured_content_persistence_postgres import (
     _legacy,
-    live,
-    temporary_postgres,
+    live,  # noqa: F401
+    temporary_postgres,  # noqa: F401
 )
 from tests.services.test_structured_content_store import rich_capture
 
@@ -186,7 +192,10 @@ def test_racing_verification_and_constraints(admitted, monkeypatch, race):
     with pytest.raises(RuntimeError, match="discard structured attachment custody"):
         command.downgrade(config, PARENT)
     with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == REVISION
+        assert (
+            conn.scalar(text("SELECT version_num FROM alembic_version"))
+            == ScriptDirectory.from_config(config).get_current_head()
+        )
     assert custody.read_attachment(request, db, storage, paths[1]) == PDF
     assert documents.read_admission(request, db, "files", storage=storage) == snap
     with engine.begin() as conn:
@@ -251,6 +260,7 @@ def test_sql_rollback_and_lost_commit_acknowledgment(admitted):
 
 def test_publication_locks_source_grant_until_commit(admitted, monkeypatch, tmp_path):
     from sqlalchemy.exc import OperationalError
+
     from guardian.connections.notion import credentials
 
     _, engine, db, request, storage, _, paths, _ = admitted
@@ -295,7 +305,7 @@ def test_publication_locks_source_grant_until_commit(admitted, monkeypatch, tmp_
 
 
 def test_incompatible_active_identity_fails_closed(admitted):
-    _, engine, db, request, storage, _, paths, publish = admitted
+    _, engine, db, _request, storage, _, paths, publish = admitted
     with engine.begin() as conn:
         conn.execute(
             text(
