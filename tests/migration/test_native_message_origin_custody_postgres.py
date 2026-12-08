@@ -30,6 +30,7 @@ from tests.services.test_memory_vault_read_projection import (
 PARENT = "e4b7c2d9a601"
 REVISION = "f6d9b2c4a701"
 PRESENTATION_POLICY = "57d4c1a98e26"
+INACTIVE_VOICE_BUDGET = "1b6c8d9e2f40"
 ACCOUNT = "native-custody@example.invalid"
 OTHER = "other-native-custody@example.invalid"
 FIXTURE = json.loads(
@@ -69,8 +70,10 @@ def database(monkeypatch):
 
 @pytest.fixture
 def database_with_current_orm(database):
-    """Install presentation and policy for cases that open the combined ORM."""
-    command.upgrade(database[2], PRESENTATION_POLICY)
+    """Install independent schema branches required by the current ORM."""
+    config = database[2]
+    command.upgrade(config, PRESENTATION_POLICY)
+    command.upgrade(config, INACTIVE_VOICE_BUDGET)
     return database
 
 
@@ -221,6 +224,7 @@ def test_upgrade_creation_immutability_and_downgrade(database_with_current_orm):
         with psycopg.connect(url) as conn:
             installed = conn.execute("SELECT version_num FROM alembic_version")
             assert {revision for (revision,) in installed} == {
+                INACTIVE_VOICE_BUDGET,
                 PRESENTATION_POLICY,
                 REVISION,
             }
@@ -231,9 +235,11 @@ def test_upgrade_creation_immutability_and_downgrade(database_with_current_orm):
         assert read_message(url, native_message) is None
         command.downgrade(config, f"{REVISION}@{PARENT}")
         with psycopg.connect(url) as conn:
-            assert conn.execute(
-                "SELECT version_num FROM alembic_version"
-            ).fetchall() == [(PRESENTATION_POLICY,)]
+            installed = conn.execute("SELECT version_num FROM alembic_version")
+            assert {revision for (revision,) in installed} == {
+                INACTIVE_VOICE_BUDGET,
+                PRESENTATION_POLICY,
+            }
     finally:
         pg._sa_engine.dispose()
         orm.engine.dispose()
