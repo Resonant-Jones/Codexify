@@ -1,8 +1,16 @@
 import os
 
 import pytest
+from fastapi import HTTPException
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 import guardian.embedding_engine as embedding_engine
+from guardian.core.dependencies import (
+    get_account_user_scope,
+    require_account_session,
+)
+from guardian.routes import embeddings as embeddings_route
 from guardian.vector import store as vector_store_module
 
 VALID_KEY = os.environ["GUARDIAN_API_KEY"]
@@ -139,5 +147,60 @@ def test_embeddings_endpoint_accepts_local_backends(
     assert data["vectors"] == [[0.125, 0.875]]
     assert len(_RecordingVectorStore.created) == 1
     assert _RecordingVectorStore.created[0].items == [
-        {"text": "hello embeddings", "meta": {"source": "api/embeddings"}}
+        {
+            "text": "hello embeddings",
+            "meta": {
+                "source": "api/embeddings",
+                "user_id": "local",
+            },
+        }
     ]
+
+
+def test_embeddings_route_requires_account_scope():
+    route = next(
+        route
+        for route in embeddings_route.router.routes
+        if isinstance(route, APIRoute) and route.path == "/api/embeddings"
+    )
+    dependencies = {dependency.call for dependency in route.dependant.dependencies}
+
+    assert require_account_session in dependencies
+    assert get_account_user_scope in dependencies
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ["item"] * (embeddings_route.MAX_EMBEDDING_ITEMS + 1),
+        ["x" * (embeddings_route.MAX_EMBEDDING_TEXT_CHARS + 1)],
+        [
+            "x" * embeddings_route.MAX_EMBEDDING_TEXT_CHARS
+            for _ in range(
+                embeddings_route.MAX_EMBEDDING_AGGREGATE_CHARS
+                // embeddings_route.MAX_EMBEDDING_TEXT_CHARS
+                + 1
+            )
+        ],
+    ],
+    ids=["item-count", "item-length", "aggregate-length"],
+)
+def test_embeddings_request_rejects_resource_excess(texts):
+    with pytest.raises(ValidationError):
+        embeddings_route.EmbeddingsRequest(texts=texts, embedder="dummy")
+
+
+def test_embeddings_rate_limit_is_per_account(monkeypatch):
+    embeddings_route._rate_buckets.clear()
+    monkeypatch.setattr(embeddings_route.time, "monotonic", lambda: 100.0)
+
+    for _ in range(embeddings_route.EMBEDDING_RATE_LIMIT):
+        embeddings_route._enforce_embeddings_rate_limit("account-a")
+    embeddings_route._enforce_embeddings_rate_limit("account-b")
+
+    with pytest.raises(HTTPException) as error:
+        embeddings_route._enforce_embeddings_rate_limit("account-a")
+
+    assert error.value.status_code == 429
+    assert error.value.headers == {"Retry-After": "60"}
+    embeddings_route._rate_buckets.clear()
