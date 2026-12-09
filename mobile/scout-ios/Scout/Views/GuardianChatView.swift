@@ -27,6 +27,8 @@ struct GuardianChatView: View {
     @State private var selectedThread: ThreadNav?
     @State private var navigation = ScoutNavigationState()
     @State private var navigationPath = NavigationPath()
+    @State private var dockOrder: [ScoutDockShortcut] = []
+    @State private var keyboardVisible = false
     @State private var isNavigationExpanded = false
     @AccessibilityFocusState private var historyButtonFocused: Bool
     @AccessibilityFocusState private var sidebarCloseFocused: Bool
@@ -93,6 +95,11 @@ struct GuardianChatView: View {
                             }
                         }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if navigationPath.isEmpty && !keyboardVisible && !dockOrder.isEmpty {
+                        dock
+                    }
+                }
                 .allowsHitTesting(!navigation.isSidebarOpen)
                 .accessibilityHidden(navigation.isSidebarOpen)
 
@@ -112,6 +119,12 @@ struct GuardianChatView: View {
             .simultaneousGesture(sidebarOpenGesture)
         }
         .task { await loadThreads() }
+        .onAppear { reloadDock() }
+        .onChange(of: storedProfileData) { _, _ in reloadDock() }
+        .onChange(of: accountGeneration) { _, _ in reloadDock() }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in reloadDock() }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .task(id: shortcutRouter.pending?.id) { handleShortcut() }
         .sheet(item: $shortcutLibraryItem) { reference in
             if let context = try? ScoutThreadActionContext.selected(), context.scope == reference.scope {
@@ -534,6 +547,38 @@ struct GuardianChatView: View {
 
     private func openSidebar() {
         navigation.isSidebarOpen = true
+    }
+
+    private func reloadDock() {
+        dockOrder = ScoutDockPreferences.standard.load().order
+    }
+
+    private var dock: some View {
+        HStack(spacing: ScoutVisualStyle.gap) {
+            ForEach(dockOrder) { shortcut in
+                Button { activateDockShortcut(shortcut) } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: shortcut.systemImage)
+                        Text(shortcut.title).font(.caption2)
+                    }
+                    .frame(minWidth: ScoutVisualStyle.controlMinimum, minHeight: ScoutVisualStyle.controlMinimum)
+                    .foregroundStyle(shortcut.isSelected(in: navigation) ? accentTheme.tint : Color.primary)
+                    .background {
+                        if shortcut.isSelected(in: navigation) {
+                            Capsule().fill(accentTheme.tint.opacity(0.15))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shortcut.title)
+                .accessibilityAddTraits(shortcut.isSelected(in: navigation) ? .isSelected : [])
+            }
+        }
+        .padding(ScoutVisualStyle.inset / 2)
+        .background { ScoutFloatingSurface(Capsule()) }
+        .padding(.horizontal, ScoutVisualStyle.inset)
+        .padding(.bottom, ScoutVisualStyle.inset / 2)
+        .frame(maxWidth: .infinity)
     }
 
     /// Dock activation shares the live navigation owner. Its route actions do
