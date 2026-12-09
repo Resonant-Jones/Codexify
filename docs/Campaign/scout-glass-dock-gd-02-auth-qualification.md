@@ -28,6 +28,14 @@ Device Hub showed the separately installed application on ScoutNode (iPhone 16 P
 
 After the initial receipt, the operator reported being logged in. A subsequent Device Hub observation showed the conversation chooser and Dock, but did not show account status or a protected read; the report is not yet independent authentication proof. The operator was asked to confirm the in-app account status and select a test conversation. Authorization for a test inference was requested separately and remains pending.
 
+### Integrated qualification continuation
+
+The operator subsequently authorized one inference in a designated test conversation. On ScoutNode, the separate app showed that conversation selected, with Guardian selected in the Dock. The conversation content is omitted from this receipt. The message area displayed **“Messages request timed out after 5 seconds.”** A screenshot observation also showed the Dock overlapping the composer at rest; the requirement that the composer sit above the Dock **failed** in this observed layout. The timeout's cause and the scope of the overlap across devices are not established. No application code was changed.
+
+The following outcomes were not demonstrated in this continuation: Guardian restoration after another destination; Projects activation; Library activation; selected project and thread preservation across those transitions; unsent draft preservation; live inference continuity; completed result readback; software keyboard show/hide; and pushed-detail Dock hiding and root restoration. The operator was asked to activate Projects; the last observed screen remained on the conversation. No inference was submitted in this continuation while the conversation read was timing out. The single inference authorization was granted but not consumed. Account sign-in was operator-reported; a protected read or account status has not been independently verified.
+
+Device inventory at this continuation still listed the original `ai.resonantconstructs.codexify.scout` build 118 and the separate qualification installation. Inventory establishes installation metadata, not byte identity. Recent Dock design feedback remains deferred, and the observed composer overlap requires a separately authorized fix. GD-03 and release remain **HOLD**.
+
 Each integrated check remains pending: Guardian workspace restoration; Projects browser; Library; project/thread preservation; unsent draft; authorized active inference; result readback in the originating thread; keyboard presentation/dismissal; and Dock hiding for pushed details and restoration at root. The operator must select an authorized connection and complete the existing authentication flow before these can be assessed. No inference should be submitted without explicit authorization. The operator's recent visual and interaction feedback remains deferred product-design input, outside this task.
 
 ## Governance and validation
