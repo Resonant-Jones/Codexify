@@ -40,10 +40,11 @@ environment, change macOS security settings, or infer release readiness.
   is `next-proof-needed`: Electron aborted before the trusted window was
   created; temporary-profile cleanup passed. This is historical evidence for
   its recorded source and machine only.
-- The later 2026-08-04 minimal-launch reconciliation reports 18 successful
-  minimal Electron launches and explicitly does not claim production Browser
-  Host qualification. Neither result substitutes for this task's current
-  entrypoint run.
+- The 2026-08-04 Electron reconciliation reports 18 clean exits; readiness,
+  window, and page-load sentinels were observed in 12 attempts. Six
+  LaunchServices child sentinels were not captured. It explicitly does not
+  claim production Browser Host qualification. This bounded evidence does not
+  substitute for this task's current entrypoint run.
 - A separate development Guardian negotiation/attachment path exists. It is
   not the deterministic loopback proof below and cannot establish production
   Guardian authentication or release support.
@@ -87,7 +88,21 @@ metadata about its own invocation only; it is not Browser Host runtime proof.
 ## Scope and safety boundaries
 
 - Use only the existing repository checkout and installed
-  `browser_host/node_modules`. No network access is required or authorized.
+  `browser_host/node_modules`. Permit task-owned loopback HTTP communication
+  bound to `127.0.0.1` on task-selected ephemeral ports, as used by the
+  deterministic Guardian stub and fixture. All external network access is
+  prohibited.
+- Do not apply the B00-B blanket network-denied profile if it blocks the
+  required loopback connections. Before launch, inspect the proof path for
+  network destinations. If an independently enforced egress control is
+  available without changing system security settings, configure and verify
+  that it permits only the task's loopback endpoints while denying external
+  egress; record the control and its probe results. If there is no such
+  control, describe external-egress prevention as procedural, not enforced.
+  If the diagnostic or macOS trust assessment might attempt an external
+  connection and that attempt cannot be safely denied, stop before launch and
+  record the blocker. Never infer enforcement from the absence of a logged
+  external request.
 - Do not run `npm install`, `npm ci`, package-manager repair, Electron download,
   version migration, re-signing, quarantine removal, `sudo`, Gatekeeper/SIP
   changes, or Electron sandbox bypass flags.
@@ -99,9 +114,11 @@ metadata about its own invocation only; it is not Browser Host runtime proof.
   qualified Node 20 binary only if it still passes identity checks. Do not
   assume ChatGPT's bundled Node or the B00-B binary is appropriate without
   checking it.
-- Inspect Electron/Playwright versions from the installed dependency graph and
-  compare them with the committed package manifest and lockfile before launch.
-  No lockfile or dependency-tree mutation is permitted.
+- Inspect the complete installed dependency graph and compare each applicable
+  installed package resolution with the committed package lock before launch.
+  No lockfile or dependency-tree mutation is permitted. Matching installed
+  metadata to lockfile metadata does not cryptographically verify installed
+  package contents.
 - The diagnostic must use its existing production entrypoint, trusted-shell
   settings, and deterministic loopback Guardian stub/fixture. No real website,
   production Guardian, production credential, account, capture, or attachment
@@ -155,22 +172,58 @@ task's `PATH` and verify `command -v node` resolves to `B02_NODE`):
 ```sh
 command -v npm
 npm --version
-npm ls --all --depth=0
-npm ls electron playwright @codexify/browser-host-contracts
+npm ls --all --json --long > "$B02_OUT/npm-ls.json"
 node -p 'JSON.stringify({node:require("./package.json").engines.node,electron:require("electron/package.json").version,playwright:require("playwright/package.json").version,contracts:require("./contracts/package.json").version})'
 shasum -a 256 package.json package-lock.json contracts/package.json contracts/package-lock.json
 ```
 
-Run these from `browser_host/`. Record each command and exit status. `npm ls`
-must show a complete, valid installed graph at the package's exact pinned
-versions. Do not run a command that resolves, downloads, or updates packages.
+Run these from `browser_host/`. Record each command and exit status. `B02_OUT`
+must already be a verified task-owned directory. Capture the complete
+`npm ls --all --json --long` output there. Compare every installed package path
+and version reported by that graph with the corresponding `packages` entry in
+`package-lock.json`; check the lockfile's `resolved`, `integrity`, and `link`
+metadata where applicable, including nested resolutions and the local
+contracts link. Stop if the graph is incomplete, invalid, extraneous, or
+cannot be mapped unambiguously to the lockfile. Do not run a command that
+resolves, downloads, or updates packages. This is a metadata correspondence
+check; it does not prove that installed files match the package tarball's
+cryptographic integrity digest.
 
 ## Runtime proof procedure
 
-Create a unique output directory under `/private/tmp`; verify it is new and
-owned by this task. Capture start time and baseline Browser Host/Electron
-process inventory using bounded process matching. Do not log unrelated command
-lines or terminate unrelated processes.
+Before package inspection, create a unique output directory under
+`/private/tmp`; verify it is new and owned by this task. Capture start time and
+baseline Browser Host/Electron process inventory using bounded process
+matching. Do not log unrelated command lines or terminate unrelated
+processes. The fixture and Guardian stub bind only to `127.0.0.1` on ephemeral
+ports. The runner creates temporary profile directories with `fs.mkdtempSync`
+before each Electron launch and has cleanup in `finally` blocks. Snapshot the
+relevant profile-name inventory before and after execution so any newly
+created task-owned profiles can be checked; do not delete a path unless this
+run's ownership is established.
+
+The existing runner has bounded timeouts on several operations: its Electron
+binary check uses 10 seconds; its direct launch waits 2.5 seconds before
+sending SIGTERM; Playwright launch uses 30 seconds; negotiation state waits use
+3 and 15 seconds; and `spawnSync` commands default to 5 seconds. These do not
+bound the whole runner: no explicit timeout is set for `app.firstWindow()`,
+`waitForLoadState()`, renderer evaluations, `app.close()`, or fixture/stub
+close calls, and no overall wall-clock deadline is implemented. On direct
+launch timeout, the helper sends SIGTERM and resolves immediately without
+waiting to observe the child close. Its profile is removed in `finally`, but
+the reported `temporaryProfileRemaining: false` is set before that removal
+and is not checked afterward. The Playwright profile is also removed in
+`finally` and has an explicit post-removal existence check. Do not present
+these as stronger process or cleanup evidence than the code provides.
+
+Before launch, establish whether an already available, task-owned supervisor
+can impose a finite overall deadline on the runner without modifying it and
+without weakening loopback-only network policy. If no such supervisor is
+available, record that the runner has some bounded internal waits but no
+established overall timeout and stop before launch. If the supervisor must
+terminate a timed-out run, inspect the process and profile inventories and
+clean only newly created, positively identified task-owned profile paths;
+otherwise report process termination and residual cleanup as indeterminate.
 
 From `browser_host/`, run the existing proof runner once with the selected
 absolute Node executable, followed by its validator:
@@ -212,6 +265,9 @@ source commit and machine OS/architecture:
    absence, and bounded pre/post-run process inventory. The current runner
    awaits fixture and stub closure but suppresses their close errors; report
    this as attempted cleanup, not independently verified successful closure.
+   Distinguish the Playwright profile's post-removal check from the direct
+   launch profile's unverified post-removal state. Report any overall timeout
+   supervisor separately from the runner's internal timeouts.
 8. **Separate development Guardian proof:** identify the existing
    `proof:guardian-negotiation` and `proof:guardian-attachment` entrypoints and
    their committed evidence/status as separate development-only paths. Do not
@@ -220,8 +276,13 @@ source commit and machine OS/architecture:
 
 Record failures and missing sentinels rather than flattening the run into a
 single pass/fail. The runner's final `status` and `rootCauseClassification`
-must be copied exactly. A successful deterministic fixture run proves only
-this bounded local entrypoint path on the named target.
+must be copied exactly. Completing the B02 reporting task with a blocked,
+failed, or indeterminate receipt does not qualify the Browser Host and does
+not by itself satisfy B03-A's B02 prerequisite. A successful deterministic
+fixture run is evidence only for this bounded local entrypoint path on the
+named target; an operator must review the receipt and explicitly reconcile
+campaign dependency status. Read-only architecture research may continue
+independently, while dependent implementation remains gated.
 
 ## Acceptance criteria
 
@@ -230,6 +291,9 @@ this bounded local entrypoint path on the named target.
 - The production `src/main.js` entrypoint diagnostic and its validator ran on
   the same identified Node and installed dependency graph, or the precise
   reason they could not run is recorded.
+- Completing the receipt is not automatically equivalent to Browser Host
+  qualification or satisfaction of B03-A's dependency; campaign status is
+  reconciled separately against the recorded evidence.
 - Every milestone above is reported independently, including negative and
   unavailable sentinels.
 - Temporary fixture, stub, process, and profile cleanup is explicitly
