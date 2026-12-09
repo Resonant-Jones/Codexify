@@ -66,6 +66,11 @@ struct GuardianChatView: View {
                     workspaceContent
                         .modifier(ScoutAdaptiveContentFrame(availableWidth: geometry.size.width))
                         .modifier(ScoutCanvas())
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if navigationPath.isEmpty && !keyboardVisible && !dockOrder.isEmpty {
+                                dock
+                            }
+                        }
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbarBackground(.hidden, for: .navigationBar)
                         .toolbar {
@@ -94,11 +99,6 @@ struct GuardianChatView: View {
                                 }.navigationTitle("New Project")
                             }
                         }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if navigationPath.isEmpty && !keyboardVisible && !dockOrder.isEmpty {
-                        dock
-                    }
                 }
                 .allowsHitTesting(!navigation.isSidebarOpen)
                 .accessibilityHidden(navigation.isSidebarOpen)

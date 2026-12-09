@@ -1,0 +1,13 @@
+# GD-02 Dock and composer layout correction
+
+**Starting revision:** `d740f353ce78e4184f0511c7d4c9edd94dc605a0`. **Status:** candidate, physical composer verification pending; GD-03 and release remain HOLD.
+
+The physical GD-02 observation showed the Dock overlapping the composer. Source inspection found the Dock inset outside the `NavigationStack`, whereas both existing and draft composer insets are inside its root workspace. The observed overlap shows those insets did not compose correctly on that device; the precise SwiftUI layout mechanism has not been independently instrumented.
+
+In `GuardianChatView.swift`, the Dock's existing conditional safe-area inset moves inside the navigation stack to the root workspace, outside both composer insets. It uses the Dock's measured view height rather than a fixed offset. The existing keyboard, empty-order and path conditions are retained; the composer, preference scope and navigation owner are unchanged. The candidate must still be verified for multiline layout, scrolling, safe areas, keyboard presentation and dismissal, empty order, and pushed-detail return on device.
+
+Focused Swift package tests passed 11/11; the full suite passed 205/205. The requested unsigned generic iOS build succeeded, with existing App Intents deprecation and orientation warnings. Swift package tests do not mount the SwiftUI view. The separate signed Scout device build succeeded using the existing temporary widget-omitting project and was installed under `ai.resonantconstructs.codexify.scout.gd01-ipad-proof`. It launched on ScoutNode and showed the Dock on the conversation chooser. Device inventory also lists original build 118; this is installation metadata, not byte-identity proof. The test conversation must be reopened to verify the composer; no physical composer result is claimed yet.
+
+Subsequently the operator reopened the test conversation. Device Hub showed the composer above the Dock with visibly separate controls at rest, and conversation messages loaded. This observation supports the single-line resting layout on this iPhone; it does not prove touch handling, multiline, keyboard, scrolling, empty-order or detail behavior. The prior timeout did not recur in this observation; its cause remains unknown. A multiline keyboard check was requested and is pending.
+
+The earlier five-second message-read timeout remains a separate observation; its cause was not investigated in this task. No inference was submitted. Integrated navigation and task continuity remain unqualified. The requested future Dock size, bottom integration, optical material, sliding interaction and dedicated Projects destination remain deferred design observations.
