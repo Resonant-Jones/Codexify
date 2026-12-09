@@ -188,10 +188,19 @@ describe("ChatGPTImportModal account export intake", () => {
 
     it("treats a valid empty list as a successful first-time import state", async () => {
       act(() => __setAuthStateForTests({ ready: true, status: "authenticated", token: "fixture-session" }));
-      apiMocks.listSources.mockResolvedValue([]);
+      let resolveSources!: (sources: []) => void;
+      const sources = new Promise<[]>((resolve) => {
+        resolveSources = resolve;
+      });
+      apiMocks.listSources.mockReturnValue(sources);
       const user = userEvent.setup();
       render(<ChatGPTImportModal open onOpenChange={vi.fn()} />);
-      await user.type(await screen.findByRole("textbox", { name: "New source name" }), "Synthetic");
+      const sourceName = await screen.findByRole("textbox", { name: "New source name" });
+      expect(sourceName).toBeDisabled();
+      await act(async () => resolveSources([]));
+      await waitFor(() => expect(sourceName).toBeEnabled());
+      await user.type(sourceName, "Synthetic");
+      expect(sourceName).toHaveValue("Synthetic");
       expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Choose Folder" })).toBeDisabled();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
