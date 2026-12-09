@@ -268,6 +268,8 @@ def process_account_import_task(
         return False
 
     service = service or _get_service()
+    structured_attempt = None
+    structured_owner = None
     try:
         # Queue fields locate the accepted job only. For structured content,
         # Guardian resolves the owner, selection and attempt from the durable
@@ -283,8 +285,14 @@ def process_account_import_task(
                     .one_or_none()
                 )
                 source_system = str(queued_job.source_system) if queued_job else ""
+                structured_owner = (
+                    str(queued_job.user_id)
+                    if queued_job is not None and source_system == "notion"
+                    else None
+                )
             if source_system == "notion":
                 attempt = begin_notion_structured_import_attempt(service_db, job_id)
+                structured_attempt = attempt
                 captured = dispatch_structured_import_acquisition(
                     db=service_db,
                     job_id=attempt["job_id"],
@@ -712,12 +720,21 @@ def process_account_import_task(
             else "account_import_worker_failed"
         )
         try:
-            service.fail_job(
-                job_id=job_id,
-                user_id=user_id,
-                code=code,
-                message=str(exc) or exc.__class__.__name__,
-            )
+            if structured_attempt is not None:
+                service.fail_structured_import_attempt(
+                    job_id=structured_attempt["job_id"],
+                    user_id=structured_attempt["user_id"],
+                    attempt_generation=structured_attempt["attempt_generation"],
+                    code=code,
+                    message=str(exc) or exc.__class__.__name__,
+                )
+            else:
+                service.fail_job(
+                    job_id=job_id,
+                    user_id=structured_owner or user_id,
+                    code=code,
+                    message=str(exc) or exc.__class__.__name__,
+                )
         except Exception:
             logger.exception(
                 "[account-import] failed to persist terminal failure job_id=%s",

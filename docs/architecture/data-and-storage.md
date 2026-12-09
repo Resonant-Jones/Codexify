@@ -531,8 +531,9 @@ Redis currently carries multiple distinct responsibilities for the main chat loo
 - `codexify:queue:chat-embed`
   - background embedding queue for chat messages adjacent to the main completion path
 - `codexify:queue:account-import`
-  - dedicated OpenAI account-export work queue; payloads contain only job/account identity, while file manifests and checkpoints remain in Postgres
-  - startup recovery republishes durable `queued`/`running` jobs after worker restart; this is resume support, not exactly-once queue delivery
+  - account-import work queue for existing OpenAI account exports and explicitly admitted Notion structured-content imports; payloads contain only job/account identity, while manifests and checkpoints remain in Postgres
+  - startup recovery republishes durable `queued`/`running` jobs after worker restart; structured imports revalidate their fenced attempt, admission, Project and Connection before remote work or publication
+  - recovery is resume support, not exactly-once queue delivery; terminal jobs are not restarted after queue redelivery, and the G2.4c scripted proof does not qualify Redis delivery or acknowledgment behavior
 - health-probe queue keys
   - `/health/chat` creates an ephemeral probe queue and performs a bounded push/pop round trip
   - this proves Redis queue operations are reachable for that probe, not end-to-end completion progress
