@@ -150,9 +150,11 @@ Stop before runtime execution if the index has staged or unmerged entries; if
 Browser Host tracked files have unexplained changes; if the receipt already
 exists; if the accepted campaign/ADR no longer permits this proof; if required
 local tools or installed packages are absent or inconsistent; if the selected
-Node is below the declared requirement; or if a network/security exception,
-download, installation, permission elevation, or system prompt would be
-needed. Preserve all existing work and report the precise blocker.
+Node is below the declared requirement; or if external network permission,
+system security changes, download, installation, permission elevation, or a
+system prompt would be needed. A task-owned loopback-only connection is
+permitted as specified above; external network access remains prohibited.
+Preserve all existing work and report the precise blocker.
 
 Record the exact Node executable and hash without printing its environment:
 
@@ -245,7 +247,8 @@ source commit and machine OS/architecture:
 
 1. **Toolchain/package preflight:** selected Node identity; manifest/lockfile
    hashes; installed package versions; Electron binary version and
-   architecture; dependency graph result.
+   architecture; dependency graph result; and whether external-egress
+   prevention was procedurally specified or independently enforced.
 2. **Minimal Electron launch:** binary check and direct launch result from the
    diagnostic, including exit code or signal. This does not prove the host
    entrypoint.
@@ -287,7 +290,8 @@ independently, while dependent implementation remains gated.
 ## Acceptance criteria
 
 - Toolchain prerequisites were verified without modifying dependencies or
-  making network requests, or a specific blocked outcome was recorded.
+  making external network requests, or a specific blocked outcome was
+  recorded. Only the task-owned loopback communications are permitted.
 - The production `src/main.js` entrypoint diagnostic and its validator ran on
   the same identified Node and installed dependency graph, or the precise
   reason they could not run is recorded.
