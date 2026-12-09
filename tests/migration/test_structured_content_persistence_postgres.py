@@ -1,5 +1,12 @@
 """Real Alembic and document persistence proof on disposable PostgreSQL."""
 
+# These shared pytest fixtures intentionally overlap function parameter names.
+# ruff: noqa: F811
+
+# These shared pytest fixtures intentionally overlap function parameter names.
+
+import json
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -22,7 +29,7 @@ from guardian.services import structured_content_store as store
 from guardian.services.account_export import build_account_export_zip
 from tests.migration.test_persona_profile_manifest_binding_migration import (
     _insert_user,
-    temporary_postgres,
+    temporary_postgres,  # noqa: F401 - shared disposable PostgreSQL fixture
 )
 from tests.services.test_structured_content_store import rich_capture
 
@@ -37,14 +44,10 @@ def _legacy(conn):
             text("INSERT INTO projects (name, user_id) VALUES (:name,:name)"),
             {"name": owner},
         )
-    conn.execute(
-        text(
-            """
+    conn.execute(text("""
         INSERT INTO uploaded_documents (id,user_id,project_id,filename,filesize,mime_type,src_url)
         VALUES ('legacy','a',1,'existing.txt',8,'text/plain','/media/documents/existing.txt')
-    """
-        )
-    )
+    """))
     return dict(
         conn.execute(text("SELECT * FROM uploaded_documents WHERE id='legacy'"))
         .mappings()
@@ -184,13 +187,21 @@ def test_racing_claims_constraints_downgrade_and_export(live, monkeypatch):
 
     export_db = PgDB(dsn)
     try:
-        for version in (None, "account-export.v3"):
-            with pytest.raises(
-                RuntimeError, match="cannot preserve structured snapshots"
-            ):
-                build_account_export_zip(
-                    export_db, AuthenticatedUser("a", "user"), schema_version=version
-                )
+        with pytest.raises(
+            RuntimeError, match="structured_content_requires_account_export_v12"
+        ):
+            build_account_export_zip(
+                export_db,
+                AuthenticatedUser("a", "user"),
+                schema_version="account-export.v3",
+            )
+        archive_path = Path(
+            build_account_export_zip(export_db, AuthenticatedUser("a", "user"))
+        )
+        with zipfile.ZipFile(archive_path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["schema_version"] == "account-export.v12"
+        archive_path.unlink()
         other = Path(
             build_account_export_zip(export_db, AuthenticatedUser("b", "user"))
         )

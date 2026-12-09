@@ -4321,6 +4321,114 @@ class PgDB(ChatDB):
             conn=conn,
         )
 
+    def restore_account_export_structured_snapshots(
+        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection | None = None
+    ) -> dict[str, int]:
+        return self._restore_account_export_rows(
+            table_name="structured_snapshots",
+            pk_column="id",
+            columns=(
+                "id",
+                "user_id",
+                "project_id",
+                "admission_key",
+                "fingerprint",
+                "document_count",
+                "receipt",
+            ),
+            rows=rows,
+            conn=conn,
+            json_columns=("receipt",),
+            unique_key_columns=(("user_id", "admission_key"),),
+        )
+
+    def restore_account_export_structured_document_mappings(
+        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection | None = None
+    ) -> dict[str, int]:
+        return self._restore_account_export_rows(
+            table_name="structured_document_mappings",
+            pk_column="document_id",
+            columns=(
+                "document_id",
+                "snapshot_id",
+                "user_id",
+                "project_id",
+                "source_kind",
+                "source_id",
+            ),
+            rows=rows,
+            conn=conn,
+            unique_key_columns=(("snapshot_id", "source_kind", "source_id"),),
+        )
+
+    def restore_account_export_structured_attachment_custody(
+        self, rows: list[dict[str, Any]], *, conn: psycopg.Connection | None = None
+    ) -> dict[str, int]:
+        if conn is None:
+            with self._connect() as restore_conn:
+                return self.restore_account_export_structured_attachment_custody(
+                    rows, conn=restore_conn
+                )
+        imported = skipped = failed = unresolved = 0
+        columns = (
+            "document_id",
+            "path_hash",
+            "occurrence_path",
+            "user_id",
+            "project_id",
+            "state",
+            "reason",
+            "retryable",
+            "asset_id",
+            "verified_at",
+            "source_evidence",
+        )
+        for row in rows:
+            normalized = self._restore_account_export_normalize_row(
+                table_name="structured_attachment_custody",
+                row=dict(row),
+                columns=columns,
+            )
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT "
+                    + ", ".join(columns)
+                    + " FROM structured_attachment_custody WHERE document_id = %s AND path_hash = %s",
+                    (normalized["document_id"], normalized["path_hash"]),
+                )
+                existing = cur.fetchone()
+                if existing is not None:
+                    current = {
+                        key: _normalize_export_value(existing[key]) for key in columns
+                    }
+                    if current == normalized:
+                        skipped += 1
+                        continue
+                    raise ValueError(
+                        "structured_attachment_custody row conflicts with an existing row"
+                    )
+                params = [
+                    (
+                        _to_json(normalized[column])
+                        if column in {"occurrence_path", "source_evidence"}
+                        else normalized[column]
+                    )
+                    for column in columns
+                ]
+                cur.execute(
+                    f"INSERT INTO structured_attachment_custody ({', '.join(columns)}) "
+                    f"VALUES ({', '.join(['%s'] * len(columns))}) "
+                    "ON CONFLICT (document_id, path_hash) DO NOTHING",
+                    params,
+                )
+                imported += 1
+        return {
+            "imported": imported,
+            "skipped": skipped,
+            "failed": failed,
+            "unresolved": unresolved,
+        }
+
     def restore_account_export_media_aliases(
         self,
         rows: list[dict[str, Any]],
@@ -5981,6 +6089,12 @@ def fetch_account_export_bundle_for_user(
     payload_order = ACCOUNT_EXPORT_PAYLOAD_ORDER
     if include_unified_memory:
         payload_order += ACCOUNT_EXPORT_UNIFIED_MEMORY_PAYLOAD_ORDER
+    if read_import_state:
+        payload_order += (
+            ("structured_snapshots", "", ""),
+            ("structured_document_mappings", "", ""),
+            ("structured_attachment_custody", "", ""),
+        )
     if not user_id:
         return {family: [] for family in payload_order}
 
@@ -5990,19 +6104,19 @@ def fetch_account_export_bundle_for_user(
         with conn.cursor() as cur:
             # The upgrade decision and all rows must come from one snapshot.
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            # The account ZIP reader opts into import-state checks. Detect
-            # retained receipts even after their documents have been deleted.
+            structured_snapshots: list[dict[str, Any]] = []
             if read_import_state:
                 cur.execute("SELECT to_regclass('structured_snapshots') AS relation")
                 if cur.fetchone()["relation"] is not None:
-                    cur.execute(
-                        "SELECT 1 FROM structured_snapshots WHERE user_id = %s LIMIT 1",
+                    structured_snapshots = _export_rows(
+                        cur,
+                        """
+                        SELECT id, user_id, project_id, admission_key, fingerprint,
+                               document_count, receipt
+                        FROM structured_snapshots WHERE user_id = %s ORDER BY id
+                        """,
                         (user_id,),
                     )
-                    if cur.fetchone() is not None:
-                        raise RuntimeError(
-                            "Account archive cannot preserve structured snapshots"
-                        )
             sources, groups = [], []
             if read_import_state:
                 sources = _export_rows(
@@ -6028,6 +6142,44 @@ def fetch_account_export_bundle_for_user(
             bundles: dict[str, list[dict[str, Any]]] = {
                 family: [] for family in payload_order
             }
+            if read_import_state:
+                bundles["structured_snapshots"] = structured_snapshots
+                snapshot_ids = [row["id"] for row in structured_snapshots]
+                bundles["structured_document_mappings"] = (
+                    _export_rows(
+                        cur,
+                        """
+                        SELECT document_id, snapshot_id, user_id, project_id,
+                               source_kind, source_id
+                        FROM structured_document_mappings
+                        WHERE user_id = %s AND snapshot_id = ANY(%s)
+                        ORDER BY snapshot_id, source_kind, source_id
+                        """,
+                        (user_id, snapshot_ids),
+                    )
+                    if snapshot_ids
+                    else []
+                )
+                document_ids = [
+                    row["document_id"]
+                    for row in bundles["structured_document_mappings"]
+                ]
+                bundles["structured_attachment_custody"] = (
+                    _export_rows(
+                        cur,
+                        """
+                        SELECT document_id, path_hash, occurrence_path, user_id,
+                               project_id, state, reason, retryable, asset_id,
+                               verified_at, source_evidence
+                        FROM structured_attachment_custody
+                        WHERE user_id = %s AND document_id = ANY(%s)
+                        ORDER BY document_id, path_hash
+                        """,
+                        (user_id, document_ids),
+                    )
+                    if document_ids
+                    else []
+                )
 
             source_column = ""
             if read_import_state:
@@ -6056,6 +6208,14 @@ def fetch_account_export_bundle_for_user(
                 [
                     row.get("project_id")
                     for row in bundles["chat_threads"]
+                    if row.get("project_id") is not None
+                ],
+            )
+            project_ids = _append_unique(
+                project_ids,
+                [
+                    row.get("project_id")
+                    for row in structured_snapshots
                     if row.get("project_id") is not None
                 ],
             )
@@ -6565,6 +6725,7 @@ def fetch_account_export_bundle_for_user(
                 or groups
                 or include_import_project_lifecycle
                 or native_origin_archive
+                or bool(structured_snapshots)
             ):
                 bundles["projects"] = _export_rows(
                     cur,

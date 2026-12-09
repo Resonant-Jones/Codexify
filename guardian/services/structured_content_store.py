@@ -791,7 +791,7 @@ def publish_staged_worker_import(
             continue
         target = f"documents/structured/attachments/{outcome['asset_id']}"
         if outcome["asset_id"] in new_asset_keys:
-            if new_asset_keys[outcome["asset_id"]][1:] != (
+            if new_asset_keys[outcome["asset_id"]][2:] != (
                 outcome["sha256"],
                 outcome["size"],
                 outcome["mime_type"],

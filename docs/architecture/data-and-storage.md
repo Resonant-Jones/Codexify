@@ -492,6 +492,19 @@ invariant is established.
 
 ## Data Risk Hotspots
 
+### Structured-content account archive and binary custody
+
+Structured pages, databases, and record pages remain in the canonical
+`uploaded_documents` and `media_assets` ownership domain. The account archive
+v12 adds snapshot receipts, source mappings, and attachment occurrence custody
+as explicit payload families. Restore validates archive hashes and references,
+then writes bundled bytes to destination storage before the canonical database
+transaction inserts their asset and document references. PostgreSQL and object
+storage are separate durability systems: a failed restore can leave safe,
+unreferenced staged bytes, but it must not publish a reference to missing or
+unverified data. Archive receipts preserve historical provenance; they do not
+restore Connection, worker-attempt, or import-execution authority.
+
 - PII surfaces:
   - `chat_messages.content`
   - `uploaded_documents.parsed_text`
