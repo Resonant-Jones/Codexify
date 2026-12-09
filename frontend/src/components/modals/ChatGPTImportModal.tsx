@@ -7,6 +7,7 @@
 
 import React, { useState, useRef, useSyncExternalStore } from "react";
 
+import { AuthSignInAction, authSignInSurface } from "@/components/auth/AuthSignInAction";
 import { Button } from "@/components/ui/button";
 import { useAuthState } from "@/lib/authState";
 import { getRuntimeConfigSync, getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
@@ -468,16 +469,31 @@ export function ChatGPTImportModal({
           color: "var(--text)",
         }}
       >
-        <div>
-          <h2 className="text-lg font-semibold">Import Conversation History</h2>
-          <p
-            className="text-sm mt-1 opacity-70"
-            style={{ color: "var(--muted)" }}
+        {showSignIn ? (
+          <div
+            className={`${authSignInSurface} grid gap-3 rounded-xl border p-4`}
+            style={{ borderColor: "var(--panel-border)" }}
           >
-            Bring over chats from a complete account export. Start with the
-            service and account it came from.
-          </p>
-        </div>
+            <div>
+              <h2 className="text-lg font-semibold">Sign in to continue</h2>
+              <p className="mt-1 text-sm">
+                Sign in to load your saved sources and import conversation history into your account.
+              </p>
+            </div>
+            <AuthSignInAction className="w-full">Sign in to Codexify</AuthSignInAction>
+          </div>
+        ) : (
+          <div>
+            <h2 className="text-lg font-semibold">Import Conversation History</h2>
+            <p
+              className="text-sm mt-1 opacity-70"
+              style={{ color: "var(--muted)" }}
+            >
+              Bring over chats from a complete account export. Start with the
+              service and account it came from.
+            </p>
+          </div>
+        )}
 
         <fieldset
           aria-label="Account import source"
@@ -531,21 +547,8 @@ export function ChatGPTImportModal({
               );
             })}
           </div>
-          {importAuthBlocked && (
-            <div role="status" className="mt-3 space-y-1">
-              {showSignIn ? (
-                <>
-                  <p>{sourceSystem === "openai"
-                    ? "Sign in to load your saved OpenAI import sources."
-                    : "Sign in to import your conversation history."}</p>
-                  <a href="/login" className="inline-flex rounded px-1 py-1 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2">
-                    Sign in
-                  </a>
-                </>
-              ) : (
-                <p>Checking your session…</p>
-              )}
-            </div>
+          {importAuthBlocked && !showSignIn && (
+            <p role="status" className="mt-3">Checking your session…</p>
           )}
           {selectingOpenAISource && !importAuthBlocked && (
             <div className="mt-3 grid gap-3 rounded-lg border p-3" style={{ borderColor: "var(--panel-border)" }}>
@@ -688,6 +691,7 @@ export function ChatGPTImportModal({
               <Button
                 type="button"
                 size="sm"
+                variant={showSignIn ? "ghost" : "default"}
                 aria-describedby={exportInstructionsId}
                 onClick={() => folderRef.current?.click()}
                 disabled={exportControlsDisabled}
@@ -967,6 +971,7 @@ export function ChatGPTImportModal({
             <Button
               type="button"
               onClick={handleMigrate}
+              variant={showSignIn ? "ghost" : "default"}
               disabled={!file || exportControlsDisabled}
               className="rounded-full px-4"
             >

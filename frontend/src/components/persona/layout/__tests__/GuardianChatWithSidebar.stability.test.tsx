@@ -551,6 +551,7 @@ describe("GuardianChatWithSidebar stability contract", () => {
     authState.ready = true;
     rerender(<GuardianChatWithSidebar guardianName="Guardian" userName="User" />);
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    expect(screen.getByText("Sign in to continue in Guardian.")).toBeVisible();
 
     runtimeAuthState.mode = "local";
     rerender(<GuardianChatWithSidebar guardianName="Guardian" userName="User" />);

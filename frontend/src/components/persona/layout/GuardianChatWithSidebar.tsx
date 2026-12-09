@@ -4,7 +4,8 @@
  */
 import React, { useMemo } from "react";
 import clsx from "clsx";
-import { ChevronRight, Menu } from "lucide-react";
+import { ChevronRight, Lock, Menu } from "lucide-react";
+import { AuthSignInAction, authSignInSurface } from "@/components/auth/AuthSignInAction";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -2346,27 +2347,39 @@ export default function GuardianChatWithSidebar({
               <PromptLibraryPortal />
               <PromptCostIndicator summary={imprintZero.status?.system_prompt_meta} />
               {auth.ready && auth.status === "unauthenticated" && (
-                <div
-                  className="mx-4 mt-3 rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: "var(--panel-border)", color: "var(--text)" }}
-                >
-                  <div>Authentication required.</div>
-                  {!isTauriRuntime() && getRuntimeConfigSync().authMode === "remote" ? (
-                    <a href="/login" className="mt-1 inline-flex rounded px-1 py-1 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2">
-                      Sign in
-                    </a>
-                  ) : formatDesktopAuthDiagnostics().length ? (
-                    <div className="mt-1 space-y-0.5 text-[11px] leading-5 text-[color:var(--muted)]">
-                      {formatDesktopAuthDiagnostics().map((line) => (
-                        <div key={line}>{line}</div>
-                      ))}
+                !isTauriRuntime() && getRuntimeConfigSync().authMode === "remote" ? (
+                  <div
+                    className={`${authSignInSurface} mx-4 mt-3 flex flex-col gap-3 rounded-lg border p-3 text-sm sm:flex-row sm:items-center sm:justify-between`}
+                    style={{ borderColor: "var(--panel-border)" }}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <Lock aria-hidden="true" size={18} className="mt-0.5 shrink-0" />
+                      <div>
+                        <p className="font-semibold">Authentication required.</p>
+                        <p className="mt-0.5">Sign in to continue in Guardian.</p>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="mt-1 text-[11px] leading-5 text-[color:var(--muted)]">
-                      Sign in or provide a dev key in local development.
-                    </div>
-                  )}
-                </div>
+                    <AuthSignInAction className="shrink-0">Sign in</AuthSignInAction>
+                  </div>
+                ) : (
+                  <div
+                    className="mx-4 mt-3 rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: "var(--panel-border)", color: "var(--text)" }}
+                  >
+                    <div>Authentication required.</div>
+                    {formatDesktopAuthDiagnostics().length ? (
+                      <div className="mt-1 space-y-0.5 text-[11px] leading-5 text-[color:var(--muted)]">
+                        {formatDesktopAuthDiagnostics().map((line) => (
+                          <div key={line}>{line}</div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[11px] leading-5 text-[color:var(--muted)]">
+                        Sign in or provide a dev key in local development.
+                      </div>
+                    )}
+                  </div>
+                )
               )}
               {showWorkspacePreview && (
                 <div className="absolute inset-0 z-[110] pointer-events-auto">
