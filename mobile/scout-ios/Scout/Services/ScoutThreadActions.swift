@@ -165,6 +165,83 @@ struct ScoutThreadActionContext {
     }
 }
 
+/// Device-local presentation state. The key contains only the existing
+/// non-secret thread-action scope; credentials remain in the in-memory binding.
+struct ScoutDockPreferences {
+    struct Selection: Equatable {
+        let scope: String
+        let accountGeneration: Int
+
+        fileprivate var storageKey: String { "scout.dock.order.v1." + scope }
+    }
+
+    struct Snapshot {
+        let selection: Selection?
+        let order: [ScoutDockShortcut]
+        fileprivate let bindingIsCurrent: () -> Bool
+    }
+
+    private let defaults: UserDefaults
+    private let bindingProvider: () -> (selection: Selection, isCurrent: () -> Bool)?
+
+    init(
+        defaults: UserDefaults = .standard,
+        bindingProvider: @escaping () -> (selection: Selection, isCurrent: () -> Bool)?
+    ) {
+        self.defaults = defaults
+        self.bindingProvider = bindingProvider
+    }
+
+    static var standard: Self {
+        Self {
+            guard let context = try? ScoutThreadActionContext.selected() else { return nil }
+            let generation = UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration")
+            let selection = Selection(scope: context.scope, accountGeneration: generation)
+            return (selection, {
+                guard UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == generation,
+                      let current = try? ScoutThreadActionContext.selected() else { return false }
+                return context.isCurrent(current)
+            })
+        }
+    }
+
+    func load() -> Snapshot {
+        guard let binding = bindingProvider() else {
+            return Snapshot(selection: nil, order: ScoutDockShortcut.defaultOrder, bindingIsCurrent: { false })
+        }
+        let data = defaults.data(forKey: binding.selection.storageKey)
+        return Snapshot(selection: binding.selection,
+                        order: Self.decode(data),
+                        bindingIsCurrent: binding.isCurrent)
+    }
+
+    @discardableResult
+    func save(_ order: [ScoutDockShortcut], from snapshot: Snapshot) -> Bool {
+        guard let captured = snapshot.selection,
+              let current = bindingProvider(),
+              captured == current.selection,
+              snapshot.bindingIsCurrent(),
+              current.isCurrent(),
+              let data = try? JSONEncoder().encode(Self.unique(order).map(\.id)) else { return false }
+        defaults.set(data, forKey: captured.storageKey)
+        return true
+    }
+
+    private static func decode(_ data: Data?) -> [ScoutDockShortcut] {
+        guard let data, let identities = try? JSONDecoder().decode([String].self, from: data) else {
+            return ScoutDockShortcut.defaultOrder
+        }
+        if identities.isEmpty { return [] }
+        let eligible = unique(identities.compactMap(ScoutDockShortcut.init(rawValue:)).filter(\.isEligible))
+        return eligible.isEmpty ? ScoutDockShortcut.defaultOrder : eligible
+    }
+
+    private static func unique(_ order: [ScoutDockShortcut]) -> [ScoutDockShortcut] {
+        var seen: Set<ScoutDockShortcut> = []
+        return order.filter { $0.isEligible && seen.insert($0).inserted }
+    }
+}
+
 // Shared thread services plus selection checks; no App Intents, HTTP or auth implementation here.
 struct ScoutThreadActions {
     let current: () throws -> ScoutThreadActionContext
