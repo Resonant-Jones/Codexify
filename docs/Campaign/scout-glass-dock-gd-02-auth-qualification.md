@@ -26,6 +26,8 @@ The built plist contains empty Air account enablement, issuer, client and audien
 
 Device Hub showed the separately installed application on ScoutNode (iPhone 16 Pro, iOS 27.3), at **Choose a conversation**, with the Dock mounted. The actual Settings page and sign-in entry were not observed during this investigation. No account sign-in, Guardian protected read, inference or result was performed. Build 118 remains installed.
 
+After the initial receipt, the operator reported being logged in. A subsequent Device Hub observation showed the conversation chooser and Dock, but did not show account status or a protected read; the report is not yet independent authentication proof. The operator was asked to confirm the in-app account status and select a test conversation. Authorization for a test inference was requested separately and remains pending.
+
 Each integrated check remains pending: Guardian workspace restoration; Projects browser; Library; project/thread preservation; unsent draft; authorized active inference; result readback in the originating thread; keyboard presentation/dismissal; and Dock hiding for pushed details and restoration at root. The operator must select an authorized connection and complete the existing authentication flow before these can be assessed. No inference should be submitted without explicit authorization. The operator's recent visual and interaction feedback remains deferred product-design input, outside this task.
 
 ## Governance and validation
