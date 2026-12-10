@@ -99,6 +99,27 @@ and rebuild the recovery manifest around the newly observed state.
 
 ## Transactional rehearsal and recovery
 
+The repository's executable rehearsal is
+`tests/migration/test_claude_import_project_scope_postgres.py::test_exact_cohort_project_recovery_preserves_links_and_reverses`.
+It runs through the existing opt-in disposable PostgreSQL fixture and must not
+be pointed at Air or Private Preview. The fixture starts with two accounts and
+a foreign-owned legacy bucket, imports only synthetic records, and verifies an
+exact 63-thread / 784-message set. It creates representative uploaded and
+generated documents, media assets, image rows, Gallery aliases, thread-document
+edges, project-document links, and an unrelated thread/document control. The
+test performs a transaction rollback, commits a synthetic move, reverses only
+the captured prior Project IDs, and compares the before-state again.
+
+The invoked rehearsal command is:
+
+```sh
+PGUSER=codex_test \
+CODEXIFY_RECALL_SOURCE_TEST_PG_SOCKET=/tmp/codexify-recall-01a.<disposable>/socket \
+CODEXIFY_RECALL_SOURCE_TEST_PG_PORT=<disposable-port> \
+python -m pytest -q \
+  tests/migration/test_claude_import_project_scope_postgres.py
+```
+
 In a disposable PostgreSQL database, create synthetic Projects with the same
 ownership shape and seed 63 threads / 784 messages plus unrelated controls.
 Capture the selected thread IDs, message IDs, provenance columns and metadata,
