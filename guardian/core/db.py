@@ -608,7 +608,7 @@ def create_chat_completion_attempt(
     authored_turn: AuthoredChatTurn | None = None,
     accepted_user_message_id: int | None = None,
     persona_selection_snapshot: PersonaSelectionSnapshot | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     """Commit the authenticated resource binding before publishing the task."""
     if deadline_snapshot is not None:
         if not isinstance(deadline_snapshot, AcceptedChatTaskDeadline):
@@ -638,17 +638,22 @@ def create_chat_completion_attempt(
         )
     ):
         raise StaleChatTurnError()
+    project_instruction_snapshot: dict[str, Any] | None = None
     with chatlog_db._sa_session() as session:
         source_id = None
         turn = None
         if accepted_account_id is not None or authored_turn is not None:
             # New message inserts also lock this thread via their foreign key.
             # The subsequent receipt read is serialized with those inserts.
-            owner = (
-                session.query(ChatThread.user_id)
+            thread_row = (
+                session.query(ChatThread.user_id, ChatThread.project_id)
                 .filter_by(id=thread_id)
                 .with_for_update()
-                .scalar()
+                .one_or_none()
+            )
+            owner = thread_row.user_id if thread_row is not None else None
+            thread_project_id = (
+                thread_row.project_id if thread_row is not None else None
             )
         if accepted_account_id is not None:
             from guardian.db.models import User
@@ -687,6 +692,16 @@ def create_chat_completion_attempt(
                 thread_id=thread_id,
                 lock_source=True,
             )
+        if accepted_account_id is not None and thread_project_id is not None:
+            from guardian.core.project_instructions import (
+                capture_active_project_instruction_snapshot,
+            )
+
+            project_instruction_snapshot = capture_active_project_instruction_snapshot(
+                session,
+                account_id=accepted_account_id,
+                project_id=thread_project_id,
+            )
         attempt = ChatCompletionAttempt(
             request_id=request_id,
             backend_task_id=backend_task_id,
@@ -698,6 +713,16 @@ def create_chat_completion_attempt(
             turn_lock_token=turn_lock_token,
             accepted_account_id=accepted_account_id,
             accepted_user_message_id=source_id,
+            accepted_project_id=(
+                project_instruction_snapshot["project_id"]
+                if project_instruction_snapshot
+                else None
+            ),
+            accepted_project_instruction_revision_id=(
+                uuid.UUID(project_instruction_snapshot["revision_id"])
+                if project_instruction_snapshot
+                else None
+            ),
         )
         # Historical callers can write attempts on pre-attribution schemas.
         # A captured selection always requires successful custody persistence.
@@ -719,6 +744,7 @@ def create_chat_completion_attempt(
                 request_id, turn["content"]
             )
         session.add(attempt)
+    return project_instruction_snapshot
 
 
 def mark_chat_completion_attempt_accepted(

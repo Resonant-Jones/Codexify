@@ -45,6 +45,7 @@ describe("ProjectList imported project presentation", () => {
   it("gives the first, middle, and last tiles independently reachable action menus", async () => {
     const onPick = vi.fn();
     const onRequestRename = vi.fn();
+    const onRequestInstructions = vi.fn();
     const onArchiveProject = vi.fn();
     const onRestoreProject = vi.fn();
     const onDeleteProject = vi.fn();
@@ -61,6 +62,7 @@ describe("ProjectList imported project presentation", () => {
         currentId={null}
         onPick={onPick}
         onRequestRename={onRequestRename}
+        onRequestInstructions={onRequestInstructions}
         onArchiveProject={onArchiveProject}
         onRestoreProject={onRestoreProject}
         onDeleteProject={onDeleteProject}
@@ -74,14 +76,20 @@ describe("ProjectList imported project presentation", () => {
     expect(onPick).not.toHaveBeenCalled();
     let menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: /Rename/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Instructions/i })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: /^Archive$/i })).toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: /Delete/i })).not.toBeInTheDocument();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /^Archive$/i }));
     await waitFor(() => expect(onArchiveProject).toHaveBeenCalledWith("active"));
 
+    fireEvent.click(triggers[0]);
+    menu = screen.getByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Instructions/i }));
+    expect(onRequestInstructions).toHaveBeenCalledWith(expect.objectContaining({ id: "active" }));
+
     fireEvent.click(triggers[1]);
     menu = screen.getByRole("menu");
-    expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Rename/i }));
     await waitFor(() => {
       expect(onRequestRename).toHaveBeenCalledWith(expect.objectContaining({ id: "general", name: "My Home" }));

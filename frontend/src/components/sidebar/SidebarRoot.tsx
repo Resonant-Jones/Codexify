@@ -8,6 +8,7 @@ import type { ConversationOriginSystem } from "@/contracts/conversationOrigin";
 import ThreadList from "./ThreadList";
 import ProjectList from "./ProjectList";
 import ProjectFormModal from "./ProjectFormModal";
+import ProjectInstructionsModal from "./ProjectInstructionsModal";
 import useSidebarThreads, { type SidebarPersistenceConfig } from "./useSidebarThreads";
 import useProjectsCache, {
   type UseProjectsCacheResult,
@@ -181,6 +182,7 @@ export default function SidebarRoot({
   const [toast, setToast] = React.useState<ActiveToast | null>(null);
   const [showProjectModal, setShowProjectModal] = React.useState(false);
   const [projectToRename, setProjectToRename] = React.useState<Project | null>(null);
+  const [projectForInstructions, setProjectForInstructions] = React.useState<Project | null>(null);
   const [savingProject, setSavingProject] = React.useState(false);
   const [projectModalError, setProjectModalError] = React.useState<string | null>(null);
   const [showProjectKnowledgeBaseNotice, setShowProjectKnowledgeBaseNotice] = React.useState(() => {
@@ -701,6 +703,7 @@ export default function SidebarRoot({
                 setProjectModalError(null);
                 setProjectToRename(project);
               }}
+              onRequestInstructions={setProjectForInstructions}
               onArchiveProject={(id) => setProjectArchived(id, true)}
               onRestoreProject={(id) => setProjectArchived(id, false)}
               onDeleteProject={handleDeleteProject}
@@ -751,6 +754,10 @@ export default function SidebarRoot({
         }
         isSaving={savingProject}
         error={projectModalError}
+      />
+      <ProjectInstructionsModal
+        project={projectForInstructions}
+        onClose={() => setProjectForInstructions(null)}
       />
     </div>
   );

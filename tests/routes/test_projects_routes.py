@@ -322,3 +322,67 @@ class TestProjectsIntegration:
 
         # Verify all updates were called
         assert mock_db.update_project.call_count == 3
+
+
+class TestProjectInstructionsRoutes:
+    def test_read_and_write_are_scoped_to_authenticated_owner(
+        self, test_client, mock_db, monkeypatch
+    ):
+        mock_db.list_projects.return_value = [
+            {"id": 1, "name": "Research", "user_id": "local", "description": ""}
+        ]
+        read = {
+            "active": {"revision_id": "rev-3", "revision": 3, "content": "active", "status": "active"},
+            "drafts": [],
+        }
+        write_calls = []
+        monkeypatch.setattr(
+            projects_routes,
+            "read_project_instructions_for_owner",
+            lambda _db, *, account_id, project_id: (
+                read if (account_id, project_id) == ("local", 1) else None
+            ),
+        )
+        monkeypatch.setattr(
+            projects_routes,
+            "write_project_instructions_for_owner",
+            lambda _db, **kwargs: (
+                write_calls.append(kwargs)
+                or {"active": {"revision": kwargs["expected_revision"] + 1}, "drafts": []}
+            ),
+        )
+
+        response = test_client.get("/api/projects/1/instructions")
+        assert response.status_code == 200
+        assert response.json()["active"]["content"] == "active"
+
+        response = test_client.put(
+            "/api/projects/1/instructions",
+            json={"content": "next", "expected_revision": 3},
+        )
+        assert response.status_code == 200
+        assert response.json()["active"]["revision"] == 4
+        assert write_calls == [
+            {
+                "account_id": "local",
+                "project_id": 1,
+                "content": "next",
+                "expected_revision": 3,
+            }
+        ]
+
+    def test_multi_account_owner_mismatch_is_denied(
+        self, test_client, mock_db
+    ):
+        mock_db.list_projects.return_value = [
+            {"id": 1, "name": "Foreign", "user_id": "owner-b", "description": ""}
+        ]
+        test_client.app.dependency_overrides[
+            projects_routes.get_request_user_scope
+        ] = lambda: RequestUserScope(
+            user_id="owner-a", account_id="owner-a", multi_user_enabled=True
+        )
+
+        response = test_client.get("/api/projects/1/instructions")
+
+        assert response.status_code == 403

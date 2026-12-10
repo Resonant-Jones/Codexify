@@ -213,8 +213,10 @@ from guardian.tasks.chat_deadline import (
 from guardian.tasks.types import (
     ChatCompletionTask,
     PersonaSelectionSnapshot,
+    ProjectInstructionSnapshot,
     TaskLifecycleState,
 )
+from guardian.core.project_instructions import get_pinned_project_instruction_for_owner
 from guardian.tools.chat_exposure import (
     HISTORY_SEARCH_COMMAND_ID,
     REPOSITORY_SEARCH_COMMAND_ID,
@@ -546,6 +548,10 @@ class ChatCompletionEnqueueError(RuntimeError):
         self.queue_name = queue_name
         self.cause_class = cause_class
         super().__init__(reason)
+
+
+class ProjectInstructionSnapshotUnavailable(RuntimeError):
+    """An accepted turn cannot safely resolve its pinned instruction revision."""
 
 
 @dataclass(frozen=True)
@@ -1226,7 +1232,7 @@ def enqueue_chat_completion(
         raise
 
     try:
-        create_chat_completion_attempt(
+        project_instruction_snapshot = create_chat_completion_attempt(
             dependencies.chatlog_db,
             request_id=task.request_id,
             backend_task_id=task_identity,
@@ -1244,6 +1250,11 @@ def enqueue_chat_completion(
                 else {}
             ),
             **({"authored_turn": authored_turn} if authored_turn else {}),
+        )
+        task.project_instruction_snapshot = (
+            ProjectInstructionSnapshot(**project_instruction_snapshot)
+            if project_instruction_snapshot
+            else None
         )
     except Exception as exc:
         if participant is not None and participant_prepared:
@@ -5855,6 +5866,26 @@ async def build_messages_for_llm(
         except (TypeError, ValueError):
             project_id_for_prompt = None
 
+    project_instructions: str | None = None
+    instruction_snapshot = getattr(task, "project_instruction_snapshot", None)
+    if instruction_snapshot is not None:
+        try:
+            pinned_instruction = get_pinned_project_instruction_for_owner(
+                dependencies.chatlog_db,
+                account_id=context_user_id,
+                project_id=instruction_snapshot.project_id,
+                revision_id=instruction_snapshot.revision_id,
+            )
+        except Exception:
+            raise ProjectInstructionSnapshotUnavailable(
+                "project_instruction_snapshot_unavailable"
+            ) from None
+        if not pinned_instruction:
+            raise ProjectInstructionSnapshotUnavailable(
+                "project_instruction_snapshot_unavailable"
+            )
+        project_instructions = pinned_instruction["content"]
+
     bundle: dict[str, Any] = {}
     trace: dict[str, Any] | None = None
     trace_candidate: dict[str, Any] | None = None
@@ -5992,6 +6023,7 @@ async def build_messages_for_llm(
                 bundle=bundle,
                 profile=resolved_profile,
                 identity_context=identity_context,
+                project_instructions=project_instructions,
             )
             if observation is not None:
                 observation.assembled = resolved_selection
@@ -6011,6 +6043,10 @@ async def build_messages_for_llm(
     except AcceptedChatTaskDeadlineExceeded:
         raise
     except Exception as exc:
+        if instruction_snapshot is not None:
+            raise ProjectInstructionSnapshotUnavailable(
+                "project_instruction_snapshot_unavailable"
+            ) from None
         if observation is not None:
             raise
         logger.warning("[chat-completion] failed to build system prompt: %s", exc)

@@ -1182,6 +1182,70 @@ class Project(Base):
     __mapper_args__ = {"eager_defaults": True}
 
 
+class ProjectInstructionRevision(Base):
+    """Immutable Project guidance revision; activation is a separate lifecycle field."""
+
+    __tablename__ = "project_instruction_revisions"
+
+    revision_id: Mapped[Any] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_provider: Mapped[str | None] = mapped_column(String(32))
+    logical_source: Mapped[str | None] = mapped_column(String(255))
+    source_project_id: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "user_id"],
+            ["projects.id", "projects.user_id"],
+            ondelete="CASCADE",
+            name="fk_project_instruction_revision_owner",
+        ),
+        UniqueConstraint(
+            "project_id", "user_id", "revision",
+            name="uq_project_instruction_revision_number",
+        ),
+        UniqueConstraint(
+            "revision_id", "project_id", "user_id",
+            name="uq_project_instruction_revision_scope",
+        ),
+        CheckConstraint(
+            "revision > 0 AND status IN ('active', 'draft', 'superseded')",
+            name="ck_project_instruction_revision_state",
+        ),
+        CheckConstraint(
+            "(source_provider IS NULL AND logical_source IS NULL AND source_project_id IS NULL) OR "
+            "(source_provider IS NOT NULL AND logical_source IS NOT NULL AND source_project_id IS NOT NULL)",
+            name="ck_project_instruction_revision_source_shape",
+        ),
+        Index(
+            "uq_project_instruction_one_active",
+            "project_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
+        ),
+        Index(
+            "uq_project_instruction_source_identity",
+            "project_id",
+            "user_id",
+            "source_provider",
+            "logical_source",
+            "source_project_id",
+            unique=True,
+            postgresql_where=text("source_provider IS NOT NULL"),
+            sqlite_where=text("source_provider IS NOT NULL"),
+        ),
+    )
+
+
 # =========================
 # Music Projects
 # =========================
@@ -1695,6 +1759,10 @@ class ChatCompletionAttempt(Base):
     accepted_user_message_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True
     )
+    accepted_project_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    accepted_project_instruction_revision_id: Mapped[Any | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
     # Omit this private column from identity/lifecycle loads and unbound INSERTs.
     accepted_intent_revision: Mapped[bytes | None] = mapped_column(
         LargeBinary().evaluates_none(), nullable=True, deferred=True
@@ -1734,6 +1802,26 @@ class ChatCompletionAttempt(Base):
             "(accepted_user_message_id > 0 AND accepted_account_id IS NOT NULL "
             "AND length(trim(accepted_account_id)) > 0)",
             name="ck_chat_attempt_source_requires_account",
+        ),
+        CheckConstraint(
+            "(accepted_project_id IS NULL AND accepted_project_instruction_revision_id IS NULL) OR "
+            "(accepted_project_id IS NOT NULL AND accepted_project_instruction_revision_id IS NOT NULL "
+            "AND accepted_account_id IS NOT NULL)",
+            name="ck_chat_attempt_project_instruction_snapshot_pair",
+        ),
+        ForeignKeyConstraint(
+            [
+                "accepted_project_instruction_revision_id",
+                "accepted_project_id",
+                "accepted_account_id",
+            ],
+            [
+                "project_instruction_revisions.revision_id",
+                "project_instruction_revisions.project_id",
+                "project_instruction_revisions.user_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_chat_attempt_project_instruction_snapshot",
         ),
         CheckConstraint(
             _AcceptedPersonaAttributionCheck(persona_attribution_schema.SHAPE),
