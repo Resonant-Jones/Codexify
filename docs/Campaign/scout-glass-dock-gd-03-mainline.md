@@ -29,3 +29,11 @@ Tested the separate development installation from implementation commit `800ebab
 The final saved Dock order was Guardian, Projects, Library. The earlier unexplained launch observation remains recorded. GD-03 acceptance belongs to the operator.
 
 The operator expressed a preference for rearranging icons directly on the Dock and selected finishing the staged editor first; direct manipulation remains for subsequent design review. The deferred Dock material, size, bottom integration, continuous sliding selection and dedicated Projects destination remain outside this change. No backend, migration or ADR change is intended. This receipt does not accept GD-03 or qualify release.
+
+### Remaining bounded review
+
+The mounted editor's Done action calls the scoped commit. Success dismisses the editor. Rejection sets saveFailed, retains the staged editor, and renders “Changes could not be saved. Check your connection and try again.” This is source inspection of the mounted view. Physical rejection feedback remains unverified because no safe reproduction through the supported interface was available.
+
+The editor observes the stored endpoint profile and account-session generation. Either change invalidates its staged session and calls dismiss. The iPhone Settings sheet presents the editor modally over the existing connection and sign-out controls, preventing their use while that editor is open. Physical transition-driven dismissal remains unverified. Existing preference tests provide rejection and invalidation evidence at the service layer.
+
+The operator requested a deliberate product-design review after customization acceptance and before GD-04. Its agenda includes direct rearrangement of the mounted Dock, continuous sliding selection, haptic feedback, larger dimensions and bottom placement, optical glass material, Explore as a discovery and customization surface, and dedicated Projects navigation alongside the sidebar. These are review proposals requiring subsequent decisions and authorization. The campaign graph and existing destination contract remain governing.
