@@ -22,6 +22,7 @@ struct SettingsAuthView: View {
     @State private var isSigningIn = false
     @State private var isSigningOut = false
     @State private var signInResult: String?
+    @State private var showDockEditor = false
 
     @StateObject private var accessSignIn = ScoutAccessSignIn()
     @StateObject private var accountSignIn = ScoutAccountSignIn()
@@ -159,6 +160,7 @@ struct SettingsAuthView: View {
                 }
 
                 Section {
+                    Button("Customize Dock") { showDockEditor = true }
                     ColorPicker("System Accent", selection: accentSelection, supportsOpacity: false)
                     if systemAccent != ScoutAccentTheme.defaultRGB {
                         Button("Reset System Accent") { systemAccent = ScoutAccentTheme.defaultRGB }
@@ -528,6 +530,7 @@ struct SettingsAuthView: View {
 
             }
             .navigationTitle("Settings")
+            .sheet(isPresented: $showDockEditor) { ScoutDockEditor() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

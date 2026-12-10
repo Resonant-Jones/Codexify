@@ -14,6 +14,34 @@ final class ScoutDockPreferencesTests: XCTestCase {
         }
     }
 
+    func testEditorStagesReordersResetsAndCommitsEmpty() {
+        var edit = ScoutDockEditSession(snapshot: preferences.load())
+        edit.move(.library, by: -2)
+        edit.remove(.guardian)
+        XCTAssertEqual(edit.order, [.library, .projects])
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        edit.insert(.guardian, at: 1)
+        XCTAssertEqual(edit.order, [.library, .guardian, .projects])
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        edit.reset()
+        XCTAssertEqual(edit.order, ScoutDockShortcut.defaultOrder)
+        for item in ScoutDockShortcut.defaultOrder { edit.remove(item) }
+        XCTAssertTrue(edit.commit(using: preferences))
+        XCTAssertEqual(preferences.load().order, [])
+    }
+
+    func testEditorRejectsChangedScopeAndInvalidatedSession() {
+        var edit = ScoutDockEditSession(snapshot: preferences.load())
+        edit.remove(.guardian)
+        selection = .init(scope: "endpoint-b-account-b", accountGeneration: 2)
+        XCTAssertFalse(edit.commit(using: preferences))
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+        edit.invalidate()
+        selection = .init(scope: "endpoint-a-account-a", accountGeneration: 1)
+        XCTAssertFalse(edit.commit(using: preferences))
+        XCTAssertEqual(preferences.load().order, ScoutDockShortcut.defaultOrder)
+    }
+
     override func setUpWithError() throws {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         selection = .init(scope: "endpoint-a-account-a", accountGeneration: 1)

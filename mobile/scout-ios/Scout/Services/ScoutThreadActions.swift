@@ -242,6 +242,37 @@ struct ScoutDockPreferences {
     }
 }
 
+/// A disposable editing session; only a successful commit persists its order.
+struct ScoutDockEditSession {
+    private(set) var order: [ScoutDockShortcut]
+    let snapshot: ScoutDockPreferences.Snapshot
+    private(set) var isValid = true
+
+    init(snapshot: ScoutDockPreferences.Snapshot) {
+        self.snapshot = snapshot
+        self.order = snapshot.order
+    }
+
+    mutating func invalidate() { isValid = false }
+    mutating func reset() { guard isValid else { return }; order = ScoutDockShortcut.defaultOrder }
+    mutating func remove(_ item: ScoutDockShortcut) { guard isValid else { return }; order.removeAll { $0 == item } }
+    mutating func insert(_ item: ScoutDockShortcut, at index: Int) {
+        guard isValid, item.isEligible else { return }
+        order.removeAll { $0 == item }
+        order.insert(item, at: min(max(index, 0), order.count))
+    }
+    mutating func move(_ item: ScoutDockShortcut, by offset: Int) {
+        guard isValid, let index = order.firstIndex(of: item) else { return }
+        let target = min(max(index + offset, 0), order.count - 1)
+        guard target != index else { return }
+        order.remove(at: index)
+        order.insert(item, at: target)
+    }
+    func commit(using preferences: ScoutDockPreferences) -> Bool {
+        isValid && preferences.save(order, from: snapshot)
+    }
+}
+
 // Shared thread services plus selection checks; no App Intents, HTTP or auth implementation here.
 struct ScoutThreadActions {
     let current: () throws -> ScoutThreadActionContext

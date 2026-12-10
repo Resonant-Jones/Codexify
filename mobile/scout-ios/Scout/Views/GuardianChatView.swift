@@ -29,6 +29,7 @@ struct GuardianChatView: View {
     @State private var navigationPath = NavigationPath()
     @State private var dockOrder: [ScoutDockShortcut] = []
     @State private var keyboardVisible = false
+    @State private var showDockEditor = false
     @State private var isNavigationExpanded = false
     @AccessibilityFocusState private var historyButtonFocused: Bool
     @AccessibilityFocusState private var sidebarCloseFocused: Bool
@@ -119,6 +120,7 @@ struct GuardianChatView: View {
             .simultaneousGesture(sidebarOpenGesture)
         }
         .task { await loadThreads() }
+        .sheet(isPresented: $showDockEditor) { ScoutDockEditor() }
         .onAppear { reloadDock() }
         .onChange(of: storedProfileData) { _, _ in reloadDock() }
         .onChange(of: accountGeneration) { _, _ in reloadDock() }
@@ -576,6 +578,8 @@ struct GuardianChatView: View {
         }
         .padding(ScoutVisualStyle.inset / 2)
         .background { ScoutFloatingSurface(Capsule()) }
+        .onLongPressGesture { showDockEditor = true }
+        .accessibilityAction(named: "Customize Dock") { showDockEditor = true }
         .padding(.horizontal, ScoutVisualStyle.inset)
         .padding(.bottom, ScoutVisualStyle.inset / 2)
         .frame(maxWidth: .infinity)
@@ -793,6 +797,112 @@ struct GuardianChatView: View {
         } else { projectCreateError = result.message }
     }
 
+}
+
+/// Shared editor for the Dock gesture and Settings. Preview controls only edit
+/// staged state; they never call the application's navigation owner.
+struct ScoutDockEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("scout.activeEndpointProfile") private var profileData: Data = Data()
+    @AppStorage("scout.accountSessionGeneration") private var generation = 0
+    @State private var session = ScoutDockEditSession(snapshot: ScoutDockPreferences.standard.load())
+    @State private var dragged: ScoutDockShortcut?
+    @State private var dragOffset: CGSize = .zero
+    @State private var previewFrames: [ScoutDockShortcut: CGRect] = [:]
+    @State private var previewFrame: CGRect = .zero
+    @State private var saveFailed = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Dock preview") {
+                    if !session.order.isEmpty {
+                        HStack(spacing: ScoutVisualStyle.gap) {
+                            ForEach(session.order) { item in
+                                VStack(spacing: 2) {
+                                    Image(systemName: item.systemImage)
+                                    Text(item.title).font(.caption2)
+                                }
+                                .frame(minWidth: ScoutVisualStyle.controlMinimum, minHeight: ScoutVisualStyle.controlMinimum)
+                                .contentShape(Rectangle())
+                                .offset(dragged == item ? dragOffset : .zero)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                    previewFrames[item] = $0
+                                }
+                                .highPriorityGesture(dragGesture(item))
+                            }
+                        }
+                        .padding(ScoutVisualStyle.inset / 2)
+                        .background { ScoutFloatingSurface(Capsule()) }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { previewFrame = $0 }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Dock preview")
+                    }
+                    if session.order.isEmpty {
+                        Text("Dock is empty — drop a shortcut here")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
+                            .contentShape(Rectangle())
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { previewFrame = $0 }
+                    }
+                    ForEach(session.order) { item in
+                        HStack {
+                            Label(item.title, systemImage: item.systemImage)
+                            Spacer()
+                            Button("Earlier", systemImage: "arrow.up") { session.move(item, by: -1) }
+                                .labelStyle(.iconOnly).accessibilityLabel("Move \(item.title) earlier")
+                            Button("Later", systemImage: "arrow.down") { session.move(item, by: 1) }
+                                .labelStyle(.iconOnly).accessibilityLabel("Move \(item.title) later")
+                            Button("Remove", systemImage: "minus.circle") { session.remove(item) }
+                                .labelStyle(.iconOnly).accessibilityLabel("Remove \(item.title)")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Section("Available shortcuts") {
+                    ForEach(ScoutDockShortcut.defaultOrder.filter { $0.isEligible && !session.order.contains($0) }) { item in
+                        HStack {
+                            Label(item.title, systemImage: item.systemImage)
+                            Spacer()
+                            Button("Add") { session.insert(item, at: session.order.count) }
+                                .accessibilityLabel("Add \(item.title)")
+                        }
+                        .contentShape(Rectangle())
+                        .offset(dragged == item ? dragOffset : .zero)
+                        .highPriorityGesture(dragGesture(item))
+                    }
+                }
+                Section {
+                    Button("Reset to defaults") { session.reset() }
+                    if saveFailed { Text("Changes could not be saved. Check your connection and try again.").foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Customize Dock")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        if session.commit(using: .standard) { dismiss() } else { saveFailed = true }
+                    }
+                }
+            }
+        }
+        .onChange(of: profileData) { _, _ in session.invalidate(); dismiss() }
+        .onChange(of: generation) { _, _ in session.invalidate(); dismiss() }
+    }
+
+    private func dragGesture(_ item: ScoutDockShortcut) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { value in dragged = item; dragOffset = value.translation }
+            .onEnded { value in
+                defer { dragged = nil; dragOffset = .zero }
+                guard previewFrame.contains(value.location) else { return }
+                let target = session.order.first { previewFrames[$0]?.contains(value.location) == true }
+                let index = target.flatMap { session.order.firstIndex(of: $0) } ?? session.order.count
+                session.insert(item, at: index)
+            }
+    }
 }
 
 // MARK: - New Thread Draft
