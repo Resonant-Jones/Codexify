@@ -90,5 +90,8 @@ when the explicit ID is absent; it must never infer membership from names.
 - [September report of missing Claude project membership](https://github.com/Superkikim/nexus-ai-chat-importer/issues/22)
 - [December 2026 report showing `project_uuid`](https://dev.to/ashimanski/reading-claudes-conversationsjson-branches-artifacts-and-a-node-script-to-markdown-5a8d)
 
-This preview does not clear the ADR-084 / ADR-081 architecture gate for
-Anthropic Project persistence or import.
+The ADR-081 Project-ownership runtime and legacy-reconciliation prerequisite is
+now proven in the repository's disposable PostgreSQL qualification. That does
+not by itself authorize persisted Claude Project import: the UMS campaign still
+parks UMS-08 behind UMS-07. The active Goal's chat/Project/document/instruction
+scope excludes memory import, and the required carve-out decision is pending.
