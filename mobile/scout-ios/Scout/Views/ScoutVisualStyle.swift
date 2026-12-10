@@ -51,16 +51,18 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     let shape: Shape
     let fill: Color?
     let focused: Bool
+    let outlined: Bool
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scoutAccentTheme) private var accentTheme
 
-    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false) {
+    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false, outlined: Bool = true) {
         self.shape = shape
         self.fill = fill
         self.focused = focused
+        self.outlined = outlined
     }
 
     var body: some View {
@@ -74,7 +76,7 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
                 shape.fill(.regularMaterial)
             }
         }
-        .overlay { shape.strokeBorder(border) }
+        .overlay { if outlined || contrast == .increased { shape.strokeBorder(border) } }
         .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.14), radius: ScoutVisualStyle.inset / 3, y: 2)
     }
 }

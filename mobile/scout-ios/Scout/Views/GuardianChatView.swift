@@ -563,7 +563,7 @@ struct GuardianChatView: View {
                         Image(systemName: shortcut.systemImage)
                         Text(shortcut.title).font(.caption2)
                     }
-                    .frame(minWidth: ScoutVisualStyle.controlMinimum, minHeight: ScoutVisualStyle.controlMinimum)
+                    .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
                     .foregroundStyle(shortcut.isSelected(in: navigation) ? accentTheme.tint : Color.primary)
                     .background {
                         if shortcut.isSelected(in: navigation) {
@@ -576,12 +576,12 @@ struct GuardianChatView: View {
                 .accessibilityAddTraits(shortcut.isSelected(in: navigation) ? .isSelected : [])
             }
         }
-        .padding(ScoutVisualStyle.inset / 2)
-        .background { ScoutFloatingSurface(Capsule()) }
+        .padding(.top, 4)
+        .contentShape(Rectangle())
         .onLongPressGesture { showDockEditor = true }
         .accessibilityAction(named: "Customize Dock") { showDockEditor = true }
-        .padding(.horizontal, ScoutVisualStyle.inset)
-        .padding(.bottom, ScoutVisualStyle.inset / 2)
+        .frame(maxWidth: 760)
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
     }
 
@@ -2405,14 +2405,13 @@ struct ScoutConversationBar: View {
     private var canSend: Bool { available && flow.canSubmit }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: ScoutVisualStyle.inset) {
+        HStack(alignment: .bottom, spacing: 4) {
             Button {
                 inputFocused = false
                 flow.optionsPresented = true
             } label: {
                 Image(systemName: "plus").font(.title3)
                     .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-                    .background { ScoutFloatingSurface(Circle()) }
                     .contentShape(Circle())
             }
             .accessibilityLabel("Composer options")
@@ -2425,12 +2424,8 @@ struct ScoutConversationBar: View {
                 .focused($inputFocused)
                 .disabled(!available || flow.isWorking)
                 .accessibilityLabel("Message Guardian")
-                .padding(.horizontal, ScoutVisualStyle.inset)
-                .padding(.vertical, ScoutVisualStyle.inset * 0.75)
+                .padding(.vertical, 10)
                 .frame(minHeight: ScoutVisualStyle.controlMinimum)
-                .background {
-                    ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius), focused: inputFocused)
-                }
 
             Button(action: send) {
                 Group {
@@ -2439,7 +2434,7 @@ struct ScoutConversationBar: View {
                 }
                 .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
                 .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
-                .background { ScoutFloatingSurface(Circle(), fill: canSend ? accentTheme.tint : nil) }
+                .background { ScoutFloatingSurface(Circle(), fill: canSend ? accentTheme.tint : nil, outlined: false) }
                 .contentShape(Circle())
             }
             .accessibilityLabel(flow.isWorking ? "Sending message" : "Send message and request Guardian response")
@@ -2447,7 +2442,14 @@ struct ScoutConversationBar: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.primary)
-        .padding(ScoutVisualStyle.inset)
+        .padding(4)
+        .background {
+            ScoutFloatingSurface(RoundedRectangle(cornerRadius: 28, style: .continuous),
+                                 focused: inputFocused, outlined: false)
+        }
+        .frame(maxWidth: 760)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
         .onAppear { if focusOnAppear { inputFocused = true } }
         .sheet(isPresented: $flow.optionsPresented, onDismiss: { optionsFocused = true }) {
             NavigationStack {
