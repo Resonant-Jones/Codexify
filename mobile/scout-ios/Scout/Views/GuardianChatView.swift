@@ -1268,6 +1268,9 @@ private struct ThreadMessagesView: View {
                     Section {
                         ForEach(Array(messages.enumerated()), id: \.offset) { _, msg in
                             GuardianGenUIMessageRow(message: msg, threadId: airReadOnly ? nil : threadId, isActive: isActive)
+                                .frame(maxWidth: 760, alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
                         }
@@ -1292,6 +1295,7 @@ private struct ThreadMessagesView: View {
                 }
             }
         }
+        .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable { await refreshMessages() }

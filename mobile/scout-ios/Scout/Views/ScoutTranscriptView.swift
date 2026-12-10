@@ -3,6 +3,8 @@ import SwiftUI
 struct ScoutTranscriptView: View {
     let source: String
     var markdown = false
+    @ScaledMetric(relativeTo: .body) private var paragraphSpacing = 12
+    @ScaledMetric(relativeTo: .body) private var proseLineSpacing = 3
     @State private var parsedSource: String?
     @State private var blocks: [ScoutTranscriptFormat.Block]?
     @State private var showSource = false
@@ -14,7 +16,7 @@ struct ScoutTranscriptView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: markdown ? paragraphSpacing : 8) {
             if markdown, parsedSource == source, let blocks, !blocks.isEmpty {
                 ForEach(blocks.indices, id: \.self) { index in
                     blockView(blocks[index])
@@ -94,7 +96,6 @@ struct ScoutTranscriptView: View {
                         }
                     }
                 }
-                .padding(ScoutVisualStyle.inset)
             }
             .modifier(ScoutPanel(secondary: true))
         case .divider:
@@ -105,6 +106,7 @@ struct ScoutTranscriptView: View {
     private func prose(_ text: AttributedString) -> some View {
         Text(text)
             .foregroundStyle(.primary)
+            .lineSpacing(markdown ? proseLineSpacing : 0)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }

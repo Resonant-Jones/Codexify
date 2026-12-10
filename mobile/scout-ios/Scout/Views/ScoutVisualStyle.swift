@@ -207,7 +207,7 @@ struct GuardianMessageRow: View {
     var body: some View {
         Group {
             if message.role == "user" {
-                let widthFraction: CGFloat = widthClass == .regular && !textSize.isAccessibilitySize ? 2.0 / 3.0 : 0.85
+                let widthFraction: CGFloat = widthClass == .regular && !textSize.isAccessibilitySize ? 2.0 / 3.0 : 0.78
                 ScoutRequestWidthLimit(fraction: widthFraction) {
                     content.modifier(ScoutRaisedRequestMaterial())
                 }
