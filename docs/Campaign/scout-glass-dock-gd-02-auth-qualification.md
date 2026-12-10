@@ -41,3 +41,25 @@ Each integrated check remains pending: Guardian workspace restoration; Projects 
 ## Governance and validation
 
 ADR-088 and ADR-092 remain governing: Guardian owns account identity and session validity, ingress admission remains distinct, and development signing grants no new authority. No ADR, source, entitlements, Xcode project or backend changes were made. The current missing-entry explanation is conditional on the default mode; callback behavior and the active device profile require mounted evidence. `git rev-parse HEAD`, `git status --short`, `xcodebuild -list`, and Debug `-showBuildSettings` were inspected. Documentation and diff validation are recorded in the task closeout; no application tests were run because application source was unchanged.
+
+## Failed-task continuity reconciliation
+
+**Primary disposition: D. Inconclusive.** The existing Scout Task Status detail showed task `407ba62d-39fa-4aeb-a0d1-8c2f87605b1d`, a closed stream and `task.failed`. Its event list showed `task.created`, `task.running`, awaiting model and awaiting first token, followed by failure. The visible state events identify thread `2` and show a null `attempt_id`; the failure event reports `first_output_observed: 0`, with a provider-failure field truncated by the interface. The queued timestamp shown was `2026-12-09T22:55:14.739075+00:00`; awaiting model and first token were at approximately `22:56:06.584` UTC. Provider, model, complete failure code and attempt identity were not visible. No cause can be inferred from the generic failure text or truncated provider field.
+
+The operator opened this detail from the failed response in the test conversation after a Library round trip. The Dock was absent in the pushed detail; pressing Back returned to the same visibly identified conversation, restored the Dock and retained the displayed failure. This supports presentation continuity for the observed path. Task events displayed by Scout are Guardian event-stream evidence, but no separate durable attempt record, authoritative thread receipt, or complete terminal payload was independently inspected. The screen alone cannot rule out another task, establish no cancellation was initiated, or prove continuous execution while Library was visible. Source inspection of `ScoutComposerFlow.terminal` maps `task.failed` to the displayed failure; the Dock and layout diffs do not directly modify submission, streaming or recovery services. These facts do not rule out an indirect lifecycle effect. ADR-038 and the chat runtime contract distinguish task, attempt and message identities, observation and execution; no ADR changes are proposed.
+
+### Current integrated ledger
+
+| Check | Status | Evidence or gap |
+| --- | --- | --- |
+| Dock at rest and composer separation | PASS | Observed on ScoutNode after layout correction; operator accepted this as partial GD-02 evidence. |
+| Multiline and software keyboard | PASS | Multiline composer visible above keyboard with Dock hidden; Dock and draft visible after dismissal. Limited to observed device and state. |
+| Projects | PASS | Existing browser opened with current project selected; internal project ID was not independently compared. |
+| Library and Guardian return | PASS | Library appeared selected; Guardian returned to the same visibly identified conversation and draft. Internal thread identity across transitions not independently compared. |
+| Pushed detail and root return | PASS | Dock hidden in existing Task Status; Back restored Dock and same visible conversation/failure. This single path does not qualify all destinations or devices. |
+| Failed-task identity and continuity | PARTIAL | Same displayed task detail and failed event after reported Library round trip; thread 2 appears in events. Independent attempt and durable receipt correlation, duplicate exclusion and cancellation evidence remain unavailable. |
+| Successful inference continuity | UNVERIFIED | One authorized inference ended in failure; no successful execution was observed. |
+| Successful response readback | FAIL | Scout reported failure and no synthesized assistant response for the test. |
+| Empty Dock, accessibility, adaptive devices and broader scrolling | UNVERIFIED | Preference tests cover empty order; mounted device checks are missing. |
+
+No additional inference was submitted and no runtime configuration or application source changed during reconciliation. The smallest next action is an authorized read-only inspection of the existing task's complete Guardian event/attempt receipt through the same account-scoped supported interface, if the operator can provide access without transferring credentials. A separately authorized inference retry could test successful response continuity, but would not by itself identify the cause of this failure or prove the absence of an indirect Dock regression. Preserve all deferred Dock design observations. GD-03 and release remain HOLD.
