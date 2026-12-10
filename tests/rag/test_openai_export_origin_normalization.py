@@ -40,6 +40,10 @@ class _RecordingChatlogDB:
         self.metadata_updates: List[Dict[str, Any]] = []
         self._next_message_id = 1000
 
+    def ensure_owned_imports_project(self, user_id: str) -> int:
+        assert user_id
+        return 10
+
     def create_chat_thread(self, **kwargs: Any) -> Dict[str, Any]:
         self.created.append(kwargs)
         # Return a minimal canonical-row stub so the writer proceeds.

@@ -234,6 +234,10 @@ class OpenAIImportStore:
         _ = name, description
         return 1
 
+    def ensure_owned_imports_project(self, user_id: str) -> int:
+        assert user_id
+        return 1
+
     def list_projects(self) -> list[dict[str, Any]]:
         return [{"id": 1, "name": "Imports"}]
 

@@ -1275,29 +1275,55 @@ class OpenAIAccountImportService:
     def _resolve_import_project(self, session: Session, *, user_id: str) -> Project:
         project = (
             session.query(Project)
-            .filter(Project.user_id == user_id, Project.name == "Imports")
+            .filter(
+                Project.user_id == user_id,
+                Project.system_role == "imports",
+            )
             .first()
         )
         if project is not None:
+            if project.archived_at is not None:
+                raise AccountImportError(
+                    "The account-owned Imports project is not active.",
+                    code="imports_project_unavailable",
+                    status_code=409,
+                )
             return project
         suffix = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:8]
-        name = "Imports"
-        if session.query(Project.id).filter(Project.name == name).first():
-            name = f"Imports ({suffix})"
-        project = (
-            session.query(Project)
-            .filter(Project.user_id == user_id, Project.name == name)
-            .first()
-        )
-        if project is None:
+        for index in range(100):
+            name = "Imports" if index == 0 else f"Imports ({suffix}-{index})"
+            occupied = (
+                session.query(Project.id)
+                .filter(Project.user_id == user_id, Project.name == name)
+                .first()
+            )
+            if occupied is not None:
+                active = (
+                    session.query(Project)
+                    .filter(
+                        Project.user_id == user_id,
+                        Project.name == name,
+                        Project.archived_at.is_(None),
+                    )
+                    .first()
+                )
+                if active is not None:
+                    return active
+                continue
             project = Project(
                 user_id=user_id,
                 name=name,
-                description="Account-owned OpenAI export imports",
+                description="Account-owned imported conversations and documents",
+                system_role="imports",
             )
             session.add(project)
             session.flush()
-        return project
+            return project
+        raise AccountImportError(
+            "Could not allocate an active account-owned Imports project.",
+            code="imports_project_unavailable",
+            status_code=409,
+        )
 
     @staticmethod
     def _resolve_source_thread(
@@ -1339,7 +1365,10 @@ class OpenAIAccountImportService:
         user_id: str,
         source_thread: ChatThread | None,
         openai_import_source_id: str | None,
+        origin_system: str,
     ) -> Project:
+        if origin_system == "anthropic":
+            return self._resolve_import_project(session, user_id=user_id)
         query = (
             session.query(Project).filter(
                 Project.id == source_thread.project_id,
@@ -1451,6 +1480,7 @@ class OpenAIAccountImportService:
                 user_id=user_id,
                 source_thread=source_thread,
                 openai_import_source_id=job.openai_import_source_id,
+                origin_system=origin_system,
             )
             if job.openai_import_source_id is not None:
                 assert source_thread is not None
@@ -1789,6 +1819,7 @@ class OpenAIAccountImportService:
                 user_id=user_id,
                 source_thread=source_thread,
                 openai_import_source_id=job.openai_import_source_id,
+                origin_system=origin_system,
             )
             if job.openai_import_source_id is not None:
                 assert source_thread is not None

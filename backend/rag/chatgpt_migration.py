@@ -543,6 +543,7 @@ def _write_canonical_messages(
     )
     from guardian.core.openai_import_routing import (
         OpenAIImportPlacementConflict,
+        lock_import_owner,
         lock_openai_import_owner,
         resolve_openai_fresh_project,
     )
@@ -567,6 +568,10 @@ def _write_canonical_messages(
         or isinstance(getattr(chatlog_db, "_conversation_connection", None), ContextVar)
     ):
         lock_openai_import_owner(chatlog_db, user_id, openai_import_source_id)
+    elif canonical_origin == "anthropic" and callable(
+        getattr(chatlog_db, "conversation_transaction", None)
+    ):
+        lock_import_owner(chatlog_db, user_id)
 
     source_scope = (
         {"openai_import_source_id": openai_import_source_id}
@@ -1311,28 +1316,17 @@ def _validate_chatgpt_export_payload(data: Any) -> List[Dict[str, Any]]:
     )
 
 
-def _resolve_imports_project_id(chatlog_db) -> int:
-    try:
-        return chatlog_db.ensure_project(
-            "Imports", "Default bucket for imported threads"
+def _resolve_imports_project_id(chatlog_db, user_id: str) -> int:
+    """Resolve only an active Imports destination owned by the importing account."""
+    ensure_owned = getattr(chatlog_db, "ensure_owned_imports_project", None)
+    if not callable(ensure_owned):
+        raise RuntimeError(
+            "Conversation store cannot verify an account-owned Imports project"
         )
-    except Exception as e:
-        logger.warning(
-            "Failed to ensure Imports project during migration: %s",
-            e,
-        )
-    try:
-        projects = chatlog_db.list_projects()
-        imports = [p for p in projects if p.get("name") == "Imports"]
-        imports_ids = [int(p["id"]) for p in imports if p.get("id") is not None]
-        if imports_ids:
-            return min(imports_ids)
-    except Exception as e:
-        logger.warning(
-            "Failed to resolve Imports project ID via list_projects: %s",
-            e,
-        )
-    raise RuntimeError("Unable to resolve Imports project ID")
+    project_id = ensure_owned(user_id)
+    if type(project_id) is not int or project_id < 1:
+        raise RuntimeError("Unable to resolve an active owned Imports project")
+    return project_id
 
 
 def _build_import_grouping_metadata(
@@ -2124,7 +2118,7 @@ def ingest_chatgpt_conversation_records(
     imports_project_id = (
         None
         if openai_import_source_id is not None
-        else int(_resolve_imports_project_id(chatlog_db))
+        else _resolve_imports_project_id(chatlog_db, user_id)
     )
     pending_embed_items: List[Dict[str, Any]] = []
     pending_embed_message_ids: List[int] = []
@@ -2305,7 +2299,7 @@ def ingest_claude_export(
     canonical_duplicate_count = 0
     projects_created = 0
     projects_reused = 0
-    imports_project_id = int(_resolve_imports_project_id(chatlog_db))
+    imports_project_id = _resolve_imports_project_id(chatlog_db, user_id)
     pending_embed_items: List[Dict[str, Any]] = []
     pending_embed_message_ids: List[int] = []
 

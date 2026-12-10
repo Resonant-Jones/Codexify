@@ -58,13 +58,19 @@ def classify_openai_group(conversation: dict) -> str | None:
     raise UnresolvedOpenAIGroup("OpenAI Project membership is unresolved")
 
 
-def lock_openai_import_owner(chatlog_db, user_id: str, source_id: str | None) -> None:
-    """Serialize creation and legacy/scoped collision checks for an owner."""
+def lock_import_owner(chatlog_db, user_id: str) -> None:
+    """Serialize account-import replay checks and destination placement."""
     with chatlog_db._connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
         if not cur.fetchone():
-            raise OpenAIImportPlacementConflict("OpenAI import owner does not exist")
-        if source_id is not None:
+            raise OpenAIImportPlacementConflict("Import owner does not exist")
+
+
+def lock_openai_import_owner(chatlog_db, user_id: str, source_id: str | None) -> None:
+    """Serialize OpenAI placement and verify an explicitly selected source."""
+    lock_import_owner(chatlog_db, user_id)
+    if source_id is not None:
+        with chatlog_db._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT id FROM openai_import_sources WHERE id = %s AND user_id = %s",
                 (source_id, user_id),

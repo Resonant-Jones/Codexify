@@ -48,6 +48,7 @@ from guardian.db.models import (
     RawDocument,
     SyncJob,
     ThreadMove,
+    User,
 )
 from guardian.protocol_tokens import ErrorCode, TaskEventType
 from guardian.tasks.chat_deadline import (
@@ -1283,6 +1284,54 @@ class _PostgresGuardianDB:
             session.add(new_project)
             session.commit()
             return new_project.id
+
+    def ensure_owned_imports_project(self, user_id: str) -> int:
+        """Resolve or create Imports under the importing account's lock."""
+        import hashlib
+
+        account_id = str(user_id or "").strip()
+        if not account_id:
+            raise ValueError("Imports project requires an account owner")
+        with self.get_session() as session:
+            owner = session.execute(
+                select(User.id).where(User.id == account_id).with_for_update()
+            ).scalar_one_or_none()
+            if owner is None:
+                raise RuntimeError("Imports project owner does not exist")
+            project = (
+                session.query(Project)
+                .filter(
+                    Project.user_id == account_id,
+                    Project.system_role == "imports",
+                )
+                .order_by(Project.id)
+                .with_for_update()
+                .first()
+            )
+            if project is not None:
+                if project.archived_at is not None:
+                    raise RuntimeError("The owned Imports project is not active")
+                return int(project.id)
+
+            suffix = hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:8]
+            for index in range(100):
+                name = "Imports" if index == 0 else f"Imports ({suffix}-{index})"
+                if session.query(Project.id).filter_by(
+                    user_id=account_id, name=name
+                ).first():
+                    continue
+                project = Project(
+                    user_id=account_id,
+                    name=name,
+                    description="Account-owned imported conversations and documents",
+                    system_role="imports",
+                )
+                session.add(project)
+                session.flush()
+                project_id = int(project.id)
+                session.commit()
+                return project_id
+            raise RuntimeError("Unable to allocate an active Imports project")
 
     def create_project(
         self, name: str, description: str = "", user_id: str | None = None
