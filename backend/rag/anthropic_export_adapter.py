@@ -312,6 +312,130 @@ class AnthropicExtractedTextDocument:
     source_document_id: str | None = None
 
 
+@dataclass(frozen=True)
+class AnthropicProjectPreview:
+    """Metadata-only project inventory; never carries instruction/chat text."""
+
+    projects: tuple[dict[str, Any], ...]
+    chat_memberships: tuple[dict[str, Any], ...]
+    unresolved_chat_count: int
+    warning_count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "projects": [dict(item) for item in self.projects],
+            "chat_memberships": [dict(item) for item in self.chat_memberships],
+            "unresolved_chat_count": self.unresolved_chat_count,
+            "warning_count": self.warning_count,
+        }
+
+
+def preview_anthropic_project_metadata(
+    inventory: AnthropicExportInventory,
+    conversations: list[AnthropicExtractedConversation],
+) -> AnthropicProjectPreview:
+    """Build a metadata-only preview from exact source IDs.
+
+    This is deliberately preview-only. It recognizes the observed
+    ``projects/<uuid>.json`` project-record shape and an explicit string
+    ``project_uuid`` on a conversation. Names, titles, filenames other than
+    the UUID basename, and approximate matches never establish membership.
+    It reads only project metadata and instruction shape, not instruction
+    text. Unknown or ambiguous IDs remain unresolved and increment warnings.
+    """
+
+    project_rows: list[dict[str, Any]] = []
+    project_ids: dict[str, int] = {}
+    warning_count = 0
+
+    for record in inventory.files:
+        parts = Path(record.path).parts
+        if (
+            len(parts) != 2
+            or parts[0] != "projects"
+            or record.detected_kind != "json_object"
+        ):
+            continue
+        try:
+            payload = json.loads(
+                Path(record.absolute_path).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            warning_count += 1
+            continue
+        if not isinstance(payload, dict):
+            warning_count += 1
+            continue
+
+        source_project_id = payload.get("uuid")
+        if (
+            not isinstance(source_project_id, str)
+            or not source_project_id
+            or Path(record.path).stem != source_project_id
+        ):
+            warning_count += 1
+            continue
+
+        project_ids[source_project_id] = project_ids.get(source_project_id, 0) + 1
+        instruction_value = payload.get("prompt_template")
+        instruction_present = (
+            isinstance(instruction_value, str) and bool(instruction_value.strip())
+        )
+        project_rows.append(
+            {
+                "source_project_id": source_project_id,
+                "source_path": record.path,
+                "instruction_field": "prompt_template"
+                if "prompt_template" in payload
+                else None,
+                "instruction_present": instruction_present,
+                "instruction_characters": len(instruction_value)
+                if isinstance(instruction_value, str)
+                else 0,
+                "instruction_text_included": False,
+            }
+        )
+
+    for row in project_rows:
+        if project_ids[row["source_project_id"]] > 1:
+            row["record_status"] = "duplicate_source_project_id"
+            warning_count += 1
+        else:
+            row["record_status"] = "identified"
+
+    memberships: list[dict[str, Any]] = []
+    unresolved = 0
+    for extracted in conversations:
+        conversation = extracted.conversation
+        source_chat_id = conversation.get("uuid") or conversation.get("id")
+        source_chat_id = source_chat_id if isinstance(source_chat_id, str) else None
+        source_project_id = conversation.get("project_uuid")
+        if not isinstance(source_project_id, str) or not source_project_id:
+            status = "unresolved_missing_project_uuid"
+            source_project_id = None
+        elif project_ids.get(source_project_id) == 1:
+            status = "verified_explicit_source_id"
+        else:
+            status = "unresolved_unknown_or_ambiguous_project_uuid"
+        if status.startswith("unresolved"):
+            unresolved += 1
+            warning_count += 1
+        memberships.append(
+            {
+                "source_chat_id": source_chat_id,
+                "source_project_id": source_project_id,
+                "status": status,
+            }
+        )
+
+    return AnthropicProjectPreview(
+        projects=tuple(project_rows),
+        chat_memberships=tuple(memberships),
+        unresolved_chat_count=unresolved,
+        warning_count=warning_count,
+    )
+
+
 def extract_anthropic_text_documents(
     inventory: AnthropicExportInventory,
     conversations: list[AnthropicExtractedConversation],

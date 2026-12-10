@@ -29,6 +29,7 @@ from backend.rag.anthropic_export_adapter import (
     extract_anthropic_conversations,
     extract_anthropic_text_documents,
     import_anthropic_export_path,
+    preview_anthropic_project_metadata,
     scan_anthropic_export_root,
 )
 from backend.rag.chatgpt_migration import (
@@ -235,6 +236,96 @@ def test_whole_export_discovers_recoverable_text_and_reports_missing_binaries(
     project_doc = next(item for item in documents if item.source_project_id)
     assert project_doc.source_document_id == "source-project-doc"
     assert project_doc.content == "source project text"
+
+
+def test_project_preview_is_metadata_only_and_uses_exact_source_ids(
+    tmp_path: Path,
+):
+    project_id = "project-source-001"
+    other_project_id = "project-source-002"
+    conversations = [
+        {
+            **_anthropic_conversation(
+                conv_uuid="chat-linked",
+                name="Same name as an unrelated project",
+                messages=[_anthropic_message(sender="human", text="private chat text")],
+            ),
+            "project_uuid": project_id,
+        },
+        _anthropic_conversation(
+            conv_uuid="chat-no-membership",
+            name="Unresolved",
+            messages=[_anthropic_message(sender="human", text="another private chat")],
+        ),
+        {
+            **_anthropic_conversation(
+                conv_uuid="chat-dangling-membership",
+                name="Dangling",
+                messages=[_anthropic_message(sender="human", text="third private chat")],
+            ),
+            "project_uuid": "project-not-in-export",
+        },
+    ]
+    _write_anthropic_export(
+        tmp_path, conversations=conversations, include_projects=False
+    )
+    projects_dir = tmp_path / "projects"
+    projects_dir.mkdir()
+    for project_id_value, display_name, instructions in (
+        (project_id, "Duplicate display name", "synthetic private instructions"),
+        (other_project_id, "Duplicate display name", ""),
+    ):
+        (projects_dir / f"{project_id_value}.json").write_text(
+            json.dumps(
+                {
+                    "uuid": project_id_value,
+                    "name": display_name,
+                    "prompt_template": instructions,
+                    "docs": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    inventory = scan_anthropic_export_root(tmp_path)
+    extracted = extract_anthropic_conversations(inventory)
+    preview = preview_anthropic_project_metadata(inventory, extracted).to_dict()
+
+    assert {item["source_project_id"] for item in preview["projects"]} == {
+        project_id,
+        other_project_id,
+    }
+    assert len(preview["projects"]) == 2
+    linked = next(
+        item for item in preview["chat_memberships"]
+        if item["source_chat_id"] == "chat-linked"
+    )
+    assert linked == {
+        "source_chat_id": "chat-linked",
+        "source_project_id": project_id,
+        "status": "verified_explicit_source_id",
+    }
+    assert preview["unresolved_chat_count"] == 2
+    assert preview["warning_count"] == 2
+    instruction_row = next(
+        item for item in preview["projects"]
+        if item["source_project_id"] == project_id
+    )
+    assert instruction_row["instruction_field"] == "prompt_template"
+    assert instruction_row["instruction_present"] is True
+    assert instruction_row["instruction_characters"] == len(
+        "synthetic private instructions"
+    )
+    assert instruction_row["instruction_text_included"] is False
+    serialized = json.dumps(preview)
+    for forbidden in (
+        "synthetic private instructions",
+        "private chat text",
+        "another private chat",
+        "third private chat",
+        "Duplicate display name",
+    ):
+        assert forbidden not in serialized
 
 
 def test_misleading_non_anthropic_json_is_rejected(tmp_path: Path):
