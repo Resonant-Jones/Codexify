@@ -148,6 +148,61 @@ uses the governed scripted import and a clean v12 restore. Set
 test entry mounts AppShell with the local media and Project routers. This
 proof scope excludes production login, live providers and public import.
 
+### G5 Project document recall
+
+The internal `request_index` service in
+`guardian/services/structured_content_retrieval.py` requires an authenticated
+owner, active Project and explicit selection of mapped uploaded documents.
+It enables only those existing Project knowledge links, marks the selected
+documents pending and queues the existing document embedding worker after
+commit. A queue failure leaves pending work ineligible. Repeat the explicit
+request to rebuild, including after v12 restore into an empty vector store.
+Import, restore and viewing do not initiate indexing. No public action is added.
+
+The worker derives title, ordered block and heading paths, schema columns and
+typed property passages from verified v1 bodies. Record values and prose use
+one document ID. JSON preserves null, empty values, zero and false. Missing
+and opaque values carry unavailable and unsupported markers. Computed values
+are observations only. The worker uses the existing Project namespace and
+stable passage IDs for Chroma upsert. Repeated ready deliveries do no index
+write. The index is disposable and has no authority to return stored text.
+
+Under ADR-004, ADR-081 and ADR-089, ContextBroker uses the existing Project
+document allowance and budget. The active thread and Project must belong to
+the account. It considers up to four ranked vector candidates per Project
+document slot, applies the broker's confidence threshold and retains at most
+one passage per document. These passages share the Project limit with ordinary
+excerpts. Conversation-only and Obsidian-only requests exclude this path.
+The broker and completion assembly independently check enabled links, ready
+status, current scope, deletion, mapped identity and verified bodies. They
+reconstruct evidence locally. Stale vector entries can remain in storage and
+cannot supply withdrawn text. Generic semantic and thread excerpts exclude
+structured bodies.
+
+Parent discovery checks up to 16 eligible same-snapshot candidates per page,
+databases first. It reports bounded lookup when that window is exhausted.
+References resolve only to authorized local targets, with up to 16 distinct
+lookups per projected document. Other references stay unresolved. An
+unavailable schema leaves the record's own property keys. Occurrence names,
+captions and current custody are metadata. No binary is interpreted or sent
+to inference. Oversize typed values or relationships are omitted as a unit
+with a limitation marker. If even the marker and identity exceed the excerpt
+budget, the passage is withheld.
+
+The retained document record carries snapshot, source, capture coverage and
+finding counts. Completion provenance uses the native document ID and
+snapshot/document/location chunk ID. Model input carries bounded JSON evidence
+outside the system prompt, tool selection and persisted conversation turns.
+Only the trust instruction is privileged. Existing disclosure rules apply.
+A contributing passage proves neither a model citation nor exhaustive review.
+
+`tests/services/test_structured_content_retrieval_postgres.py` exercises the
+governed fixture and independent v12 restoration with provider access disabled,
+FAISS, deterministic embeddings and a controlled local completion stream.
+The proof covers message assembly, scope and attribution. It excludes live
+reasoning quality, exhaustive typed filters, production queue delivery and
+cross-process vector deployment.
+
 ## Account export and restore
 
 Extend the existing versioned account archive. Include the owning documents, native body version and bytes, stable sub-element identities, local Project memberships, snapshot/source mapping, accepted fidelity report, parent and reference edges, table definitions, record pages, typed values, opaque definitions and referenced assets. Export the canonical direction of each relationship. Include manifest family counts, payload and binary digests, and explicit coverage of partial or deleted endpoints. Exclude connector credentials, live cursor secrets and derived indexes. Legacy archive readers must reject unsupported structured versions. Older writers must refuse a requested format that would omit structured state. Archives predating this feature restore with no invented structured bodies. [Account export and restore contract](./account-export-restore-contract.md)

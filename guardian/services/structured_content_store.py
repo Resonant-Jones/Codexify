@@ -385,64 +385,70 @@ def _read(
             query = query.filter(StructuredSnapshot.admission_key == admission_key)
         else:
             query = query.filter(StructuredSnapshot.id == snapshot_id)
-        snapshot = query.one_or_none()
-        if snapshot is None:
-            raise PermissionError("Structured content unavailable")
-        require_project(session, owner, snapshot.project_id)
-        docs = (
-            session.query(UploadedDocument, MediaAsset, StructuredDocumentMapping)
-            .join(MediaAsset, MediaAsset.id == UploadedDocument.asset_id)
-            .join(
-                StructuredDocumentMapping,
-                StructuredDocumentMapping.document_id == UploadedDocument.id,
-            )
-            .filter(
-                StructuredDocumentMapping.snapshot_id == snapshot.id,
-                UploadedDocument.user_id == owner,
-                UploadedDocument.project_id == snapshot.project_id,
-                MediaAsset.user_id == owner,
-                MediaAsset.project_id == snapshot.project_id,
-                UploadedDocument.deleted_at.is_(None),
-                MediaAsset.deleted_at.is_(None),
-            )
+        return _verified_bodies(
+            session, storage, owner, query.one_or_none(), document_id
         )
-        if document_id is not None:
-            docs = docs.filter(UploadedDocument.id == document_id)
-        rows = docs.with_for_update(read=True).all()
-        if len(rows) != (1 if document_id else snapshot.document_count):
-            raise PermissionError("Structured content unavailable")
-        bodies = {}
-        for doc, asset, mapping in rows:
-            path = f"documents/structured/{UUID(asset.id)}.json"
-            if (
-                doc.src_url != path
-                or asset.src_url != path
-                or asset.provenance != "imported"
-                or asset.media_kind != "document"
-                or doc.mime_type != MIME
-                or asset.mime_type != MIME
-            ):
-                raise ValueError("Invalid structured body binding")
-            data = storage.download_file(path)
-            if (
-                len(data) != doc.filesize
-                or len(data) != asset.filesize
-                or compute_content_hash(data) != asset.content_hash
-            ):
-                raise IOError("Stored structured body failed verification")
-            body = json.loads(data)
-            if (
-                body["format_version"] != 1
-                or body["snapshot_id"] != snapshot.id
-                or body["document_id"] != doc.id
-                or body["document"]["source_id"] != mapping.source_id
-                or body["document"]["kind"] != mapping.source_kind
-            ):
-                raise ValueError("Invalid structured document identity")
-            bodies[doc.id] = body
-        if document_id is not None:
-            return bodies[document_id]
-        return StoredSnapshot(snapshot.id, snapshot.receipt, bodies)
+
+
+def _verified_bodies(session, storage, owner, snapshot, document_id):
+    """Shared read under a Guardian-resolved principal, never a source assertion."""
+    if snapshot is None or snapshot.user_id != owner:
+        raise PermissionError("Structured content unavailable")
+    require_project(session, owner, snapshot.project_id)
+    docs = (
+        session.query(UploadedDocument, MediaAsset, StructuredDocumentMapping)
+        .join(MediaAsset, MediaAsset.id == UploadedDocument.asset_id)
+        .join(
+            StructuredDocumentMapping,
+            StructuredDocumentMapping.document_id == UploadedDocument.id,
+        )
+        .filter(
+            StructuredDocumentMapping.snapshot_id == snapshot.id,
+            UploadedDocument.user_id == owner,
+            UploadedDocument.project_id == snapshot.project_id,
+            MediaAsset.user_id == owner,
+            MediaAsset.project_id == snapshot.project_id,
+            UploadedDocument.deleted_at.is_(None),
+            MediaAsset.deleted_at.is_(None),
+        )
+    )
+    if document_id is not None:
+        docs = docs.filter(UploadedDocument.id == document_id)
+    rows = docs.with_for_update(read=True).all()
+    if len(rows) != (1 if document_id else snapshot.document_count):
+        raise PermissionError("Structured content unavailable")
+    bodies = {}
+    for doc, asset, mapping in rows:
+        path = f"documents/structured/{UUID(asset.id)}.json"
+        if (
+            doc.src_url != path
+            or asset.src_url != path
+            or asset.provenance != "imported"
+            or asset.media_kind != "document"
+            or doc.mime_type != MIME
+            or asset.mime_type != MIME
+        ):
+            raise ValueError("Invalid structured body binding")
+        data = storage.download_file(path)
+        if (
+            len(data) != doc.filesize
+            or len(data) != asset.filesize
+            or compute_content_hash(data) != asset.content_hash
+        ):
+            raise IOError("Stored structured body failed verification")
+        body = json.loads(data)
+        if (
+            body["format_version"] != 1
+            or body["snapshot_id"] != snapshot.id
+            or body["document_id"] != doc.id
+            or body["document"]["source_id"] != mapping.source_id
+            or body["document"]["kind"] != mapping.source_kind
+        ):
+            raise ValueError("Invalid structured document identity")
+        bodies[doc.id] = body
+    if document_id is not None:
+        return bodies[document_id]
+    return StoredSnapshot(snapshot.id, snapshot.receipt, bodies)
 
 
 def read_snapshot(request, db, snapshot_id: str, *, storage=None) -> StoredSnapshot:

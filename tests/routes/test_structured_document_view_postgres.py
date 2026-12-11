@@ -279,14 +279,18 @@ def check_workspace(monkeypatch, db, storage, engine, label):
 
 @pytest.mark.usefixtures("temporary_postgres")
 def test_structured_view(authority_env, monkeypatch, tmp_path):  # noqa: F811
-    config, engine, db, request, app = authority_env
+    round_trip(authority_env, monkeypatch, tmp_path, check_workspace)
+
+
+def round_trip(env, monkeypatch, tmp_path, check, replies=None):
+    config, engine, db, request, app = env
     url = engine.url.render_as_string(hide_password=False)
     monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "original"))
     monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "private"))
     storage = StorageManager("local", base_path=str(tmp_path / "original"))
     with engine.begin() as conn:
         conn.execute(text("UPDATE projects SET name='General' WHERE id=1"))
-    source.script_http(monkeypatch, fixture_source())
+    source.script_http(monkeypatch, replies or fixture_source())
     binary.transport(monkeypatch)
     job = admit(db, request)
     attempt = ingestion.begin_notion_structured_import_attempt(db, job["job_id"])
@@ -311,7 +315,7 @@ def test_structured_view(authority_env, monkeypatch, tmp_path):  # noqa: F811
     archive = Path(build_account_export_zip(PgDB(url), SimpleNamespace(id="a")))
     data = archive.read_bytes()
     archive.unlink()
-    check_workspace(monkeypatch, db, storage, engine, "original")
+    check(monkeypatch, db, storage, engine, "original")
     name = "g4_" + uuid4().hex
     dest = _database_url(url, name)
     target = create_engine(dest)
@@ -336,7 +340,8 @@ def test_structured_view(authority_env, monkeypatch, tmp_path):  # noqa: F811
             assert AccountRestoreService(PgDB(dest), storage=clean).restore_from_zip(
                 data, user_id="a"
             )["ok"]
-            check_workspace(
+            monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "restored"))
+            check(
                 monkeypatch,
                 SimpleNamespace(get_session=sessionmaker(target)),
                 clean,

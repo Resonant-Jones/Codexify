@@ -119,6 +119,10 @@ def _authority(request, db, storage, occurrence):
 def _locked(session, request, occurrence, authority, *, write=False):
     if documents.authenticated_owner(request) != authority.owner:
         raise PermissionError("Attachment unavailable")
+    return _locked_for_owner(session, occurrence, authority, write=write)
+
+
+def _locked_for_owner(session, occurrence, authority, *, write=False):
     # Match the account-before-Project lock order used by snapshot admission.
     if (
         session.query(User.id)
@@ -470,17 +474,21 @@ def publish(
 def describe_occurrence(request, db, body, path):
     """Project current custody for one occurrence of an already verified body."""
     owner = documents.authenticated_owner(request)
-    occurrence = Occurrence(body["snapshot_id"], body["document_id"], path)
     with db.get_session() as session:
-        mapping = session.get(StructuredDocumentMapping, occurrence.document_id)
-        if mapping is None:
-            raise PermissionError("Attachment unavailable")
-        authority = Authority(
-            owner,
-            mapping.project_id,
-            body["document"]["source_id"],
-            hashlib.sha256(documents._bytes(body)).hexdigest(),
-        )
-        row = _locked(session, request, occurrence, authority)
-        binary = _bound(session, row, authority)
-        return occurrence, _current(row).state.value, binary.mime if binary else None
+        return _describe_for_owner(session, owner, body, path)
+
+
+def _describe_for_owner(session, owner, body, path):
+    occurrence = Occurrence(body["snapshot_id"], body["document_id"], path)
+    mapping = session.get(StructuredDocumentMapping, occurrence.document_id)
+    if mapping is None:
+        raise PermissionError("Attachment unavailable")
+    authority = Authority(
+        owner,
+        mapping.project_id,
+        body["document"]["source_id"],
+        hashlib.sha256(documents._bytes(body)).hexdigest(),
+    )
+    row = _locked_for_owner(session, occurrence, authority)
+    binary = _bound(session, row, authority)
+    return occurrence, _current(row).state.value, binary.mime if binary else None
