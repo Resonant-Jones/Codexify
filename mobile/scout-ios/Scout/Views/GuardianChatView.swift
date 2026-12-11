@@ -73,7 +73,8 @@ struct GuardianChatView: View {
                             }
                         }
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(.hidden, for: .navigationBar)
+                        .toolbarBackground(.regularMaterial, for: .navigationBar)
+                        .toolbarBackground(.visible, for: .navigationBar)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("Show sidebar", systemImage: "sidebar.left") { openSidebar() }
@@ -280,6 +281,7 @@ struct GuardianChatView: View {
                             }
                         }
                         .buttonStyle(.borderless)
+                        .listRowBackground(ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius)))
                         .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     }
                     if navigation.sidebarTab == .threads {
@@ -560,8 +562,7 @@ struct GuardianChatView: View {
             ForEach(dockOrder) { shortcut in
                 Button { activateDockShortcut(shortcut) } label: {
                     VStack(spacing: 2) {
-                        Image(systemName: shortcut.systemImage)
-                        Text(shortcut.title).font(.caption2)
+                        Image(systemName: shortcut.systemImage).font(.title3)
                     }
                     .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
                     .foregroundStyle(shortcut.isSelected(in: navigation) ? accentTheme.tint : Color.primary)
@@ -583,6 +584,7 @@ struct GuardianChatView: View {
         .frame(maxWidth: 760)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
+        .background { accentTheme.readingBackground.ignoresSafeArea(.container, edges: .bottom) }
     }
 
     /// Dock activation shares the live navigation owner. Its route actions do
@@ -821,9 +823,9 @@ struct ScoutDockEditor: View {
                             ForEach(session.order) { item in
                                 VStack(spacing: 2) {
                                     Image(systemName: item.systemImage)
-                                    Text(item.title).font(.caption2)
                                 }
                                 .frame(minWidth: ScoutVisualStyle.controlMinimum, minHeight: ScoutVisualStyle.controlMinimum)
+                                .accessibilityLabel(item.title)
                                 .contentShape(Rectangle())
                                 .offset(dragged == item ? dragOffset : .zero)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -833,7 +835,6 @@ struct ScoutDockEditor: View {
                             }
                         }
                         .padding(ScoutVisualStyle.inset / 2)
-                        .background { ScoutFloatingSurface(Capsule()) }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { previewFrame = $0 }
                         .frame(maxWidth: .infinity)
                         .accessibilityElement(children: .contain)
@@ -888,6 +889,7 @@ struct ScoutDockEditor: View {
                 }
             }
         }
+        .modifier(ScoutCanvas())
         .onChange(of: profileData) { _, _ in session.invalidate(); dismiss() }
         .onChange(of: generation) { _, _ in session.invalidate(); dismiss() }
     }
@@ -1083,6 +1085,8 @@ private struct ThreadMessagesView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             threadTitleHeader
+                .frame(maxWidth: .infinity)
+                .background { Color(uiColor: .systemBackground) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !airReadOnly {
@@ -1095,7 +1099,8 @@ private struct ThreadMessagesView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(.regularMaterial, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if isActive && !airReadOnly {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -2450,6 +2455,7 @@ struct ScoutConversationBar: View {
         .frame(maxWidth: 760)
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+        .background { accentTheme.readingBackground.ignoresSafeArea(.container, edges: .bottom) }
         .onAppear { if focusOnAppear { inputFocused = true } }
         .sheet(isPresented: $flow.optionsPresented, onDismiss: { optionsFocused = true }) {
             NavigationStack {

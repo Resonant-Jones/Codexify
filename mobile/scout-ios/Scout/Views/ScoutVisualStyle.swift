@@ -33,7 +33,12 @@ struct ScoutPanel: ViewModifier {
             .padding(.vertical, verticalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(scheme == .dark ? ScoutVisualStyle.color(secondary ? CodexifyDesignTokens.Semantic.panelSheet : CodexifyDesignTokens.Semantic.panelBg) : Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-            .overlay(shape.strokeBorder(selected ? accentTheme.tint : (contrast == .increased && !subtleOutline ? Color.primary : (scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBorder) : Color(uiColor: .separator)))))
+            .overlay {
+                if selected || contrast == .increased || secondary {
+                    shape.strokeBorder(selected ? accentTheme.tint : Color.primary.opacity(contrast == .increased ? 1 : 0.18))
+                }
+            }
+            .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.06), radius: 6, y: 2)
     }
 }
 
@@ -58,7 +63,7 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scoutAccentTheme) private var accentTheme
 
-    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false, outlined: Bool = true) {
+    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false, outlined: Bool = false) {
         self.shape = shape
         self.fill = fill
         self.focused = focused
@@ -76,7 +81,14 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
                 shape.fill(.regularMaterial)
             }
         }
-        .overlay { if outlined || contrast == .increased { shape.strokeBorder(border) } }
+        .overlay {
+            if outlined || focused || contrast == .increased {
+                shape.strokeBorder(border)
+            } else if !reduceTransparency && fill == nil {
+                shape.fill(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.035 : 0.12), .clear],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
         .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.14), radius: ScoutVisualStyle.inset / 3, y: 2)
     }
 }
@@ -302,50 +314,12 @@ struct GuardianStatusRow: View {
     }
 }
 
-// Native translation of FrameCard/PreviewTile with a shallower chat bezel.
+// Requests share the restrained optical surface used by floating controls.
 private struct ScoutRaisedRequestMaterial: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     func body(content: Content) -> some View {
-        let bezel = CGFloat(CodexifyDesignTokens.Semantic.bezel.logicalUnits) / 2
-        let frame = CGFloat(CodexifyDesignTokens.Semantic.frame.logicalUnits)
-        let stroke = contrast == .increased ? frame : frame / 2
-        let zero = CGFloat(CodexifyDesignTokens.Primitives.zero.logicalUnits)
-        let outer = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
-        let rimInset = max(zero, bezel - stroke)
-        let rim = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius - rimInset, style: .continuous)
-        let face = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius - bezel, style: .continuous)
-        let base = scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBg) : Color(uiColor: .systemGray4)
-        let top = scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.chipBg) : Color(uiColor: .systemGray6)
-        let paper = scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelSheet) : Color(uiColor: .systemBackground)
-        let highlight = scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBezel) : Color(uiColor: .systemBackground)
-
         content.padding(ScoutVisualStyle.inset)
             .background {
-                // An opaque face in both accessibility modes. Reduce Transparency
-                // additionally removes face illumination; rim geometry is retained.
-                face.fill(paper)
-                    .overlay {
-                        if !reduceTransparency {
-                            face.fill(LinearGradient(colors: [highlight, .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                    }
-                    .overlay(face.strokeBorder(contrast == .increased ? Color.primary : base, lineWidth: stroke))
+                ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous))
             }
-            .padding(bezel)
-            .background {
-                ZStack {
-                    outer.fill(LinearGradient(colors: [top, base], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    rim.fill(LinearGradient(colors: [base, top], startPoint: .top, endPoint: .bottom))
-                        .padding(rimInset)
-                }
-                .clipShape(outer)
-                .overlay(outer.strokeBorder(LinearGradient(colors: [highlight, .clear, base], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: stroke))
-                .shadow(color: ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBg).opacity(CodexifyDesignTokens.Semantic.panelBezel.alpha), radius: frame, x: zero, y: frame)
-            }
-        // Static geometry and lighting: Reduce Motion needs no alternate path.
-        // Decorative shapes live in backgrounds, outside VoiceOver reading order.
     }
 }

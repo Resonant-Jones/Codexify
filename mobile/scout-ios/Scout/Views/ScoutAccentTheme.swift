@@ -46,6 +46,8 @@ struct ScoutAccentTheme {
         return endpoint
     }
 
+    var readingBackground: Color { Self.color(canvasBase) }
+
     var canvas: LinearGradient {
         let base = canvasBase
         let edge = canvasEdge
@@ -56,8 +58,8 @@ struct ScoutAccentTheme {
                 .init(color: Self.color(base), location: 0.35),
                 .init(color: Self.color(base), location: 1)
             ],
-            startPoint: scheme == .dark ? .top : .bottom,
-            endPoint: scheme == .dark ? .bottom : .top
+            startPoint: .top,
+            endPoint: .bottom
         )
     }
 
@@ -71,7 +73,7 @@ struct ScoutAccentTheme {
         let ceiling = contrast == .increased ? 0.10 : 0.14
         var strength = dark
             ? (contrast == .increased ? 0.26 : 0.52)
-            : (contrast == .increased ? 0.40 : 0.68)
+            : (contrast == .increased ? 0.12 : 0.22)
         while strength > 0 {
             let candidate = base + (accent - base) * strength
             let luminance = Self.luminance(candidate)
