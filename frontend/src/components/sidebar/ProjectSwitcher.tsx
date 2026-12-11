@@ -8,7 +8,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Project } from "@/types/common";
-import { cleanSidebarProjectTitle } from "./sidebarPresentation";
+import {
+  cleanSidebarProjectTitle,
+  SIDEBAR_ALL_PROJECTS_SCOPE_ID,
+} from "./sidebarPresentation";
 
 export type ProjectScope = {
   projects: Project[];
@@ -115,6 +118,24 @@ export default function ProjectSwitcher({ label, scope }: { label: string; scope
           }}
           onKeyDown={handleMenuKeyDown}
         >
+          <DropdownMenuItem
+            type="button"
+            role="menuitemradio"
+            aria-checked={scope.currentId === SIDEBAR_ALL_PROJECTS_SCOPE_ID}
+            tabIndex={-1}
+            className="flex cursor-pointer items-center justify-between gap-3 focus:bg-[var(--surface-hover)]"
+            onClick={() => {
+              closeAndRestoreFocus();
+              if (scope.currentId !== SIDEBAR_ALL_PROJECTS_SCOPE_ID) {
+                scope.onPick(SIDEBAR_ALL_PROJECTS_SCOPE_ID);
+              }
+            }}
+          >
+            <span className="min-w-0 break-words">All Projects</span>
+            {scope.currentId === SIDEBAR_ALL_PROJECTS_SCOPE_ID && (
+              <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+          </DropdownMenuItem>
           {projects.map((project) => {
             const id = String(project.id);
             const selected = scope.currentId === id;

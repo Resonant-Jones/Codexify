@@ -169,6 +169,12 @@ vi.mock("@/components/sidebar/SidebarRoot", () => ({
           Set Project 2
         </button>
         <button
+          data-testid="sidebar-set-all-projects"
+          onClick={() => props.onProjectChange?.("__all_projects__")}
+        >
+          All Projects
+        </button>
+        <button
           data-testid="sidebar-set-origin-anthropic"
           onClick={() => props.onOriginSystemChange?.("anthropic")}
         >
@@ -1144,6 +1150,45 @@ describe("GuardianChatWithSidebar stability contract", () => {
 
     expect(screen.getAllByTestId("thread-167")).toHaveLength(1);
     expect(screen.getByTestId("active-thread-id").textContent).toBe("167");
+  });
+
+  it("loads one Claude thread in its Project and the Anthropic view with project filtering cleared", async () => {
+    const projectThread = {
+      ...t(77, "Imported Claude thread", 2),
+      origin_system: "anthropic",
+    };
+    setupThreadApi({
+      all: { 0: { threads: [t(1, "Initial thread")], has_more: false } },
+      "2": { 0: { threads: [projectThread], has_more: false } },
+      "2:origin:anthropic": { 0: { threads: [projectThread], has_more: false } },
+      "origin:anthropic": { 0: { threads: [projectThread], has_more: false } },
+    });
+    const user = userEvent.setup();
+    render(<GuardianChatWithSidebar guardianName="Guardian" userName="User" />);
+
+    await screen.findByTestId("thread-1");
+    await user.click(screen.getByTestId("sidebar-set-project-2"));
+    await screen.findByTestId("thread-77");
+    await user.click(screen.getByTestId("sidebar-set-origin-anthropic"));
+    await waitFor(() => {
+      expect(screen.getByTestId("thread-77")).toBeInTheDocument();
+      expect(sidebarPropsSpy.mock.calls.at(-1)?.[0]?.originSystem).toBe("anthropic");
+    });
+
+    await user.click(screen.getByTestId("sidebar-set-all-projects"));
+    await waitFor(() => {
+      const allAnthropicRequest = mockApi.get.mock.calls.find(
+        ([url, config]) => url === "/api/chat/threads"
+          && (config as any)?.params?.origin_system === "anthropic"
+          && (config as any)?.params?.project_id == null
+          && (config as any)?.params?.offset === 0,
+      )?.[1] as any;
+      expect(allAnthropicRequest?.params).toEqual(
+        expect.objectContaining({ origin_system: "anthropic", offset: 0 }),
+      );
+      expect(allAnthropicRequest?.params).not.toHaveProperty("project_id");
+      expect(screen.getByTestId("thread-77")).toBeInTheDocument();
+    });
   });
 
   it("keeps the selected project on a new pending tab and temporary thread", async () => {

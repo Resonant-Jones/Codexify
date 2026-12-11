@@ -16,6 +16,7 @@ import useProjectsCache, {
 import {
   cleanSidebarProjectTitle,
   resolveSidebarGeneralProjectId,
+  SIDEBAR_ALL_PROJECTS_SCOPE_ID,
 } from "./sidebarPresentation";
 import { useLegacyThreads } from "@/contexts/LegacyThreadsContext";
 import api from "@/lib/api";
@@ -264,6 +265,7 @@ export default function SidebarRoot({
 
   React.useEffect(() => {
     if (!projectList.length) return;
+    if (currentProjectId === SIDEBAR_ALL_PROJECTS_SCOPE_ID) return;
     const defaultProjectId = resolveSidebarGeneralProjectId(projectList);
     if (currentProjectId === null) {
       if (defaultProjectId) {
