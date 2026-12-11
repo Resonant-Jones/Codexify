@@ -17,6 +17,7 @@ import {
 import {
   requestWorkspaceOpen,
 } from "@/features/workspace/state/useWorkspaceState";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import useUploader from "@/hooks/useUploader";
 import { getAuthState, useAuthState } from "@/lib/authState";
 import type { DocumentLike } from "@/types/documents";
@@ -39,6 +40,7 @@ type LibraryViewProps = {
 };
 
 function resourceExtension(resource: LibraryResource): string {
+  if (resource.mimeType === STRUCTURED_MIME) return "doc";
   const filename = resource.filename ?? "";
   const filenameMatch = filename.match(/\.([a-z0-9]+)$/i);
   if (filenameMatch?.[1]) return filenameMatch[1].toLowerCase();
@@ -428,6 +430,7 @@ export default function LibraryView({
                   id: doc.id,
                   name: doc.name ?? doc.title,
                   ext: doc.ext,
+                  structured: doc.mime_type === STRUCTURED_MIME,
                   src_url: doc.src_url,
                   srcUrl: doc.srcUrl,
                   src: doc.src,

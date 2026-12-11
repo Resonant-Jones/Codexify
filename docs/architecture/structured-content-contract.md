@@ -100,6 +100,54 @@ Extend the existing workspace document viewer with a read-only structured-body p
 
 For existing search surfaces, Guardian derives searchable titles, block text and labeled record values from the committed body, with document ID, snapshot version and stable block/property locator. Apply account, Project/thread scope, deletion and coverage checks before returning hits or snippets. Rebuild indexes from the body. For conversation, use the existing retrieval router, ContextBroker, eligible document memberships, readiness and context budget. Uploaded-document eligibility currently requires ready embeddings. Preserve per-message retrieval provenance and source attribution to the actual page, record or block used. Searching, selecting, injecting and citing have separate evidence. Imported text enters the request as untrusted evidence under provider-disclosure policy. It cannot select tools or populate personal facts or persona memory. [Document recall contract](./document-recall-contract.md) · [ADR-060](./adr/060-workspace-retrieval-source-for-local-knowledge.md)
 
+### G4 desktop and web read contract
+
+The Library and Project Documents views use `GET /api/media/document-artifacts`. For
+`application/vnd.codexify.structured+json`, Guardian checks the active owning
+Project and account before pagination and reads titles from verified bodies on
+the requested page. It returns no signed body URL. An unreadable body gets an
+unavailable label. The existing workspace open event selects the uploaded
+document ID in the Workspace Inspector. This selection never enables a Project
+knowledge link or grants retrieval authority.
+
+`GET /api/media/documents/{document_id}/structured?offset=0` returns the
+`DocumentView` in `guardian/services/structured_content_view.py`. Guardian
+authenticates the request and uses the existing document reader to verify
+ownership, Project, deletion state, asset binding, digest and v1 identity.
+It projects ordered blocks, marked text, captions, current occurrence states,
+table definitions and at most 25 records per schema at a nonnegative offset.
+Each schema has its own total, with null indicating unknown membership.
+A record links to the same page that supplies its cells. Local links resolve
+only to currently readable documents in that snapshot. An unresolved target
+has no navigation action. Back navigation follows the pages visited in the
+Inspector. Direct entry does not guess an ancestor from titles or source IDs.
+
+`GET /api/media/documents/{document_id}/structured/attachments/{key}` takes
+the occurrence path hash within that document. Guardian enumerates the verified
+body's occurrences and rechecks current document, custody and asset authority
+and byte integrity before returning the original. The hash cannot authorize a
+read. Both reads use private, no-store responses. PNG previews use authenticated
+local bytes. PDF and PNG downloads require an explicit action. Missing custody
+remains visible without a remote retry. Historical capture time, source,
+completeness and finding counts are secondary to the body. The projection
+omits raw evidence, storage keys, source identities and execution state.
+
+The Inspector renders text as data. Only explicit HTTP(S) link actions use
+the workspace external opener. Computed and aggregate cells present stored
+results. Empty, null, false, zero, missing and opaque values remain distinct.
+A quote or divider preserved only as an opaque block by a v1 adapter receives
+the unsupported fallback. The viewer does not interpret its source definition.
+These reads preserve ADR-005, ADR-076, ADR-081 and ADR-092 authority boundaries,
+ADR-071 and ADR-075 source separation, and ADR-102's widget boundary. They do
+not invoke ADR-112 worker dispatch or enable ADR-089 document recall.
+
+The PostgreSQL proof in `tests/routes/test_structured_document_view_postgres.py`
+uses the governed scripted import and a clean v12 restore. Set
+`G4_BROWSER_OUTPUT` to an absolute evidence directory to also run
+`frontend/src/e2e/structuredDocument.mjs` against both instances. The Vite
+test entry mounts AppShell with the local media and Project routers. This
+proof scope excludes production login, live providers and public import.
+
 ## Account export and restore
 
 Extend the existing versioned account archive. Include the owning documents, native body version and bytes, stable sub-element identities, local Project memberships, snapshot/source mapping, accepted fidelity report, parent and reference edges, table definitions, record pages, typed values, opaque definitions and referenced assets. Export the canonical direction of each relationship. Include manifest family counts, payload and binary digests, and explicit coverage of partial or deleted endpoints. Exclude connector credentials, live cursor secrets and derived indexes. Legacy archive readers must reject unsupported structured versions. Older writers must refuse a requested format that would omit structured state. Archives predating this feature restore with no invented structured bodies. [Account export and restore contract](./account-export-restore-contract.md)

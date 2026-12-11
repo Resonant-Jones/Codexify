@@ -465,3 +465,22 @@ def publish(
     if hashlib.sha256(data).hexdigest() != facts.digest:
         raise IOError("Published attachment failed verification")
     return Current(State.VERIFIED, chosen.ident)
+
+
+def describe_occurrence(request, db, body, path):
+    """Project current custody for one occurrence of an already verified body."""
+    owner = documents.authenticated_owner(request)
+    occurrence = Occurrence(body["snapshot_id"], body["document_id"], path)
+    with db.get_session() as session:
+        mapping = session.get(StructuredDocumentMapping, occurrence.document_id)
+        if mapping is None:
+            raise PermissionError("Attachment unavailable")
+        authority = Authority(
+            owner,
+            mapping.project_id,
+            body["document"]["source_id"],
+            hashlib.sha256(documents._bytes(body)).hexdigest(),
+        )
+        row = _locked(session, request, occurrence, authority)
+        binary = _bound(session, row, authority)
+        return occurrence, _current(row).state.value, binary.mime if binary else None
