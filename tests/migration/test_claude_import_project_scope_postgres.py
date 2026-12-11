@@ -10,9 +10,16 @@ import pytest
 from alembic import command
 
 from backend.rag import chatgpt_migration
+from backend.rag.anthropic_export_adapter import import_anthropic_export_path
 from backend.rag.chatgpt_migration import ingest_claude_export
 from guardian.core import dependencies
+from guardian.core.anthropic_import_routing import ensure_anthropic_project_binding
 from guardian.core.pgdb import PgDB
+from guardian.core.project_instructions import (
+    read_project_instructions,
+    write_active_project_instructions,
+)
+from guardian.db.models import ProjectInstructionRevision
 from tests.migration.test_accepted_chat_source_custody_postgres import (
     disposable_database,  # noqa: F401 -- imported pytest fixture
 )
@@ -20,7 +27,7 @@ from tests.migration.test_accepted_chat_source_custody_postgres import (
 OWNER_A = "claude-import-owner-a"
 OWNER_B = "claude-import-owner-b"
 LEGACY_OWNER = "claude-import-legacy-owner"
-HEAD = "7be58bd22104"
+HEAD = "d14a7c6e58b1"
 
 
 def _conversation_payload(count: int = 63) -> bytes:
@@ -396,6 +403,459 @@ def test_exact_cohort_project_recovery_preserves_links_and_reverses(claude_postg
                         and row.get("thread_id") in thread_ids
                     ]
                     cur.executemany(f"UPDATE {table} SET project_id=%s WHERE id=%s", [(old_project, row_id) for row_id, old_project in manifest])
-        # Reverse only manifest rows and confirm the exact prior graph returns.
+    # Reverse only manifest rows and confirm the exact prior graph returns.
     with db._connect() as conn:
         assert snapshot(conn) == before
+
+
+def test_adapter_projects_are_owner_scoped_and_only_verified_memberships_route(
+    claude_postgres, tmp_path
+):
+    """Use the production adapter/writer with synthetic two-account exports."""
+    db = claude_postgres
+    from backend.rag.anthropic_export_adapter import ANTHROPIC_LOGICAL_SOURCE
+
+    source_project_id = "synthetic-project-shared"
+    stale_source_id = "synthetic-project-not-in-export"
+    with db._connect() as conn:
+        same_name_project_a = conn.execute(
+            "INSERT INTO projects(user_id,name) VALUES (%s,%s) RETURNING id",
+            (OWNER_A, "Synthetic Shared Project"),
+        ).fetchone()["id"]
+    ensure_anthropic_project_binding(
+        db,
+        user_id=OWNER_A,
+        logical_source=ANTHROPIC_LOGICAL_SOURCE,
+        source_project_id=stale_source_id,
+        display_name="Stale same-account mapping",
+    )
+
+    export_root = tmp_path / "synthetic-claude-export"
+    projects_dir = export_root / "projects"
+    projects_dir.mkdir(parents=True)
+    (projects_dir / f"{source_project_id}.json").write_text(
+        json.dumps(
+            {
+                "uuid": source_project_id,
+                "name": "Synthetic Shared Project",
+                "prompt_template": "synthetic imported instructions",
+                "docs": [
+                    {
+                        "uuid": "source-project-document",
+                        "filename": "notes.md",
+                        "content": "synthetic copied project text",
+                    },
+                    {
+                        "uuid": "source-project-reference",
+                        "filename": "remote.pdf",
+                        "url": "https://files.invalid/remote.pdf",
+                    },
+                    {
+                        "uuid": "source-project-unavailable",
+                        "filename": "missing.pdf",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    conversations = [
+        {
+            "uuid": "verified-chat",
+            "name": "Same display name as Project",
+            "project_uuid": source_project_id,
+            "chat_messages": [
+                {"uuid": "verified-message", "sender": "human", "text": "synthetic chat"}
+            ],
+        },
+        {
+            "uuid": "stale-mapped-chat",
+            "name": "Stale mapping must not capture this chat",
+            "project_uuid": stale_source_id,
+            "chat_messages": [
+                {"uuid": "stale-mapped-message", "sender": "human", "text": "synthetic chat"}
+            ],
+        },
+        {
+            "uuid": "unknown-chat",
+            "name": "Unknown Project ID",
+            "project_uuid": "synthetic-unknown-project",
+            "chat_messages": [
+                {"uuid": "unknown-message", "sender": "human", "text": "synthetic chat"}
+            ],
+        },
+        {
+            "uuid": "missing-membership-chat",
+            "name": "Missing Project ID",
+            "chat_messages": [
+                {"uuid": "missing-membership-message", "sender": "human", "text": "synthetic chat"}
+            ],
+        },
+        {
+            "uuid": "ambiguous-chat",
+            "name": "Ambiguous source chat identity",
+            "project_uuid": source_project_id,
+            "chat_messages": [
+                {"uuid": "ambiguous-message-a", "sender": "human", "text": "synthetic chat"}
+            ],
+        },
+        {
+            "uuid": "ambiguous-chat",
+            "name": "Ambiguous source chat identity",
+            "project_uuid": "synthetic-unknown-project",
+            "chat_messages": [
+                {"uuid": "ambiguous-message-b", "sender": "assistant", "text": "synthetic reply"}
+            ],
+        },
+    ]
+    (export_root / "conversations.json").write_text(
+        json.dumps(conversations), encoding="utf-8"
+    )
+
+    first_a = import_anthropic_export_path(export_root, user_id=OWNER_A)
+    # The historical message-id index is global. Keep the same source Project
+    # identity but use a second synthetic account's distinct chat/message IDs.
+    # Identical cross-account message-ID imports remain a separately recorded
+    # architecture limitation, rather than being misreported as qualified.
+    export_root_b = tmp_path / "synthetic-claude-export-account-b"
+    projects_dir_b = export_root_b / "projects"
+    projects_dir_b.mkdir(parents=True)
+    (projects_dir_b / f"{source_project_id}.json").write_text(
+        (projects_dir / f"{source_project_id}.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    conversations_b = json.loads(json.dumps(conversations))
+    for index, conversation in enumerate(conversations_b):
+        conversation["uuid"] = f"account-b-{conversation['uuid']}-{index}"
+        for message_index, message in enumerate(conversation["chat_messages"]):
+            message["uuid"] = f"account-b-{message['uuid']}-{index}-{message_index}"
+    (export_root_b / "conversations.json").write_text(
+        json.dumps(conversations_b), encoding="utf-8"
+    )
+    first_b = import_anthropic_export_path(export_root_b, user_id=OWNER_B)
+    assert first_a.errors == []
+    assert first_b.errors == []
+    assert first_a.project_preview.unresolved_chat_count == 4
+    assert first_a.unassigned_chat_count == 4
+
+    with db._connect() as conn:
+        project_a = conn.execute(
+            """SELECT p.id,p.user_id,p.name FROM imported_project_bindings b
+               JOIN projects p ON p.id=b.project_id
+               WHERE b.user_id=%s AND b.provider='anthropic'
+                 AND b.logical_source=%s AND b.source_project_id=%s""",
+            (OWNER_A, ANTHROPIC_LOGICAL_SOURCE, source_project_id),
+        ).fetchone()
+        project_b = conn.execute(
+            """SELECT p.id,p.user_id,p.name FROM imported_project_bindings b
+               JOIN projects p ON p.id=b.project_id
+               WHERE b.user_id=%s AND b.provider='anthropic'
+                 AND b.logical_source=%s AND b.source_project_id=%s""",
+            (OWNER_B, ANTHROPIC_LOGICAL_SOURCE, source_project_id),
+        ).fetchone()
+        owner_projects = {
+            row["user_id"] for row in conn.execute(
+                "SELECT user_id FROM imported_project_bindings WHERE source_project_id=%s",
+                (source_project_id,),
+            ).fetchall()
+        }
+        threads = conn.execute(
+            """SELECT id,title,project_id,metadata->>'source_thread_id' AS source_thread_id
+               FROM chat_threads WHERE user_id=%s AND origin_system='anthropic'""",
+            (OWNER_A,),
+        ).fetchall()
+        imports_id_a = conn.execute(
+            "SELECT id FROM projects WHERE user_id=%s AND system_role='imports' AND archived_at IS NULL",
+            (OWNER_A,),
+        ).fetchone()["id"]
+    assert project_a["user_id"] == OWNER_A
+    assert project_b["user_id"] == OWNER_B
+    assert project_a["id"] != project_b["id"]
+    assert project_a["id"] != same_name_project_a
+    assert project_a["name"] != "Synthetic Shared Project"
+    assert owner_projects == {OWNER_A, OWNER_B}
+    thread_by_source = {row["source_thread_id"]: row for row in threads}
+    assert thread_by_source["verified-chat"]["project_id"] == project_a["id"]
+    for source_thread_id in (
+        "stale-mapped-chat",
+        "unknown-chat",
+        "missing-membership-chat",
+        "ambiguous-chat",
+    ):
+        assert thread_by_source[source_thread_id]["project_id"] == imports_id_a
+
+    # Explicit membership evidence is tied to one unique source chat ID;
+    # duplicate chat IDs with differing claims remain in Imports.
+    membership_status = {
+        item["source_chat_id"]: item["status"]
+        for item in first_a.project_preview.chat_memberships
+    }
+    assert membership_status["verified-chat"] == "verified_explicit_source_id"
+    assert membership_status["unknown-chat"] == "unresolved_unknown_or_ambiguous_project_uuid"
+    assert membership_status["missing-membership-chat"] == "unresolved_missing_project_uuid"
+    assert membership_status["ambiguous-chat"] == "unresolved_ambiguous_source_chat_id"
+
+    # Project text is copied with source scope and IDs. Link-only and absent
+    # originals are reported as different availability states.
+    copied = next(item for item in first_a.documents if item.source_document_id == "source-project-document")
+    assert copied.source_project_id == source_project_id
+    assert copied.source_project_status == "identified"
+    assert copied.materialization == "copied_extracted_text"
+    assert first_a.reference_link_count == 1
+    assert first_a.unavailable_original_count == 1
+
+    # The imported instruction is an inert, source-identified draft only.
+    with db._sa_session() as session:
+        instructions = read_project_instructions(
+            session, account_id=OWNER_A, project_id=project_a["id"]
+        )
+    assert instructions["active"] is None
+    assert [item["content"] for item in instructions["drafts"]] == [
+        "synthetic imported instructions"
+    ]
+    assert instructions["drafts"][0]["source_project_id"] == source_project_id
+    assert "synthetic imported instructions" not in json.dumps(first_a.to_dict())
+    with db._sa_session() as session:
+        write_active_project_instructions(
+            session,
+            account_id=OWNER_A,
+            project_id=project_a["id"],
+            content="owner active instructions",
+            expected_revision=0,
+        )
+
+    # Replay creates no duplicate project, thread, message, or draft. User
+    # rename and move decisions survive later replay.
+    replay = import_anthropic_export_path(export_root, user_id=OWNER_A)
+    assert replay.conversations_imported == 0
+    assert replay.messages_imported == 0
+    with db._connect() as conn:
+        user_move_project = conn.execute(
+            "INSERT INTO projects(user_id,name) VALUES (%s,'User destination') RETURNING id",
+            (OWNER_A,),
+        ).fetchone()["id"]
+        conn.execute(
+            "UPDATE projects SET name='User renamed Project' WHERE id=%s",
+            (project_a["id"],),
+        )
+        conn.execute(
+            "UPDATE chat_threads SET title='User renamed chat',project_id=%s WHERE id=%s",
+            (user_move_project, thread_by_source["verified-chat"]["id"]),
+        )
+    (projects_dir / f"{source_project_id}.json").write_text(
+        json.dumps(
+            {
+                "uuid": source_project_id,
+                "name": "Source name changed",
+                "prompt_template": "new synthetic source instructions",
+                "docs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    replay_after_edits = import_anthropic_export_path(export_root, user_id=OWNER_A)
+    assert replay_after_edits.conversations_imported == 0
+    assert any(
+        item["code"] == "source_instruction_changed_existing_preserved"
+        for item in replay_after_edits.warning_details
+    )
+    with db._connect() as conn:
+        updated_project = conn.execute(
+            "SELECT name FROM projects WHERE id=%s", (project_a["id"],)
+        ).fetchone()
+        updated_thread = conn.execute(
+            "SELECT title,project_id FROM chat_threads WHERE id=%s",
+            (thread_by_source["verified-chat"]["id"],),
+        ).fetchone()
+    assert updated_project["name"] == "User renamed Project"
+    assert updated_thread == {"title": "User renamed chat", "project_id": user_move_project}
+    with db._sa_session() as session:
+        after_source_edit = read_project_instructions(
+            session, account_id=OWNER_A, project_id=project_a["id"]
+        )
+    assert after_source_edit["active"]["content"] == "owner active instructions"
+    assert after_source_edit["drafts"][0]["content"] == "synthetic imported instructions"
+
+    # Archiving stops future memberships from entering the archived Project;
+    # deleting it leaves a tombstone so later replay never recreates it.
+    with db._connect() as conn:
+        conn.execute("UPDATE projects SET archived_at=now() WHERE id=%s", (project_a["id"],))
+    conversations.append(
+        {
+            "uuid": "archived-project-new-chat",
+            "name": "New chat while archived",
+            "project_uuid": source_project_id,
+            "chat_messages": [
+                {"uuid": "archived-project-new-message", "sender": "human", "text": "synthetic"}
+            ],
+        }
+    )
+    (export_root / "conversations.json").write_text(json.dumps(conversations), encoding="utf-8")
+    archived_replay = import_anthropic_export_path(export_root, user_id=OWNER_A)
+    with db._connect() as conn:
+        archived_new_thread = conn.execute(
+            "SELECT project_id FROM chat_threads WHERE user_id=%s AND metadata->>'source_thread_id'=%s",
+            (OWNER_A, "archived-project-new-chat"),
+        ).fetchone()
+        current_imports_id = conn.execute(
+            "SELECT id FROM projects WHERE user_id=%s AND system_role='imports' AND archived_at IS NULL",
+            (OWNER_A,),
+        ).fetchone()["id"]
+    assert archived_new_thread["project_id"] == current_imports_id
+    assert any(item["code"] == "project_membership_archived" for item in archived_replay.warning_details)
+
+    with db._connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id=%s", (project_a["id"],))
+    conversations.append(
+        {
+            "uuid": "deleted-project-new-chat",
+            "name": "New chat after deletion",
+            "project_uuid": source_project_id,
+            "chat_messages": [
+                {"uuid": "deleted-project-new-message", "sender": "human", "text": "synthetic"}
+            ],
+        }
+    )
+    (export_root / "conversations.json").write_text(json.dumps(conversations), encoding="utf-8")
+    deleted_replay = import_anthropic_export_path(export_root, user_id=OWNER_A)
+    with db._connect() as conn:
+        tombstone = conn.execute(
+            "SELECT project_id FROM imported_project_bindings WHERE user_id=%s AND source_project_id=%s",
+            (OWNER_A, source_project_id),
+        ).fetchone()
+        owned_matching_projects = conn.execute(
+            "SELECT count(*) AS count FROM projects WHERE user_id=%s AND name LIKE 'Synthetic Shared Project%%'",
+            (OWNER_A,),
+        ).fetchone()["count"]
+        deleted_new_thread = conn.execute(
+            "SELECT project_id FROM chat_threads WHERE user_id=%s AND metadata->>'source_thread_id'=%s",
+            (OWNER_A, "deleted-project-new-chat"),
+        ).fetchone()
+    assert tombstone["project_id"] is None
+    assert owned_matching_projects == 1  # only the unrelated user Project remains
+    assert deleted_new_thread["project_id"] == current_imports_id
+    assert any(item["code"] == "mapped_project_deleted" for item in deleted_replay.warning_details)
+    with db._sa_session() as session:
+        active_after_replay = session.query(ProjectInstructionRevision).filter_by(
+            project_id=project_a["id"], user_id=OWNER_A, status="active"
+        ).count()
+    # Project deletion intentionally removes its instruction history by FK.
+    assert active_after_replay == 0
+
+
+def test_binding_migration_rollback_preserves_projects_threads_and_instructions(
+    claude_postgres, request
+):
+    db = claude_postgres
+    config, _engine = request.getfixturevalue("disposable_database")
+    imported = ingest_claude_export(
+        json.dumps(
+            [{
+                "uuid": "rollback-thread",
+                "chat_messages": [{"uuid": "rollback-message", "sender": "human", "text": "synthetic"}],
+            }]
+        ).encode(),
+        user_id=OWNER_A,
+    )
+    assert imported["threads_imported"] == 1
+    with db._connect() as conn:
+        project_id = conn.execute(
+            "INSERT INTO projects(user_id,name) VALUES (%s,'Rollback synthetic project') RETURNING id",
+            (OWNER_A,),
+        ).fetchone()["id"]
+        thread_id = conn.execute(
+            "SELECT id FROM chat_threads WHERE user_id=%s AND metadata->>'source_thread_id'='rollback-thread'",
+            (OWNER_A,),
+        ).fetchone()["id"]
+    with db._sa_session() as session:
+        ensure_anthropic_project_binding(
+            db,
+            user_id=OWNER_A,
+            source_project_id="rollback-source-project",
+            display_name="Rollback synthetic project",
+        )
+        # Keep an instruction draft on a user-owned project during schema rollback.
+        from guardian.core.project_instructions import create_import_instruction_draft
+        create_import_instruction_draft(
+            session,
+            account_id=OWNER_A,
+            project_id=project_id,
+            provider="anthropic",
+            logical_source="anthropic-account-export-v1",
+            source_project_id="rollback-source-project",
+            content="synthetic inert draft",
+        )
+    with pytest.raises(Exception, match="Downgrade refused while external Project bindings exist"):
+        command.downgrade(config, "9c4e1b7a62d3")
+    with db._connect() as conn:
+        assert conn.execute(
+            "SELECT count(*) AS count FROM imported_project_bindings"
+        ).fetchone()["count"] == 1
+        assert conn.execute(
+            "SELECT id FROM projects WHERE id=%s AND user_id=%s",
+            (project_id, OWNER_A),
+        ).fetchone()["id"] == project_id
+        assert conn.execute(
+            "SELECT id FROM chat_threads WHERE id=%s AND user_id=%s",
+            (thread_id, OWNER_A),
+        ).fetchone()["id"] == thread_id
+
+
+def test_empty_binding_migration_downgrade_and_upgrade_preserves_user_content(
+    claude_postgres, request
+):
+    db = claude_postgres
+    config, _engine = request.getfixturevalue("disposable_database")
+    imported = ingest_claude_export(
+        json.dumps(
+            [{
+                "uuid": "empty-binding-rollback-thread",
+                "chat_messages": [{
+                    "uuid": "empty-binding-rollback-message",
+                    "sender": "human",
+                    "text": "synthetic rollback fixture",
+                }],
+            }]
+        ).encode(),
+        user_id=OWNER_A,
+    )
+    assert imported["threads_imported"] == 1
+    with db._connect() as conn:
+        project_id = conn.execute(
+            "INSERT INTO projects(user_id,name) VALUES (%s,'Rollback preserved project') RETURNING id",
+            (OWNER_A,),
+        ).fetchone()["id"]
+        thread_id = conn.execute(
+            "SELECT id FROM chat_threads WHERE user_id=%s AND metadata->>'source_thread_id'=%s",
+            (OWNER_A, "empty-binding-rollback-thread"),
+        ).fetchone()["id"]
+
+    command.downgrade(config, "9c4e1b7a62d3")
+    with db._connect() as conn:
+        assert conn.execute(
+            "SELECT id FROM projects WHERE id=%s AND user_id=%s",
+            (project_id, OWNER_A),
+        ).fetchone()["id"] == project_id
+        assert conn.execute(
+            "SELECT id FROM chat_threads WHERE id=%s AND user_id=%s",
+            (thread_id, OWNER_A),
+        ).fetchone()["id"] == thread_id
+        assert conn.execute(
+            "SELECT count(*) AS count FROM chat_messages WHERE thread_id=%s",
+            (thread_id,),
+        ).fetchone()["count"] == 1
+
+    command.upgrade(config, HEAD)
+    with db._connect() as conn:
+        assert conn.execute(
+            "SELECT id FROM projects WHERE id=%s AND user_id=%s",
+            (project_id, OWNER_A),
+        ).fetchone()["id"] == project_id
+        assert conn.execute(
+            "SELECT id FROM chat_threads WHERE id=%s AND user_id=%s",
+            (thread_id, OWNER_A),
+        ).fetchone()["id"] == thread_id
+        assert conn.execute(
+            "SELECT count(*) AS count FROM imported_project_bindings"
+        ).fetchone()["count"] == 0

@@ -6,6 +6,10 @@ Projects, threads, documents, or instructions.
 
 ## Preview contract
 
+The importer opens only the root `conversations.json` and exact
+`projects/<source-id>.json` records. User records, account-memory payloads, and
+other export files are excluded before content reads.
+
 The preview recognizes project records only at `projects/<uuid>.json`, where
 the payload `uuid` equals the filename stem. A conversation is linked only
 when its string `project_uuid` exactly matches one unique recognized project
@@ -57,16 +61,20 @@ Preview result:
   "chat_memberships": [
     {
       "source_chat_id": "chat-linked",
+      "source_path": "conversations.json",
+      "source_record_index": 0,
       "source_project_id": "project-source-001",
       "status": "verified_explicit_source_id"
     },
     {
       "source_chat_id": "chat-no-membership",
+      "source_record_index": 1,
       "source_project_id": null,
       "status": "unresolved_missing_project_uuid"
     },
     {
       "source_chat_id": "chat-dangling-membership",
+      "source_record_index": 2,
       "source_project_id": "project-not-in-export",
       "status": "unresolved_unknown_or_ambiguous_project_uuid"
     }
@@ -91,7 +99,9 @@ when the explicit ID is absent; it must never infer membership from names.
 - [December 2026 report showing `project_uuid`](https://dev.to/ashimanski/reading-claudes-conversationsjson-branches-artifacts-and-a-node-script-to-markdown-5a8d)
 
 The ADR-081 Project-ownership runtime and legacy-reconciliation prerequisite is
-now proven in the repository's disposable PostgreSQL qualification. That does
-not by itself authorize persisted Claude Project import: the UMS campaign still
-parks UMS-08 behind UMS-07. The active Goal's chat/Project/document/instruction
-scope excludes memory import, and the required carve-out decision is pending.
+proven in the repository's disposable PostgreSQL qualification. The active
+Goal now has a bounded owner-approved UMS-08 carve-out for Claude chats,
+Projects, documents, and reviewable Project Instructions. Memory import and
+Project memory promotion remain outside this candidate. This artifact remains
+metadata-only synthetic preview evidence; it does not qualify or authorize a
+live Air or Private Preview import, repair, deployment, or release.

@@ -1182,6 +1182,49 @@ class Project(Base):
     __mapper_args__ = {"eager_defaults": True}
 
 
+class ImportedProjectBinding(Base):
+    """Owner-scoped identity map from an external Project to a Codexify Project."""
+
+    __tablename__ = "imported_project_bindings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    logical_source: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_project_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    # SET NULL leaves a durable deletion tombstone for replay suppression.
+    project_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "provider",
+            "logical_source",
+            "source_project_id",
+            name="uq_imported_project_binding_source",
+        ),
+        CheckConstraint(
+            "length(provider) > 0 AND length(logical_source) > 0 "
+            "AND length(source_project_id) > 0",
+            name="ck_imported_project_binding_source_tokens",
+        ),
+        Index("ix_imported_project_bindings_project_id", "project_id"),
+    )
+
+
 class ProjectInstructionRevision(Base):
     """Immutable Project guidance revision; activation is a separate lifecycle field."""
 

@@ -564,6 +564,14 @@ def test_worker_dispatches_anthropic_source_to_anthropic_adapter(
             conversations_failed=0,
             documents=[],
             reference_only_count=0,
+            project_preview=SimpleNamespace(projects=()),
+            projects_created=0,
+            projects_reused=0,
+            instruction_drafts_created=0,
+            unassigned_chat_count=0,
+            reference_link_count=0,
+            unavailable_original_count=0,
+            warning_details=[],
         )
 
     # Guard against any OpenAI-specific imports leaking into the Anthropic
@@ -637,6 +645,8 @@ def test_worker_imports_claude_text_documents_and_reports_missing_originals(
         source_message_id="source-message",
         source_project_id=None,
         source_document_id=None,
+        source_project_status=None,
+        materialization="copied_extracted_text",
     )
     monkeypatch.setattr(
         account_import_worker,
@@ -646,6 +656,15 @@ def test_worker_imports_claude_text_documents_and_reports_missing_originals(
             conversations_imported=1, messages_imported=1,
             canonical_duplicate_count=0, conversations_failed=0,
             documents=[document], reference_only_count=1,
+            project_preview=SimpleNamespace(projects=()),
+            projects_created=0, projects_reused=0,
+            instruction_drafts_created=0, unassigned_chat_count=0,
+            reference_link_count=0, unavailable_original_count=1,
+            warning_details=[{
+                "path": "anthropic/references/r1.txt",
+                "code": "unavailable_original",
+                "message": "The export did not include recoverable original bytes.",
+            }],
         ),
     )
     assert account_import_worker.process_account_import_task(
@@ -655,7 +674,11 @@ def test_worker_imports_claude_text_documents_and_reports_missing_originals(
     assert ("text-document", document.path) in service.calls
     batches = [payload for name, payload in service.calls if name == "media-batch"]
     assert any(batch["results"] and batch["results"][0]["media_kind"] == "document" for batch in batches)
-    assert any(batch["skipped"] and batch["skipped"][0]["code"] == "source_binary_unavailable" for batch in batches)
+    assert any(
+        batch.get("warnings")
+        and batch["warnings"][0]["code"] == "unavailable_original"
+        for batch in batches
+    )
 
 
 def test_worker_anthropic_credits_writer_committed_totals_before_completion(
@@ -680,6 +703,14 @@ def test_worker_anthropic_credits_writer_committed_totals_before_completion(
             conversations_failed=0,
             documents=[],
             reference_only_count=0,
+            project_preview=SimpleNamespace(projects=()),
+            projects_created=0,
+            projects_reused=0,
+            instruction_drafts_created=0,
+            unassigned_chat_count=0,
+            reference_link_count=0,
+            unavailable_original_count=0,
+            warning_details=[],
         )
 
     monkeypatch.setattr(

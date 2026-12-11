@@ -223,12 +223,13 @@ def test_whole_export_discovers_recoverable_text_and_reports_missing_binaries(
     }]
     project_file.write_text(json.dumps(project), encoding="utf-8")
 
-    inventory = scan_anthropic_export_root(tmp_path)
+    inventory = scan_anthropic_export_root(export_folder)
     conversations = extract_anthropic_conversations(inventory)
-    documents, missing_binary_count = extract_anthropic_text_documents(
+    documents, unavailable = extract_anthropic_text_documents(
         inventory, conversations
     )
-    assert missing_binary_count == 1
+    assert len(unavailable) == 1
+    assert unavailable[0].availability == "unavailable_original"
     assert len(documents) == 2
     attachment = next(item for item in documents if item.source_message_id)
     assert attachment.source_thread_id == "c-docs"
@@ -302,6 +303,8 @@ def test_project_preview_is_metadata_only_and_uses_exact_source_ids(
     )
     assert linked == {
         "source_chat_id": "chat-linked",
+        "source_path": "conversations.json",
+        "source_record_index": 0,
         "source_project_id": project_id,
         "status": "verified_explicit_source_id",
     }
@@ -420,8 +423,8 @@ def test_missing_root_does_not_classify(tmp_path: Path):
     assert inventory.detected_format == "unknown"
 
 
-def test_projects_users_memories_are_scanned_but_not_classified_as_conversations(
-    tmp_path: Path,
+def test_users_memories_and_other_payloads_are_never_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
     conversations = [
         _anthropic_conversation(
@@ -431,19 +434,33 @@ def test_projects_users_memories_are_scanned_but_not_classified_as_conversations
         )
     ]
     _write_anthropic_export(tmp_path, conversations=conversations)
+    (tmp_path / "memories-000.json").write_text(
+        json.dumps({"private_memory_payload": "synthetic"}), encoding="utf-8"
+    )
+    nested_memories = tmp_path / "memories"
+    nested_memories.mkdir()
+    (nested_memories / "memories-000.json").write_text(
+        json.dumps({"private_memory_payload": "synthetic"}), encoding="utf-8"
+    )
+
+    original_read_text = Path.read_text
+
+    def reject_memory_reads(path: Path, *args, **kwargs):
+        if any(part == "memories" or part.startswith("memories-") for part in path.parts):
+            raise AssertionError("memory payload was read")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_memory_reads)
 
     inventory = scan_anthropic_export_root(tmp_path)
 
-    # projects/, users.json, memories.json are inventoried but must not be
-    # considered conversation candidates.
-    non_conversation_paths = {
-        record.path
-        for record in inventory.files
-        if record.path != "conversations.json"
-    }
-    assert any(path.startswith("projects/") for path in non_conversation_paths)
-    assert "users.json" in non_conversation_paths
-    assert "memories.json" in non_conversation_paths
+    inventory_paths = {record.path for record in inventory.files}
+    assert "conversations.json" in inventory_paths
+    assert any(path.startswith("projects/") for path in inventory_paths)
+    assert "users.json" not in inventory_paths
+    assert "memories.json" not in inventory_paths
+    assert "memories-000.json" not in inventory_paths
+    assert "memories/memories-000.json" not in inventory_paths
     conversation_paths = {record.path for record in inventory.conversation_files}
     assert conversation_paths == {"conversations.json"}
 
@@ -683,7 +700,7 @@ def test_dispatch_path_calls_ingest_claude_export_with_normalized_records(
 
     captured = SimpleNamespace(blob=b"", user_id="")
 
-    def _capture_ingest(content: bytes, *, user_id: str):  # type: ignore[no-untyped-def]
+    def _capture_ingest(content: bytes, *, user_id: str, **_kwargs):  # type: ignore[no-untyped-def]
         captured.blob = content
         captured.user_id = user_id
         return {
@@ -712,7 +729,9 @@ def test_dispatch_path_calls_ingest_claude_export_with_normalized_records(
             ),
         ],
     )
-    _write_anthropic_export(tmp_path, conversations=[conv])
+    _write_anthropic_export(
+        tmp_path, conversations=[conv], include_projects=False
+    )
 
     result = import_anthropic_export_path(tmp_path, user_id="account-a")
 
@@ -742,7 +761,7 @@ def test_writer_committed_counts_are_normalized_non_negative(
 
     captured = SimpleNamespace(blob=b"")
 
-    def _capture_ingest(content: bytes, *, user_id: str):  # type: ignore[no-untyped-def]
+    def _capture_ingest(content: bytes, *, user_id: str, **_kwargs):  # type: ignore[no-untyped-def]
         captured.blob = content
         return {
             "threads_imported": "3",
@@ -765,7 +784,9 @@ def test_writer_committed_counts_are_normalized_non_negative(
         name="Normalize",
         messages=[_anthropic_message(sender="human", text="hi")],
     )
-    _write_anthropic_export(tmp_path, conversations=[conv])
+    _write_anthropic_export(
+        tmp_path, conversations=[conv], include_projects=False
+    )
 
     result = import_anthropic_export_path(tmp_path, user_id="account-a")
 
@@ -773,14 +794,14 @@ def test_writer_committed_counts_are_normalized_non_negative(
     assert result.messages_imported == 0  # None normalizes to 0
 
 
-def test_projects_users_memories_presence_does_not_fail_dispatch(
+def test_users_memories_sidecar_presence_does_not_fail_dispatch(
     monkeypatch, tmp_path: Path
 ):
     """Sidecar source files must not affect dispatch success or failure."""
 
     captured = SimpleNamespace(blob=b"")
 
-    def _capture_ingest(content: bytes, *, user_id: str):  # type: ignore[no-untyped-def]
+    def _capture_ingest(content: bytes, *, user_id: str, **_kwargs):  # type: ignore[no-untyped-def]
         captured.blob = content
         return {
             "threads_imported": 1,
@@ -806,7 +827,7 @@ def test_projects_users_memories_presence_does_not_fail_dispatch(
     _write_anthropic_export(
         tmp_path,
         conversations=[conv],
-        include_projects=True,
+        include_projects=False,
         include_users=True,
         include_memories=True,
     )

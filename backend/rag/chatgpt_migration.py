@@ -502,6 +502,9 @@ def _write_canonical_messages(
     origin_system: str | None = None,
     openai_import_source_id: str | None = None,
     openai_import_job_id: str | None = None,
+    anthropic_logical_source: str | None = None,
+    anthropic_source_project_id: str | None = None,
+    anthropic_project_membership_verified: bool = False,
     materialization: _ImportMaterialization | None = None,
     message_tags: list[bytes] | None = None,
     openai_group_id: str | None = None,
@@ -533,6 +536,10 @@ def _write_canonical_messages(
 
     from contextvars import ContextVar
 
+    from guardian.core.anthropic_import_routing import (
+        ANTHROPIC_LOGICAL_SOURCE,
+        resolve_anthropic_project_binding,
+    )
     from guardian.core.imported_message_provenance import (
         IMPORTED_CUSTODY_FIELD,
         IMPORTED_ORIGIN_KEY,
@@ -547,7 +554,6 @@ def _write_canonical_messages(
         lock_openai_import_owner,
         resolve_openai_fresh_project,
     )
-
     if openai_import_job_id is not None and (
         canonical_origin != "openai" or openai_import_source_id is None
     ):
@@ -572,6 +578,31 @@ def _write_canonical_messages(
         getattr(chatlog_db, "conversation_transaction", None)
     ):
         lock_import_owner(chatlog_db, user_id)
+
+    if canonical_origin == "anthropic" and anthropic_source_project_id:
+        binding_status = "unverified"
+        if anthropic_project_membership_verified:
+            binding_status = "unresolved"
+        if anthropic_project_membership_verified and callable(
+            getattr(chatlog_db, "_connect", None)
+        ):
+            binding = resolve_anthropic_project_binding(
+                chatlog_db,
+                user_id=user_id,
+                logical_source=anthropic_logical_source or ANTHROPIC_LOGICAL_SOURCE,
+                source_project_id=anthropic_source_project_id,
+            )
+            binding_status = binding.status
+            if binding.project_id is not None:
+                imports_project_id = binding.project_id
+        import_grouping_metadata = {
+            **import_grouping_metadata,
+            "anthropic_source_project_id": anthropic_source_project_id,
+            "anthropic_logical_source": (
+                anthropic_logical_source or ANTHROPIC_LOGICAL_SOURCE
+            ),
+            "anthropic_project_binding_status": binding_status,
+        }
 
     source_scope = (
         {"openai_import_source_id": openai_import_source_id}
@@ -2264,7 +2295,11 @@ def ingest_chatgpt_conversation_records(
 
 
 def ingest_claude_export(
-    content: bytes, user_id: Optional[str] = None
+    content: bytes,
+    user_id: Optional[str] = None,
+    *,
+    logical_source: str | None = None,
+    verified_project_memberships: Dict[str, str] | None = None,
 ) -> Dict[str, int]:
     """
     Ingest a Claude export (JSON bytes) into the database and vector store.
@@ -2300,6 +2335,11 @@ def ingest_claude_export(
     projects_created = 0
     projects_reused = 0
     imports_project_id = _resolve_imports_project_id(chatlog_db, user_id)
+    if logical_source is None:
+        from guardian.core.anthropic_import_routing import ANTHROPIC_LOGICAL_SOURCE
+
+        logical_source = ANTHROPIC_LOGICAL_SOURCE
+    verified_project_memberships = verified_project_memberships or {}
     pending_embed_items: List[Dict[str, Any]] = []
     pending_embed_message_ids: List[int] = []
 
@@ -2329,6 +2369,17 @@ def ingest_claude_export(
             )
             imported_at = datetime.now(timezone.utc)
             import_grouping_metadata: Dict[str, Any] = {}
+            raw_project_id = conv.get("project_uuid")
+            source_project_id = (
+                raw_project_id
+                if isinstance(raw_project_id, str) and raw_project_id
+                else None
+            )
+            project_membership_verified = bool(
+                source_project_id
+                and verified_project_memberships.get(source_thread_id)
+                == source_project_id
+            )
 
             (
                 messages,
@@ -2365,6 +2416,9 @@ def ingest_claude_export(
                 filtered_count=conv_filtered_count,
                 filtered_reasons=filtered_reasons,
                 embedding_mode="enqueue",
+                anthropic_logical_source=logical_source,
+                anthropic_source_project_id=source_project_id,
+                anthropic_project_membership_verified=project_membership_verified,
             )
             threads_count += imported_threads
             messages_count += imported_messages
@@ -2375,7 +2429,10 @@ def ingest_claude_export(
         except (ValueError, KeyError, TypeError) as e:
             if writing_canonical:
                 raise
-            logger.error("Failed to import Claude conversation: %s", e)
+            logger.error(
+                "Failed to import Claude conversation before canonical write error_type=%s",
+                type(e).__name__,
+            )
             conversations_failed += 1
             continue
 

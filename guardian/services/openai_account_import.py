@@ -41,6 +41,7 @@ from guardian.db.models import (
     ChatMessage,
     ChatThread,
     GeneratedImage,
+    ImportedProjectBinding,
     MediaAsset,
     OpenAIAccountImportJob,
     OpenAIImportSource,
@@ -1160,6 +1161,22 @@ class OpenAIAccountImportService:
             "conversation_transactions_committed": bool(
                 summary.get("conversation_transactions_committed", False)
             ),
+            "projects_identified": max(0, int(summary.get("projects_identified", 0))),
+            "projects_created": max(0, int(summary.get("projects_created", 0))),
+            "projects_reused": max(0, int(summary.get("projects_reused", 0))),
+            "instruction_drafts_created": max(
+                0, int(summary.get("instruction_drafts_created", 0))
+            ),
+            "unresolved_project_memberships": max(
+                0, int(summary.get("unresolved_project_memberships", 0))
+            ),
+            "copied_extracted_text_count": max(
+                0, int(summary.get("copied_extracted_text_count", 0))
+            ),
+            "reference_link_count": max(0, int(summary.get("reference_link_count", 0))),
+            "unavailable_original_count": max(
+                0, int(summary.get("unavailable_original_count", 0))
+            ),
         }
         with self.db.get_session() as session:
             job = self._require_job(session, job_id, user_id, for_update=True)
@@ -1366,8 +1383,60 @@ class OpenAIAccountImportService:
         source_thread: ChatThread | None,
         openai_import_source_id: str | None,
         origin_system: str,
+        source_project_id: str | None = None,
+        source_project_status: str | None = None,
     ) -> Project:
         if origin_system == "anthropic":
+            from guardian.core.anthropic_import_routing import (
+                ANTHROPIC_LOGICAL_SOURCE,
+                ANTHROPIC_PROVIDER,
+            )
+
+            if source_project_id and source_project_status in (
+                None,
+                "identified",
+                "verified_explicit_source_id",
+            ):
+                binding = (
+                    session.query(ImportedProjectBinding)
+                    .filter_by(
+                        user_id=user_id,
+                        provider=ANTHROPIC_PROVIDER,
+                        logical_source=ANTHROPIC_LOGICAL_SOURCE,
+                        source_project_id=source_project_id,
+                    )
+                    .with_for_update()
+                    .one_or_none()
+                )
+                if binding is not None and binding.project_id is not None:
+                    project = (
+                        session.query(Project)
+                        .filter(
+                            Project.id == binding.project_id,
+                            Project.user_id == user_id,
+                            Project.system_role.is_(None),
+                            Project.archived_at.is_(None),
+                        )
+                        .with_for_update()
+                        .one_or_none()
+                    )
+                    if project is not None:
+                        return project
+
+            if source_thread is not None and source_thread.project_id is not None:
+                project = (
+                    session.query(Project)
+                    .filter(
+                        Project.id == source_thread.project_id,
+                        Project.user_id == user_id,
+                        Project.system_role.is_(None),
+                        Project.archived_at.is_(None),
+                    )
+                    .with_for_update()
+                    .one_or_none()
+                )
+                if project is not None:
+                    return project
             return self._resolve_import_project(session, user_id=user_id)
         query = (
             session.query(Project).filter(
@@ -1750,6 +1819,8 @@ class OpenAIAccountImportService:
         source_message_id: str | None,
         source_project_id: str | None,
         source_document_id: str | None,
+        source_project_status: str | None = None,
+        materialization: str = "copied_extracted_text",
     ) -> dict[str, Any]:
         """Persist source-provided extracted text as an imported derivative document."""
         if not isinstance(content, str) or not content.strip():
@@ -1779,8 +1850,10 @@ class OpenAIAccountImportService:
                 "source_filename": source_filename,
                 "source_project_id": source_project_id,
                 "source_document_id": source_document_id,
-                "materialization": "extracted_text_only",
+                "materialization": materialization,
             },
+            source_project_id=source_project_id,
+            source_project_status=source_project_status,
         )
 
     def _import_document_bytes(
@@ -1796,6 +1869,8 @@ class OpenAIAccountImportService:
         evidence: OpenAIExportImageEvidence,
         origin_system: str,
         lineage_extra: dict[str, Any] | None = None,
+        source_project_id: str | None = None,
+        source_project_status: str | None = None,
     ) -> dict[str, Any]:
         content_hash = compute_content_hash(data)
         source_tag = (
@@ -1820,6 +1895,8 @@ class OpenAIAccountImportService:
                 source_thread=source_thread,
                 openai_import_source_id=job.openai_import_source_id,
                 origin_system=origin_system,
+                source_project_id=source_project_id,
+                source_project_status=source_project_status,
             )
             if job.openai_import_source_id is not None:
                 assert source_thread is not None
