@@ -112,10 +112,25 @@ struct GuardianChatView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { closeSidebar() }
                         .accessibilityHidden(true)
-                    historyPanel
-                        .frame(width: min(360, geometry.size.width * 0.9))
-                        .frame(maxHeight: .infinity)
+                    historyPanel(bottomInset: geometry.safeAreaInsets.bottom)
+                        .frame(width: min(330, geometry.size.width * 0.82) - ScoutVisualStyle.inset / 2)
+                        .frame(height: geometry.size.height + geometry.safeAreaInsets.bottom - ScoutVisualStyle.inset / 2,
+                               alignment: .top)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background {
+                            GeometryReader { panel in
+                                // Extend only the surface; content retains its safe-area layout.
+                                let padding = ScoutVisualStyle.inset / 2
+                                ScoutDrawerSurface()
+                                    .frame(width: panel.size.width + padding,
+                                           height: panel.size.height + geometry.safeAreaInsets.top
+                                               + padding)
+                                    .offset(x: -padding, y: -geometry.safeAreaInsets.top - padding)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .padding(ScoutVisualStyle.inset / 2)
+                        .frame(height: geometry.size.height, alignment: .top)
                         .simultaneousGesture(sidebarDismissGesture)
                 }
             }
@@ -229,7 +244,7 @@ struct GuardianChatView: View {
         }
     }
 
-    private var historyPanel: some View {
+    private func historyPanel(bottomInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             sidebarHeader
             Divider().padding(.horizontal, ScoutVisualStyle.inset)
@@ -257,9 +272,7 @@ struct GuardianChatView: View {
                     .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     .background(Color(uiColor: .secondarySystemBackground), in: searchShape)
                     .overlay {
-                        if searchFocused || contrast == .increased {
-                            searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color.primary)
-                        }
+                        searchShape.strokeBorder(searchFocused ? accentTheme.tint : sidebarSeparator)
                     }
                     if !storedProfileData.isEmpty || navigation.sidebarTab == .threads {
                         HStack(spacing: ScoutVisualStyle.inset / 2) {
@@ -286,7 +299,6 @@ struct GuardianChatView: View {
                             }
                         }
                         .buttonStyle(.borderless)
-                        .listRowBackground(ScoutFloatingSurface(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius)))
                         .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     }
                     if navigation.sidebarTab == .threads {
@@ -329,10 +341,10 @@ struct GuardianChatView: View {
                                 Button {
                                     selectProject(project.id); searchText = ""; navigation.sidebarTab = .threads
                                 } label: {
-                                    HStack {
-                                        Label(project.name, systemImage: "folder"); Spacer(); if project.id == selectedProjectID { Image(systemName: "checkmark") }
-                                    }
+                                    projectTile(project, selected: project.id == selectedProjectID)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(project.id == selectedProjectID ? .isSelected : [])
                                 .disabled(isNewThread && composer.isWorking)
                             }
                         }
@@ -346,11 +358,11 @@ struct GuardianChatView: View {
                         }
                     }
                 }
-                .padding(ScoutVisualStyle.inset)
+                .padding(.vertical, ScoutVisualStyle.inset)
+                .padding(.leading, 2)
+                .padding(.trailing, 8)
             }
-        }
-        .background {
-            ScoutFrameSurface(subtleOutline: true)
+            .contentMargins(.bottom, bottomInset, for: .scrollContent)
         }
         .clipShape(RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous))
         .accessibilityElement(children: .contain)
@@ -359,8 +371,12 @@ struct GuardianChatView: View {
         .onAppear { sidebarCloseFocused = true }
     }
 
+    private var sidebarSeparator: Color {
+        contrast == .increased ? .primary : Color(uiColor: .separator)
+    }
+
     private var sidebarHeader: some View {
-        HStack {
+        ZStack(alignment: .trailing) {
             Button {
                 isNavigationExpanded.toggle()
             } label: {
@@ -368,13 +384,13 @@ struct GuardianChatView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 28, height: 28)
+                    .frame(width: 42.4, height: 42.4)
                     .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(isNavigationExpanded ? "Collapse application navigation" : "Expand application navigation")
             .accessibilityValue(isNavigationExpanded ? "Expanded" : "Collapsed")
-            Spacer()
+            .frame(maxWidth: .infinity)
             Button("Close sidebar", systemImage: "xmark") { closeSidebar() }
                 .labelStyle(.iconOnly)
                 .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
@@ -394,28 +410,40 @@ struct GuardianChatView: View {
                     navigation.activate(.route(route))
                     closeSidebar()
                 } label: {
-                    Text(route.title)
+                    HStack(spacing: ScoutVisualStyle.inset / 2) {
+                        Image(systemName: route.systemImage)
+                            .frame(width: ScoutVisualStyle.inset * 1.5)
+                            .accessibilityHidden(true)
+                        Text(route.title)
+                    }
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
                         .padding(.horizontal, ScoutVisualStyle.inset)
-                        .background {
-                            if navigation.selectedRoute == route {
-                                RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
-                                    .fill(accentTheme.tint.opacity(0.24))
-                            }
-                        }
+                        .modifier(ScoutSidebarSelection(
+                            shape: RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous),
+                            selected: navigation.selectedRoute == route
+                        ))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(navigation.selectedRoute == route ? .isSelected : [])
             }
             Divider()
-            Button("Settings") {
+            Button {
                 closeSidebar()
                 openAuxiliary(.settings)
+            } label: {
+                HStack(spacing: ScoutVisualStyle.inset / 2) {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(width: ScoutVisualStyle.inset * 1.5)
+                        .accessibilityHidden(true)
+                    Text("Settings")
+                }
+                .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
+                .padding(.horizontal, ScoutVisualStyle.inset)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum, alignment: .leading)
-            .padding(.horizontal, ScoutVisualStyle.inset)
+            .buttonStyle(.plain)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Application destinations")
@@ -463,6 +491,24 @@ struct GuardianChatView: View {
         .disabled(projects == nil || (isNewThread && composer.isWorking))
     }
 
+    private func projectTile(_ project: ScoutProject, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ScoutVisualStyle.radius, style: .continuous)
+        return HStack(spacing: ScoutVisualStyle.inset) {
+            Image(systemName: "folder").accessibilityHidden(true)
+            Text(verbatim: project.name).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+        }
+        .font(.body.weight(.semibold))
+        .padding(.horizontal, ScoutVisualStyle.inset)
+        .padding(.vertical, ScoutVisualStyle.inset / 2)
+        .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum + ScoutVisualStyle.inset,
+               alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: shape)
+        .modifier(ScoutSidebarSelection(shape: shape, selected: selected))
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private var sourceFilter: some View {
         if textSize.isAccessibilitySize {
@@ -487,9 +533,7 @@ struct GuardianChatView: View {
             }
             .padding(ScoutVisualStyle.inset / 3)
             .background(Color.primary.opacity(0.06), in: Capsule())
-            .overlay {
-                if contrast == .increased { Capsule().strokeBorder(Color.primary) }
-            }
+            .overlay(Capsule().strokeBorder(sidebarSeparator))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Conversation source")
         }
@@ -508,9 +552,8 @@ struct GuardianChatView: View {
                     Text(title).font(.caption.weight(.semibold))
                 }
             }
-            .foregroundStyle(selected ? accentTheme.textOnTint : Color.primary)
             .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
-            .background { if selected { Capsule().fill(accentTheme.tint) } }
+            .modifier(ScoutSidebarSelection(shape: Capsule(), selected: selected))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -522,11 +565,8 @@ struct GuardianChatView: View {
         let selected = navigation.sidebarTab == value
         return Button(title) { navigation.sidebarTab = value }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selected ? accentTheme.textOnTint : Color.primary)
             .frame(maxWidth: .infinity, minHeight: ScoutVisualStyle.controlMinimum)
-            .background {
-                if selected { Capsule().fill(accentTheme.tint) }
-            }
+            .modifier(ScoutSidebarSelection(shape: Capsule(), selected: selected))
             .contentShape(Capsule())
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -2503,5 +2543,64 @@ struct ScoutConversationBar: View {
             .presentationDetents(textSize.isAccessibilitySize ? [.medium, .large] : [.height(240), .medium])
             .presentationDragIndicator(.visible)
         }
+    }
+}
+
+private struct ScoutDrawerSurface: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let face = scheme == .dark
+            ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBg)
+            : Color(uiColor: .systemBackground)
+        let frame = CGFloat(CodexifyDesignTokens.Semantic.frame.logicalUnits)
+        let rim = scheme == .light
+            ? Color(uiColor: contrast == .increased ? .systemGray2 : .systemGray3)
+            : ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelBezel)
+        ZStack(alignment: .trailing) {
+            if reduceTransparency || contrast == .increased {
+                Rectangle().fill(face)
+            } else {
+                Rectangle().fill(.regularMaterial)
+                    .overlay(Rectangle().fill(face.opacity(0.9)))
+            }
+            ScoutDrawerRightEdge(inset: frame / 2)
+                .stroke(rim, lineWidth: frame)
+            ScoutDrawerRightEdge(inset: frame * 2.5)
+                .stroke(rim.opacity(0.6), lineWidth: frame)
+        }
+        .clipShape(ScoutDrawerRightEdge(closed: true))
+        .accessibilityHidden(true)
+    }
+}
+
+
+// Most of each corner lies beyond the display; only its turn into the rim shows.
+private struct ScoutDrawerRightEdge: Shape {
+    var inset: CGFloat = 0
+    var closed = false
+
+    func path(in rect: CGRect) -> Path {
+        let radius: CGFloat = 22
+        let overflow: CGFloat = 6
+        let right = rect.maxX - inset
+        let top = rect.minY - overflow + inset
+        let bottom = rect.maxY + overflow - inset
+        let bend = max(0, radius - inset)
+        var path = Path()
+        path.move(to: CGPoint(x: right - bend, y: top))
+        path.addQuadCurve(to: CGPoint(x: right, y: top + bend),
+                          control: CGPoint(x: right, y: top))
+        path.addLine(to: CGPoint(x: right, y: bottom - bend))
+        path.addQuadCurve(to: CGPoint(x: right - bend, y: bottom),
+                          control: CGPoint(x: right, y: bottom))
+        if closed {
+            path.addLine(to: CGPoint(x: rect.minX, y: bottom))
+            path.addLine(to: CGPoint(x: rect.minX, y: top))
+            path.closeSubpath()
+        }
+        return path
     }
 }
