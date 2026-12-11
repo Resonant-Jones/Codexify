@@ -22,6 +22,7 @@ struct GuardianChatView: View {
     @AppStorage("scout.accountSessionGeneration") private var accountGeneration = 0
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scoutAccentTheme) private var accentTheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scoutOpenAuxiliary) private var openAuxiliary
     @FocusState private var searchFocused: Bool
     @State private var selectedThread: ThreadNav?
@@ -255,7 +256,11 @@ struct GuardianChatView: View {
                     .padding(.horizontal, ScoutVisualStyle.inset)
                     .frame(minHeight: ScoutVisualStyle.controlMinimum)
                     .background(Color(uiColor: .secondarySystemBackground), in: searchShape)
-                    .overlay(searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color(uiColor: .separator)))
+                    .overlay {
+                        if searchFocused || contrast == .increased {
+                            searchShape.strokeBorder(searchFocused ? accentTheme.tint : Color.primary)
+                        }
+                    }
                     if !storedProfileData.isEmpty || navigation.sidebarTab == .threads {
                         HStack(spacing: ScoutVisualStyle.inset / 2) {
                             if !storedProfileData.isEmpty && !airReadOnly {
@@ -482,7 +487,9 @@ struct GuardianChatView: View {
             }
             .padding(ScoutVisualStyle.inset / 3)
             .background(Color.primary.opacity(0.06), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color(uiColor: .separator)))
+            .overlay {
+                if contrast == .increased { Capsule().strokeBorder(Color.primary) }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Conversation source")
         }
@@ -1086,7 +1093,7 @@ private struct ThreadMessagesView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             threadTitleHeader
                 .frame(maxWidth: .infinity)
-                .background { Color(uiColor: .systemBackground) }
+                .background { ScoutHeaderBackdrop() }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !airReadOnly {
@@ -2439,7 +2446,11 @@ struct ScoutConversationBar: View {
                 }
                 .frame(width: ScoutVisualStyle.controlMinimum, height: ScoutVisualStyle.controlMinimum)
                 .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
-                .background { ScoutFloatingSurface(Circle(), fill: canSend ? accentTheme.tint : nil, outlined: false) }
+                .background {
+                    if canSend {
+                        ScoutFloatingSurface(Circle(), fill: accentTheme.tint)
+                    }
+                }
                 .contentShape(Circle())
             }
             .accessibilityLabel(flow.isWorking ? "Sending message" : "Send message and request Guardian response")
@@ -2450,7 +2461,7 @@ struct ScoutConversationBar: View {
         .padding(4)
         .background {
             ScoutFloatingSurface(RoundedRectangle(cornerRadius: 28, style: .continuous),
-                                 focused: inputFocused, outlined: false)
+                                 focused: inputFocused, nativeGlass: true)
         }
         .frame(maxWidth: 760)
         .padding(.horizontal, 16)

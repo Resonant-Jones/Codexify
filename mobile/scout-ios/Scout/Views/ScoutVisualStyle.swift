@@ -34,7 +34,7 @@ struct ScoutPanel: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(scheme == .dark ? ScoutVisualStyle.color(secondary ? CodexifyDesignTokens.Semantic.panelSheet : CodexifyDesignTokens.Semantic.panelBg) : Color(uiColor: .secondarySystemGroupedBackground), in: shape)
             .overlay {
-                if selected || contrast == .increased || secondary {
+                if selected || contrast == .increased {
                     shape.strokeBorder(selected ? accentTheme.tint : Color.primary.opacity(contrast == .increased ? 1 : 0.18))
                 }
             }
@@ -57,17 +57,19 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
     let fill: Color?
     let focused: Bool
     let outlined: Bool
+    let nativeGlass: Bool
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scoutAccentTheme) private var accentTheme
 
-    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false, outlined: Bool = false) {
+    init(_ shape: Shape, fill: Color? = nil, focused: Bool = false, outlined: Bool = false, nativeGlass: Bool = false) {
         self.shape = shape
         self.fill = fill
         self.focused = focused
         self.outlined = outlined
+        self.nativeGlass = nativeGlass
     }
 
     var body: some View {
@@ -77,19 +79,52 @@ struct ScoutFloatingSurface<Shape: InsettableShape>: View {
                 shape.fill(fill)
             } else if reduceTransparency || contrast == .increased {
                 shape.fill(scheme == .dark ? ScoutVisualStyle.color(CodexifyDesignTokens.Semantic.panelSheet) : Color(uiColor: .systemBackground))
+            } else if #available(iOS 26, *), nativeGlass {
+                // Native refraction belongs on floating controls, not every transcript row.
+                shape.fill(.clear)
+                    .glassEffect(.regular, in: shape)
             } else {
                 shape.fill(.regularMaterial)
+                    .overlay {
+                        shape.fill(LinearGradient(stops: [
+                            .init(color: .white.opacity(scheme == .dark ? 0.12 : 0.65), location: 0),
+                            .init(color: .white.opacity(scheme == .dark ? 0.035 : 0.16), location: 0.32),
+                            .init(color: .black.opacity(scheme == .dark ? 0.11 : 0.025), location: 1)
+                        ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
             }
         }
         .overlay {
             if outlined || focused || contrast == .increased {
                 shape.strokeBorder(border)
             } else if !reduceTransparency && fill == nil {
-                shape.fill(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.035 : 0.12), .clear],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                // A fading edge reflection, not a continuous perimeter stroke.
+                shape.strokeBorder(LinearGradient(colors: [
+                    .white.opacity(scheme == .dark ? 0.16 : 0.55), .clear, .clear
+                ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.75)
             }
         }
-        .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.14), radius: ScoutVisualStyle.inset / 3, y: 2)
+        .shadow(color: .black.opacity(reduceTransparency ? 0 : (scheme == .dark ? 0.28 : 0.10)), radius: 9, y: 4)
+        .shadow(color: .black.opacity(reduceTransparency ? 0 : (scheme == .dark ? 0.12 : 0.04)), radius: 2, y: 1)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Match the native toolbar's material instead of introducing a black/white title band.
+struct ScoutHeaderBackdrop: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scoutAccentTheme) private var accentTheme
+
+    var body: some View {
+        Group {
+            if reduceTransparency || contrast == .increased {
+                accentTheme.readingBackground
+            } else {
+                Rectangle().fill(.regularMaterial)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -129,9 +164,11 @@ struct ScoutFrameSurface: View {
                         }
                     }
             }
-            shape.strokeBorder(bezel, lineWidth: frame)
-            shape.inset(by: frame * 2)
-                .strokeBorder(bezel.opacity(0.6), lineWidth: frame)
+            if contrast == .increased {
+                shape.strokeBorder(Color.primary, lineWidth: frame)
+            } else if !subtleOutline {
+                shape.strokeBorder(bezel, lineWidth: frame)
+            }
         }
         .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.14), radius: ScoutVisualStyle.inset / 2, y: frame)
     }
