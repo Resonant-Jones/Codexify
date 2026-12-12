@@ -17,6 +17,7 @@ from backend.rag.embedder import _create_chroma_client
 from guardian.db.models import StructuredAttachmentCustody
 from guardian.queue import redis_queue
 from guardian.queue.document_embed_queue import enqueue_document_embed
+from guardian.queue.turn_lock import turn_lock_key
 from guardian.services import structured_attachment_store as custody
 from tests.command_bus.test_structured_import_dispatch import (
     authority_env,  # noqa: F401
@@ -192,6 +193,18 @@ else:
 """
 
 
+def _bind_redis(monkeypatch, address, database):
+    monkeypatch.setenv("REDIS_URL", f"redis://{address}/{database}")
+    # conftest replaces Redis.from_url. Connect directly to the disposable
+    # server for both lock ownership and delivery.
+    host, port = address.split(":")
+    for slot in ("_CLIENT", "_QUEUE_CLIENT"):
+        monkeypatch.setattr(
+            redis_queue, slot, redis.Redis(host=host, port=int(port), db=database)
+        )
+    assert redis_queue.get_request_redis_client().ping()
+
+
 @pytest.fixture
 def deployment(tmp_path, monkeypatch, request):
     if os.getenv("Q3A_DOCKER") != "1":
@@ -277,18 +290,7 @@ def deployment(tmp_path, monkeypatch, request):
                 "TEST_DATABASE_URL",
                 f"postgresql://codexify:codexify@{address('db',5432)}/postgres",
             )
-            monkeypatch.setenv("REDIS_URL", f"redis://{address('redis',6379)}/0")
-            # conftest replaces Redis.from_url. The constructor connects to
-            # this deployment's published loopback port with no fake client.
-            for slot in ("_CLIENT", "_QUEUE_CLIENT"):
-                monkeypatch.setattr(
-                    redis_queue,
-                    slot,
-                    redis.Redis(
-                        host="127.0.0.1", port=int(address("redis", 6379).split(":")[1])
-                    ),
-                )
-            assert redis_queue.get_request_redis_client().ping()
+            _bind_redis(monkeypatch, address("redis", 6379), 0)
             print("Guardian", os.getpid(), project)
             print(compose("exec", "-T", "db", "postgres", "--version"))
             print(compose("exec", "-T", "redis", "redis-server", "--version"))
@@ -347,17 +349,23 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
     (support / "chat.py").write_text(CHAT)
     base = overlay.read_text()
     request = authority_env[3]
-    queue = redis_queue.get_request_redis_client()
+    source_queue = redis_queue.get_request_redis_client()
     outcomes = []
 
     def check(mp, db, storage, engine, label):
+        redis_db = 1 if label == "restored" else 0
         if label == "restored":
+            # Thread IDs restart in the independent database. Source leases
+            # must neither block destination work nor be cleared by it.
+            _bind_redis(mp, compose("port", "redis", "6379"), redis_db)
+            assert redis_queue.get_request_redis_client().dbsize() == 0
             # Replace only the disposable owner. Keep the original directory
             # intact and prove rebuild with the same logical collection name.
             destination = tmp_path / "fresh-index"
             destination.mkdir()
             overlay.write_text(base.replace(str(tmp_path / "owner"), str(destination)))
             compose("up", "-d", "--force-recreate", "--wait", "chroma")
+        queue = redis_queue.get_request_redis_client()
         current = overlay.read_text()
         mp.setenv(
             "CODEXIFY_CHROMA_PORT", compose("port", "chroma", "8000").split(":")[1]
@@ -373,6 +381,7 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
     restart: "no"
     working_dir: /app
     environment:
+      REDIS_URL: redis://redis:6379/{redis_db}
       PYTHONPATH: /support:/app
       PYTHONDONTWRITEBYTECODE: "1"
       LOCAL_EMBEDDINGS_REQUIRED: "0"
@@ -477,6 +486,13 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
                     user_id=user, account_id=user
                 )
                 mp.setattr(g5.completion.dependencies, "chatlog_db", pg)
+                if label == "restored":
+                    # Guarantee a collision even if source cleanup finished
+                    # before the restart. Never replace an existing lease.
+                    key = turn_lock_key(thread)
+                    source_queue.set(key, "source-only", nx=True, ex=600)
+                    source_lock = source_queue.get(key)
+                    assert source_lock and not queue.exists(key)
                 g5.completion.enqueue_chat_completion(
                     task,
                     thread_id=thread,
@@ -503,6 +519,8 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
                         break
                     time.sleep(0.2)
                 assert completed
+                if label == "restored":
+                    assert source_queue.get(key) == source_lock
                 return messages
 
             def verify():
