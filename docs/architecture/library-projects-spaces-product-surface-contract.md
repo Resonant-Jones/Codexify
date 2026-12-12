@@ -2,7 +2,7 @@
 
 > Classification: architecture contract / product-surface ontology  
 > Status: user-approved product direction; runtime implementation remains unproven  
-> Last updated: 2026-10-16 — Library four-filter taxonomy (All, Images, Documents, Widgets) approved
+> Last updated: 2026-12-12 — Private focused interaction within Spaces
 
 ## Purpose
 
@@ -11,7 +11,7 @@ This contract defines how Codexify should distinguish personal resources, privat
 It refines existing architecture rather than introducing a parallel Space model:
 
 - [Product Lanes and Boundaries](./product-lanes-and-boundaries.md) owns the stable product-program vocabulary.
-- [ThreadSpace Integration Blueprint](./threadspace-integration-blueprint.md) already defines Spaces as interactive application or community containers on the ThreadSpace network plane.
+- [ThreadSpace Integration Blueprint](./threadspace-integration-blueprint.md) defines a canonical Space as an interactive application or community container on the ThreadSpace network plane.
 - [ADR-045: Space Participant Resolution Model](./adr/045-space-participant-resolution-model.md) governs future Space roster, participant, role, capability, trust, and presence semantics.
 - [Hosted Room and Sovereign Node Participation Contract](./hosted-room-sovereign-node-contract.md) preserves the distinction between a shared meeting surface and participant-owned intelligence.
 - [Data and Storage](./data-and-storage.md) remains the storage-authority map.
@@ -24,10 +24,12 @@ Codexify should present four primary user-facing product concerns:
 
 | Surface | User question | Architectural role |
 |---|---|---|
-| **Guardian** | What can I ask, understand, or do? | Intelligence and interaction surface over existing authorized context and capabilities. |
-| **Library** | What resources do I own or have authorized access to? | Unified user-facing projection over files, documents, images, audio, video, generated artifacts, and other resources. |
-| **Projects** | What am I working on? | Inward-facing knowledge, retrieval, and work scope. |
-| **Spaces** | Where do my shared environments, people, rooms, chats, and published experiences live? | User-facing entry to HomeBase and the shared application/community layer. |
+| **Guardian** | What can I ask, understand, or do? | Conversation, reasoning, and governed action within authorized scope. |
+| **Library** | What resources can I find and organize? | Discovery and organization of resources the user owns or may access. |
+| **Projects** | What am I working on? | Existing organizational and authority scope for work, knowledge, and retrieval. |
+| **Spaces** | Where can I focus on a resource or enter a shared environment? | Product destination for focused interaction with content, artifacts, and governed interactive environments. |
+
+The [Workspace Inspector](./codexify_workspace_surface_spec_v_1.md) provides a contextual preview of the current selection. Opening the item in Spaces for sustained interaction should be a separate user choice.
 
 **ThreadSpace is the network substrate, not a required primary navigation label.** It is the network plane that lets HomeBases, Spaces, people, nodes, invitations, presence, and capability endpoints resolve across authorized boundaries. A client may expose ThreadSpace diagnostics or topology views without forcing the word `ThreadSpace` into ordinary product navigation.
 
@@ -215,11 +217,23 @@ A Project may consume or reference Library resources. It may later contribute ex
 
 Project membership, retrieval scope, and workspace context must not be inferred from Space membership.
 
+## Private focused interaction within Spaces
+
+**Spaces** names the product destination. A user may work privately with an existing authorized resource there without creating or entering a canonical **Space**. The resource retains its canonical identity, provenance, and ownership. Existing account and Project boundaries still apply. The client may use existing presentation and navigation state to track the current view and return path. That state confers no authority and requires no new persistence model.
+
+Opening a resource privately creates no Space record, Room, participant relationship, publication, resource copy, Project membership, capability grant, or cognitive-access grant.
+
+Guardian may appear alongside the resource through existing governed interaction mechanisms. Viewing the resource does not authorize indexing, retrieval, or inclusion in model context. Cognitive use requires separate, explicit selection and Guardian authorization. Guardian retains authority over the conversation, retrieval, and execution. Spaces adds no separate conversation runtime, assistant state, retrieval policy, or execution authority.
+
+Native document and database presentation is the initial design target. Displaying a database does not create Space Data. Other content and interaction types remain future possibilities without implementation commitments. This contract makes no claim of runtime or release support.
+
 ## Space contract
 
 A **Space** is primarily outward-facing: a user-controlled shared environment that selected people can enter and experience.
 
 The existing ThreadSpace definition remains canonical: a Space is an interactive application or community container with a declarative manifest, admission policy, capability set, and Room directory.
+
+Private presentation cannot bypass the rules for participant-bearing, shared, published, or federated Spaces. All applicable HomeBase, Room, admission, participant resolution, publication, capability, revocation, and federation requirements remain in force, including the participant boundaries in proposed [ADR-045](./adr/045-space-participant-resolution-model.md).
 
 This contract makes the intended experience breadth explicit. A Space may present as:
 
@@ -422,7 +436,7 @@ ThreadSpace is the network plane through which HomeBases, Spaces, people, partic
 
 ThreadSpace is **not** a required product-navigation destination. **Spaces** is the ordinary user-facing doorway into this networked experience.
 
-A useful conceptual relationship is:
+The diagram covers the shared environment reached through Spaces. Private focused interaction does not require this hierarchy.
 
 ```text
 People / Contacts / Nodes
@@ -645,15 +659,15 @@ Codexify's product model should remain simple even as its capability ceiling exp
 - **Guardian** is how the user interacts with intelligence and action.
 - **Library** is where the user's resources are presented.
 - **Projects** are inward-facing work contexts.
-- **Spaces** are the user-facing doorway into HomeBase, shared experiences, Rooms, Chats, people, Pages, Widgets, data, and published capabilities.
+- **Spaces** is the destination for private focused interaction with authorized resources and the entry point to HomeBase and governed shared experiences.
 - **ThreadSpace** is the network substrate that connects those authorized boundaries; it does not need to be a primary navigation button.
 - **Rooms** are optional visible collaboration/authorization subcontexts.
 - **Chats** are conversational modules rather than the container around the entire product.
 
 Projects consume or reference Library resources.
 
-Spaces compose Pages, Widgets, Space Data, Rooms, Chats, selected resources, and selected capabilities.
+Canonical Spaces compose Pages, Widgets, Space Data, Rooms, Chats, selected resources, and selected capabilities.
 
-People enter Spaces through explicit relationship, invitation, participant, and authorization boundaries.
+People enter shared Spaces through explicit relationship, invitation, participant, and authorization boundaries.
 
 The user decides what crosses each boundary.
