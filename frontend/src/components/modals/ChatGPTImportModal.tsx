@@ -169,6 +169,29 @@ function selectedFolderFiles(files: FileList | null): AccountImportBrowserFile[]
   }));
 }
 
+function stripSelectedFolderName(
+  files: AccountImportBrowserFile[]
+): AccountImportBrowserFile[] {
+  if (files.length === 0) return files;
+  const paths = files.map(({ relativePath }) =>
+    relativePath.replace(/\\/g, "/").replace(/^\/+/, "")
+  );
+  if (paths.some((path) => !path.includes("/"))) return files;
+
+  const selectedFolderName = paths[0].split("/", 1)[0];
+  if (
+    !selectedFolderName ||
+    paths.some((path) => path.split("/", 1)[0] !== selectedFolderName)
+  ) {
+    return files;
+  }
+
+  return files.map((item, index) => ({
+    ...item,
+    relativePath: paths[index].slice(selectedFolderName.length + 1),
+  }));
+}
+
 const formatFileSize = (size: number) => {
   if (size >= 1024 * 1024) {
     return `${(size / (1024 * 1024)).toFixed(1)} MB`;
@@ -230,12 +253,32 @@ export function ChatGPTImportModal({
     getAccountImportCoordinatorSnapshot,
     getAccountImportCoordinatorSnapshot
   );
+  const refreshedCompletedJob = useRef<string | null>(null);
   React.useEffect(() => {
     const original = accountImport.job?.status === "receiving"
       ? accountImport.job.source_system : null;
     if (original && isAccountImportSourceSystem(original)) setSourceSystem(original);
   }, [accountImport.job?.status, accountImport.job?.source_system]);
   const accountImportActive = accountImport.phase !== "idle";
+  React.useEffect(() => {
+    const job = accountImport.job;
+    if (
+      !job
+      || !["completed", "completed_with_warnings"].includes(accountImport.phase)
+      || refreshedCompletedJob.current === job.job_id
+    ) {
+      return;
+    }
+    refreshedCompletedJob.current = job.job_id;
+    try {
+      window.dispatchEvent(new CustomEvent("cfy:projects:refresh"));
+      window.dispatchEvent(
+        new CustomEvent("cfy:threads:refresh", { detail: { kind: "import" } })
+      );
+    } catch {
+      /* ignore non-browser rendering */
+    }
+  }, [accountImport.job, accountImport.phase]);
   const accountImportTransferring = ["preflighting", "transferring"].includes(
     accountImport.phase
   );
@@ -361,9 +404,11 @@ export function ChatGPTImportModal({
       );
       return;
     }
+    const importFiles =
+      sourceSystem === "anthropic" ? stripSelectedFolderName(files) : files;
     const transfer = sourceSelected
-      ? startOpenAIAccountImport(files, sourceSystem, selectedOpenAISource)
-      : startOpenAIAccountImport(files, sourceSystem);
+      ? startOpenAIAccountImport(importFiles, sourceSystem, selectedOpenAISource)
+      : startOpenAIAccountImport(importFiles, sourceSystem);
     void transfer.catch(() => {
       // The module-level coordinator owns and exposes the durable error state.
     });
@@ -818,6 +863,22 @@ export function ChatGPTImportModal({
                   {accountImport.job.skipped_count}. Warnings: {" "}
                   {accountImport.job.warning_count}.
                 </div>
+                {accountImport.job.source_system === "anthropic" && (
+                  <div className="mt-1 space-y-1 text-xs opacity-80">
+                    <div>
+                      Claude Projects: {accountImport.job.source_summary?.projects_identified || 0} identified,
+                      {" "}{accountImport.job.source_summary?.projects_created || 0} created,
+                      {" "}{accountImport.job.source_summary?.projects_reused || 0} reused.
+                      {" "}{accountImport.job.source_summary?.instruction_drafts_created || 0} instruction drafts created.
+                    </div>
+                    <div>
+                      Unassigned chats: {accountImport.job.source_summary?.unresolved_project_memberships || 0}.
+                      {" "}Extracted text copies: {accountImport.job.source_summary?.copied_extracted_text_count || 0};
+                      {" "}reference links: {accountImport.job.source_summary?.reference_link_count || 0};
+                      {" "}original files unavailable: {accountImport.job.source_summary?.unavailable_original_count || 0}.
+                    </div>
+                  </div>
+                )}
                 {accountImport.job.warning_details.length > 0 && (
                   <details className="mt-2 text-[11px] opacity-80">
                     <summary className="cursor-pointer">

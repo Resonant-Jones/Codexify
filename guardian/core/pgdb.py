@@ -1642,6 +1642,47 @@ class PgDB(ChatDB):
                     return int(row["id"])
         return self.create_project(name, description)
 
+    def ensure_owned_imports_project(self, user_id: str) -> int:
+        """Resolve or create Imports under the importing account's lock."""
+        import hashlib
+
+        account_id = str(user_id or "").strip()
+        if not account_id:
+            raise ValueError("Imports project requires an account owner")
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (account_id,))
+            if not cur.fetchone():
+                raise RuntimeError("Imports project owner does not exist")
+            cur.execute(
+                """SELECT id FROM projects
+                WHERE user_id = %s AND system_role = 'imports'
+                ORDER BY id FOR UPDATE""",
+                (account_id,),
+            )
+            row = cur.fetchone()
+            if row:
+                cur.execute(
+                    "SELECT archived_at FROM projects WHERE id = %s", (row["id"],)
+                )
+                if cur.fetchone()["archived_at"] is not None:
+                    raise RuntimeError("The owned Imports project is not active")
+                return int(row["id"])
+
+            suffix = hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:8]
+            for index in range(100):
+                name = "Imports" if index == 0 else f"Imports ({suffix}-{index})"
+                cur.execute(
+                    """INSERT INTO projects (user_id, name, description, system_role)
+                    VALUES (%s, %s, %s, 'imports')
+                    ON CONFLICT (user_id, name) DO NOTHING
+                    RETURNING id""",
+                    (account_id, name, "Account-owned imported conversations and documents"),
+                )
+                row = cur.fetchone()
+                if row:
+                    return int(row["id"])
+            raise RuntimeError("Unable to allocate an active Imports project")
+
     def list_projects(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             with conn.cursor() as cur:

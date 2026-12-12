@@ -1008,6 +1008,14 @@ export interface AccountImportJob {
     conversations_skipped?: number;
     conversations_failed?: number;
     conversation_transactions_committed?: boolean;
+    projects_identified?: number;
+    projects_created?: number;
+    projects_reused?: number;
+    instruction_drafts_created?: number;
+    unresolved_project_memberships?: number;
+    copied_extracted_text_count?: number;
+    reference_link_count?: number;
+    unavailable_original_count?: number;
   };
   created_at?: string | null;
   queued_at?: string | null;

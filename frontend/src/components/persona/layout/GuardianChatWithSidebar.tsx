@@ -15,7 +15,10 @@ import {
 import GuardianChat from "@/features/chat/GuardianChat";
 import SidebarRoot from "@/components/sidebar/SidebarRoot";
 import { useProjectsCache } from "@/components/sidebar/useProjectsCache";
-import { cleanSidebarProjectTitle } from "@/components/sidebar/sidebarPresentation";
+import {
+  cleanSidebarProjectTitle,
+  SIDEBAR_ALL_PROJECTS_SCOPE_ID,
+} from "@/components/sidebar/sidebarPresentation";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 import { Thread, Message, type ThreadConfig } from "@/types/ui";
 import { DocumentLike } from "@/types/documents";
@@ -427,6 +430,7 @@ export default function GuardianChatWithSidebar({
     accountId: string;
     projectId: string | null;
     projectName: string | null;
+    allProjects?: boolean;
   } | null>(null);
   const [selectedOriginSystem, setSelectedOriginSystem] =
     React.useState<ConversationOriginSystem | null>(null);
@@ -455,7 +459,8 @@ export default function GuardianChatWithSidebar({
     projectCache.loadedForCurrentAuth &&
       projectCache.accountId &&
       projectSelection?.accountId === projectCache.accountId &&
-      (projectSelection.projectId == null || projectCache.projectList.some(
+      (projectSelection.allProjects === true
+        || projectSelection.projectId == null || projectCache.projectList.some(
         (project) => String(project.id) === String(projectSelection.projectId)
       ))
   );
@@ -463,8 +468,12 @@ export default function GuardianChatWithSidebar({
     ? projectSelection?.projectId ?? null
     : null;
   const selectedProjectName = projectSelectionIsCurrent
-    ? projectSelection?.projectName ?? null
+    ? projectSelection?.allProjects ? null : projectSelection?.projectName ?? null
     : null;
+  const selectedProjectScopeId = projectSelectionIsCurrent
+    && projectSelection?.allProjects
+    ? SIDEBAR_ALL_PROJECTS_SCOPE_ID
+    : selectedProjectId;
   const projectStorageKey = projectSelectionIsCurrent ? accountProjectStorageKey : null;
   const projectSelectionHydratedAccountRef = React.useRef<string | null>(null);
   React.useEffect(() => {
@@ -480,7 +489,9 @@ export default function GuardianChatWithSidebar({
         Boolean(value && value !== "null" && projectCache.projectList.some(
           (project) => String(project.id) === value
         ));
-      storedProjectId = isOwnedProject(scopedValue)
+      storedProjectId = scopedValue === SIDEBAR_ALL_PROJECTS_SCOPE_ID
+        ? SIDEBAR_ALL_PROJECTS_SCOPE_ID
+        : isOwnedProject(scopedValue)
         ? scopedValue
         : isOwnedProject(legacyValue)
           ? legacyValue
@@ -496,13 +507,15 @@ export default function GuardianChatWithSidebar({
       storedProjectId = null;
     }
 
+    const isAllProjects = storedProjectId === SIDEBAR_ALL_PROJECTS_SCOPE_ID;
     const selectedProject = projectCache.projectList.find(
       (project) => String(project.id) === storedProjectId
     );
     setProjectSelection({
       accountId,
-      projectId: storedProjectId,
+      projectId: isAllProjects ? null : storedProjectId,
       projectName: selectedProject ? cleanSidebarProjectTitle(selectedProject) : null,
+      allProjects: isAllProjects,
     });
     projectSelectionHydratedAccountRef.current = accountId;
   }, [
@@ -579,13 +592,35 @@ export default function GuardianChatWithSidebar({
     (id: string | null, name: string | null = null) => {
       const accountId = projectCache.accountId;
       if (!projectCache.loadedForCurrentAuth || !accountId) return false;
+      if (id === SIDEBAR_ALL_PROJECTS_SCOPE_ID) {
+        setProjectSelection({
+          accountId,
+          projectId: null,
+          projectName: null,
+          allProjects: true,
+        });
+        try {
+          if (accountProjectStorageKey) {
+            window.localStorage.setItem(accountProjectStorageKey, SIDEBAR_ALL_PROJECTS_SCOPE_ID);
+          }
+          window.localStorage.setItem("cfy.lastProjectId", SIDEBAR_ALL_PROJECTS_SCOPE_ID);
+        } catch {
+          /* keep the in-memory selection for this mounted account */
+        }
+        return true;
+      }
       const project = id == null
         ? null
         : projectListRef.current.find((candidate) => String(candidate.id) === String(id));
       if (id != null && !project) return false;
       const normalizedId = id == null ? null : String(id);
       const projectName = name ?? (project ? cleanSidebarProjectTitle(project) : null);
-      setProjectSelection({ accountId, projectId: normalizedId, projectName });
+      setProjectSelection({
+        accountId,
+        projectId: normalizedId,
+        projectName,
+        allProjects: false,
+      });
       try {
         if (accountProjectStorageKey) {
           if (normalizedId == null) window.localStorage.removeItem(accountProjectStorageKey);
@@ -2074,7 +2109,7 @@ export default function GuardianChatWithSidebar({
         activeId={activeId}
         onSelect={handleSelectThread}
         onNewChat={handleNewChatImmediate}
-        projectId={selectedProjectId}
+        projectId={selectedProjectScopeId}
         projectName={selectedProjectName}
         onProjectChange={handleSelectedProjectChange}
         originSystem={selectedOriginSystem}
@@ -2158,7 +2193,7 @@ export default function GuardianChatWithSidebar({
                   activeId={activeId}
                   onSelect={handleSelectThread}
                   onNewChat={handleNewChatImmediate}
-                  projectId={selectedProjectId}
+                  projectId={selectedProjectScopeId}
                   projectName={selectedProjectName}
                   onProjectChange={handleSelectedProjectChange}
                   originSystem={selectedOriginSystem}

@@ -3,6 +3,7 @@ import clsx from "clsx";
 import {
   Archive,
   FolderOpen,
+  FileText,
   Loader2,
   MoreVertical,
   Pencil,
@@ -24,7 +25,7 @@ import {
   projectMatchesSidebarQuery,
 } from "./sidebarPresentation";
 
-type ProjectAction = "rename" | "archive" | "restore" | "delete";
+type ProjectAction = "rename" | "instructions" | "archive" | "restore" | "delete";
 
 type Props = {
   scrollRef?: React.Ref<HTMLDivElement>;
@@ -34,6 +35,7 @@ type Props = {
   onPick: (id: string | null) => void;
   onOpenNewProject?: () => void;
   onRequestRename?: (project: Project) => void;
+  onRequestInstructions?: (project: Project) => void;
   onArchiveProject?: (id: string) => Promise<void> | void;
   onRestoreProject?: (id: string) => Promise<void> | void;
   onDeleteProject?: (id: string) => Promise<void> | void;
@@ -48,6 +50,7 @@ export default function ProjectList({
   onPick,
   onOpenNewProject,
   onRequestRename,
+  onRequestInstructions,
   onArchiveProject,
   onRestoreProject,
   onDeleteProject,
@@ -76,6 +79,10 @@ export default function ProjectList({
         onRequestRename?.(project);
         return;
       }
+      if (action === "instructions") {
+        onRequestInstructions?.(project);
+        return;
+      }
       if (action === "archive") {
         if (!onArchiveProject) return;
         operation = onArchiveProject(projectId);
@@ -100,7 +107,7 @@ export default function ProjectList({
         );
       }
     },
-    [onArchiveProject, onDeleteProject, onRequestRename, onRestoreProject]
+    [onArchiveProject, onDeleteProject, onRequestInstructions, onRequestRename, onRestoreProject]
   );
 
   return (
@@ -124,6 +131,7 @@ export default function ProjectList({
             }
             enabledActions={{
               rename: Boolean(onRequestRename),
+              instructions: Boolean(onRequestInstructions),
               archive: Boolean(onArchiveProject),
               restore: Boolean(onRestoreProject),
               delete: Boolean(onDeleteProject),
@@ -175,6 +183,7 @@ function ProjectTileCard({
       })
     : <span className="project-tile__icon">{baseIcon}</span>;
   const hasActions = enabledActions.rename
+    || enabledActions.instructions
     || (!builtIn && archived && (enabledActions.restore || enabledActions.delete))
     || (!builtIn && !archived && enabledActions.archive);
 
@@ -224,6 +233,11 @@ function ProjectTileCard({
               {enabledActions.rename ? (
                 <DropdownMenuItem onClick={() => choose("rename")} disabled={Boolean(pendingAction)}>
                   <Pencil className="mr-2 inline h-4 w-4" /> Rename
+                </DropdownMenuItem>
+              ) : null}
+              {enabledActions.instructions ? (
+                <DropdownMenuItem onClick={() => choose("instructions")} disabled={Boolean(pendingAction)}>
+                  <FileText className="mr-2 inline h-4 w-4" /> Instructions
                 </DropdownMenuItem>
               ) : null}
               {!builtIn && !archived && enabledActions.archive ? (

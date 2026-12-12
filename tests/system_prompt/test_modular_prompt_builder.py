@@ -40,6 +40,7 @@ def test_build_system_prompt_returns_single_string_and_fixed_order() -> None:
         "base",
         "imprint",
         "persona",
+        "project_instructions",
         "system_docs",
         "skills",
         "scratchpad",
@@ -62,6 +63,7 @@ def test_build_system_prompt_meta_includes_segment_token_counts() -> None:
     assert segments["base"]["estimated_tokens"] > 0
     assert segments["imprint"]["estimated_tokens"] > 0
     assert segments["persona"]["estimated_tokens"] > 0
+    assert segments["project_instructions"]["estimated_tokens"] == 0
     assert segments["system_docs"]["estimated_tokens"] == 0
     assert segments["skills"]["estimated_tokens"] == 0
     assert segments["scratchpad"]["estimated_tokens"] == 0
@@ -95,3 +97,20 @@ def test_build_system_prompt_delimiters_once_for_included_segments() -> None:
     assert prompt.count("=== IMPRINT_ZERO ===") == 0
     assert prompt.count("=== SYSTEM DOCS ===") == 0
     assert prompt.count("=== SCRATCHPAD ===") == 0
+
+
+def test_project_instruction_text_is_prompted_but_redacted_from_metadata() -> None:
+    secret_text = "Synthetic instruction text that must not enter receipts"
+    prompt, meta = build_system_prompt(
+        base_system_prompt="Base rules",
+        project_instructions_block=secret_text,
+    )
+
+    assert "=== PROJECT INSTRUCTIONS (USER GUIDANCE) ===" in prompt
+    assert secret_text in prompt
+    assert secret_text not in repr(meta)
+    segment = next(
+        item for item in meta["segments"] if item["name"] == "project_instructions"
+    )
+    assert segment["content_included"] is False
+    assert segment["chars"] == len(secret_text)

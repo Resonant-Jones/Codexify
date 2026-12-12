@@ -10,6 +10,7 @@ SEGMENT_ORDER: tuple[str, ...] = (
     "base",
     "imprint",
     "persona",
+    "project_instructions",
     "system_docs",
     "skills",
     "scratchpad",
@@ -19,6 +20,7 @@ SEGMENT_HEADERS: dict[str, str] = {
     "base": "=== BASE SYSTEM ===",
     "imprint": "=== IMPRINT_ZERO ===",
     "persona": "=== PERSONA ===",
+    "project_instructions": "=== PROJECT INSTRUCTIONS (USER GUIDANCE) ===",
     "system_docs": "=== SYSTEM DOCS ===",
     "skills": "=== SKILLS ===",
     "scratchpad": "=== SCRATCHPAD ===",
@@ -77,6 +79,7 @@ def build_system_prompt(
     base_system_prompt: str,
     imprint_block: str | None = None,
     persona_block: str | None = None,
+    project_instructions_block: str | None = None,
     system_docs_block: str | None = None,
     skills_block: str | None = None,
     scratchpad_block: str | None = None,
@@ -92,6 +95,7 @@ def build_system_prompt(
         "base": base_system_prompt.strip(),
         "imprint": (imprint_block or "").strip(),
         "persona": (persona_block or "").strip(),
+        "project_instructions": (project_instructions_block or "").strip(),
         "system_docs": (system_docs_block or "").strip(),
         "skills": (skills_block or "").strip(),
         "scratchpad": (scratchpad_block or "").strip(),
@@ -150,16 +154,18 @@ def build_system_prompt(
         text = capped_segments[name]
         if text:
             prompt_chunks.append(f"{SEGMENT_HEADERS[name]}\n{text}")
-        segment_meta.append(
-            {
-                "name": name,
-                "text": text,
-                "chars": len(text),
-                "estimated_tokens": estimate_tokens(text),
-                "truncated": bool(truncated_flags[name]),
-                "cacheable": name != "scratchpad",
-            }
-        )
+        segment_record = {
+            "name": name,
+            "chars": len(text),
+            "estimated_tokens": estimate_tokens(text),
+            "truncated": bool(truncated_flags[name]),
+            "cacheable": name != "scratchpad",
+        }
+        if name != "project_instructions":
+            segment_record["text"] = text
+        else:
+            segment_record["content_included"] = False
+        segment_meta.append(segment_record)
 
     system_prompt = "\n\n".join(prompt_chunks).strip()
     estimated_total = sum(s["estimated_tokens"] for s in segment_meta)
