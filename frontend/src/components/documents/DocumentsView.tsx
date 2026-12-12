@@ -9,6 +9,7 @@ import { useMobileShellProfile } from "@/components/persona/layout/mobileShellPr
 import { useShellViewportProfile } from "@/components/persona/layout/shellBreakpointContract";
 import TileShell from "@/components/surface/TileShell";
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import useUploader from "@/hooks/useUploader";
 import { DocumentLike } from "@/types/documents";
 import { ExtColors } from "@/types/ui";
@@ -31,6 +32,7 @@ function getDocumentAccentColor(extColors: ExtColors, ext?: string): string {
 }
 
 function getDocumentProvenanceLabel(doc: DocumentLike): string {
+  if (doc.mime_type === STRUCTURED_MIME) return "Imported document";
   const threadTitles = (doc.threadTitles ?? []).filter(Boolean);
   if (threadTitles.length > 0) {
     return `Thread: ${threadTitles.join(", ")}`;
@@ -376,7 +378,8 @@ export default function DocumentsView({
                         file={{
                           id: d.id,
                           name: d.name || d.title,
-                          ext: d.ext,
+                          structured: d.mime_type === STRUCTURED_MIME,
+                          ext: d.mime_type === STRUCTURED_MIME ? "doc" : d.ext,
                           src_url: d.src_url,
                           srcUrl: d.srcUrl,
                           src: d.src,
@@ -384,7 +387,7 @@ export default function DocumentsView({
                           type: d.type,
                           artifactType: d.artifactType,
                           provenanceLabel,
-                          embeddingStatus: d.embeddingStatus,
+                          embeddingStatus: d.mime_type === STRUCTURED_MIME ? undefined : d.embeddingStatus,
                           embeddingError: d.embeddingError,
                         }}
                         onClick={() => handleDocumentClick(d)}

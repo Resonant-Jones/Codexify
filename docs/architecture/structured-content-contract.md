@@ -1,0 +1,226 @@
+# Native structured content contract
+
+CX-STRUCTURED-CONTENT-01 · Architecture-impact · Architecture contract and implementation readiness
+
+A user can select external pages and databases to keep as native Codexify documents. The first milestone is an account-owned snapshot that Guardian can reopen after the source disconnects. A record can open as a page, a link can survive a rename, and a restored table must retain the types behind its displayed values.
+
+The ownership, Connections, retrieval and portability rules below have evidence class `documented-contract`. The representation, import protocol, fidelity targets and milestone proofs are `working-theory` until implemented and exercised. The first adapter target is Notion. The contract grants no milestone execution or release activation. [Current release gate](./00-current-state.md)
+
+## Existing authorities and evidence
+
+The architecture and ADR indexes identify separate owners for storage, Connections, Library, recall and portability. No existing contract in this tree defines a native ordered document body with typed records and offline snapshot semantics. The Document Lifecycle Graph describes repository documentation. The Memory Graph Notion schema describes an outbound inspection format. The draft ingestion and indexing spec describes a source-backed indexing pipeline. Each has a different subject. [Architecture index](./README.md) · [ADR index](./adr/adr-index.md) · [DLG contract](./document-lifecycle-graph-contract.md) · [Memory Graph export](./memory-graph-notion-schema.md) · [Ingestion spec](../specs/codexify-ingestion-and-indexing-spec.md)
+
+The following inventory uses repository-relative paths. `proven-code-path` means the named implementation was inspected. It establishes neither live operation nor qualification of the proposed import.
+
+| Seam and evidence class | Reusable capability | Limit relevant to this contract |
+| --- | --- | --- |
+| Knowledge Connection · `proven-code-path` · `guardian/guardian_api.py`, `guardian/connections/notion/router.py`, `guardian/connections/notion/credentials.py`, `guardian/connections/notion/service.py` | Profile/flag-controlled setup and operation routers, account-scoped credentials, page selection by external ID, paginated search, bounded child traversal and source metadata. | Search filters to pages. Page read joins block text and reports truncation at depth, block, request or character limits. It drops formatting, and does not query table schemas or records. Its response cannot seed a faithful snapshot. Existing bounded-read fixtures live in `tests/connections/test_notion_read_bounds.py`. |
+| Document identity and placement · `proven-code-path` · `guardian/db/models.py`, `guardian/routes/documents.py`, `guardian/routes/media.py` | `UploadedDocument.id` identifies a document independently of `asset_id`. It carries an account, placement, storage reference, parsed text and embedding state. `ProjectDocumentLink` and `ThreadDocument` express existing memberships. The artifact listing and detail responses project documents. | The document row lacks an ordered typed body, nested document references and an external object key. Project links distinguish uploaded/generated storage families. Import origin must be explicit even when the stored family is uploaded. |
+| Assets · `proven-code-path` · `guardian/db/models.py`, `guardian/core/storage.py`, `guardian/routes/media.py` | `MediaAsset` carries identity, Project, content hash, storage locator, provenance including imported origin, and import lineage. Storage providers hold bytes. | One document asset pointer cannot describe every inline occurrence. Content deduplication cannot decide whether two source pages are the same document. The asset job FK targets OpenAI account imports. |
+| Other content models · `proven-code-path` · `guardian/db/models.py`, `guardian/routes/documents.py`, `guardian/core/saved_widget_store.py` | Generated documents store content, format and model. Notes save a text/Markdown snapshot. Saved widgets have independent identity and revisions. | Treating an import as generation would fabricate generation metadata. A widget has its own promotion and execution contract. Legacy `RawDocument` payloads depend on connector configuration by cascading FK and are omitted from account export. |
+| Rendering and editing · `proven-code-path` · `frontend/src/features/workspace/WorkspaceViewer.tsx`, `frontend/src/features/chat/components/generativeUi/nativeRegistry.tsx`, `frontend/src/components/editor/CollaborativeNote.tsx`, `frontend/src/components/library/SavedWidgets.tsx` | The viewer previews Markdown/GFM, text, images and PDFs. The native artifact renderer has a table. The note editor autosaves text. Saved-widget controls select and save revisions. | The artifact table caps columns and rows and stringifies scalar cells. Neither its props nor note autosave can round-trip a typed record page. Widget revision controls apply to eligible chat artifacts. |
+| Workspace discovery · `proven-code-path` · `frontend/src/components/library/LibraryView.tsx`, `frontend/src/components/library/libraryResourceProjection.ts`, `frontend/src/components/documents/documentScopeProjection.ts` | Library projects authoritative resource families into type, origin and scoped coverage. | A listing, filename, selected filter or UI navigation path supplies no ownership or source identity. |
+| Ingestion and recall · `proven-code-path` · `guardian/routes/media.py`, `guardian/queue/document_embed_queue.py`, `guardian/workers/document_embed_worker.py`, `guardian/services/document_chunking.py`, `guardian/context/retrieval_router_policy.py`, `guardian/context/broker.py` | Document upload, embedding work and readiness, chunk metadata, request policy and scoped document selection already have owners. | Parsed text and chunks lose structure. A stored page, an embedding job and evidence injected into a conversation are distinct outcomes. |
+| Portability and recovery · `proven-code-path` · `guardian/services/account_export.py`, `guardian/services/account_restore.py`, `guardian/core/pgdb.py`, `guardian/workers/account_import_worker.py` | Versioned account manifests enumerate document, media and membership families. Resolvable blobs can be bundled. An account-import worker demonstrates durable checkpoints and replay after interruption. | Restore reports metadata-only recovery and no blob write-back. The worker's jobs and checkpoints describe OpenAI account imports. Neither path proves structured snapshot recovery. |
+
+## ADR impact and Guardian authority
+
+**Disposition — aligned with existing ADRs after explicit architecture review of this design.** ADR-075 expressly allows a separately governed future persistence path with external provenance. Here the user requests a local copy and Guardian admits it through the document boundary. Search and read retain their bounded Knowledge semantics. The design requires no new or superseding ADR for this contract. A proposal to make a read persist implicitly, permit provider writes, or give another component ownership would require a separate decision before implementation. [ADR-071](./adr/071-connections-control-plane-boundary.md) · [ADR-075](./adr/075-connections-knowledge-category-and-content-capabilities.md) · [Connections control plane](./connections-control-plane.md)
+
+| Question | Binding answer |
+| --- | --- |
+| Who authorizes acquisition? | An authenticated account explicitly selects a source, roots, descendant scope and an eligible destination Project. Guardian checks account, Project, route posture and live Connection authority at admission and before further remote reads. Each asynchronous write must still match the admitted owner and destination. Agent-invocable operations use the existing Guardian/Command Bus boundary. Connection availability confers no import grant. [ADR-024](./adr/024-context-command-active-connector-semantics.md) · [ADR-092](./adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md) |
+| What becomes durable? | Guardian owns document writes, provenance, reference validation, asset access, deletion and recovery. The document's account owns the copy. Project authority derives from `projects.user_id`. Membership uses existing Project/document associations. Source authors, source sharing, nesting, record membership and linked IDs grant no access. Project lifecycle follows its existing archive/delete rules. [ADR-005](./adr/005-runtime-mode-and-account-boundary-invariants.md) · [ADR-076](./adr/076-archive-before-delete-and-built-in-project-roles.md) · [ADR-081](./adr/081-project-ownership-authority.md) |
+| What is evidence only? | Provider values, source permissions, user-supplied locators, code, rich text, formulas and opaque definitions are untrusted data. Render safe text or validated native elements. No provider scripts, tool calls, automatic network loads, permission grants, graph writes, identity facts or persona-memory writes follow from content. Clients receive authenticated Guardian projections and authorized asset handles. Credentials stay in Guardian custody. [Constitutional heuristic](./codexify-constitutional-heuristic.md) · [ADR-084](./adr/084-unified-account-owned-memory-store.md) |
+| Who determines use and completion? | Guardian applies request scope and readiness to retrieval, and enforces account export/restore. Durable readback and a coverage report establish what was imported. A provider response, queued job or index entry establishes only its own stage. Release qualification stays with the current-state gate. [ADR-004](./adr/004-retrieval-policy-as-control-plane.md) · [ADR-089](./adr/089-open-ended-project-knowledge-and-bounded-document-recall.md) · [ADR-069](./adr/069-codexify-beta-runtime-support-boundary.md) |
+
+## Native representation
+
+Use one existing document identity per addressable page, database or record page. Extend the uploaded-document family with a versioned, validated structured body stored as document bytes through the existing document/asset storage boundary. Attach a document-keyed source mapping and import receipt to that identity. The body is canonical for content and its outbound references, the document row for identity and ownership, and the asset store for referenced bytes. Lists of backlinks, trees, search text and rendered tables are projections. Legacy documents without a structured body continue through their existing readers. [Data and storage](./data-and-storage.md)
+
+| Component | Smallest additional invariant |
+| --- | --- |
+| Page body | A version and document kind discriminate the body. Children are ordered sequences. Each block has a stable key within the document, a kind, attributes and ordered children or inline runs. Preserve nesting, heading level, list kind and numbering where supplied, checkbox state, toggle children, callout icon and code language and exact whitespace. Persist run text with ordered boundaries, marks, inline references and available annotations. Distinguish explicit empty content from an unread body. |
+| Containment and links | Store an ordered child-document reference at its occurrence in the parent. Derive inverse parent navigation from that edge. Each imported child has at most one resolved structural parent in the snapshot. Other occurrences are links. Record an external parent outside the selection as lineage. A cycle or contradictory parent is a reported unresolved edge. An internal link retains its label, source target and optional block anchor alongside the verified local target. Titles, paths and mutable URLs cannot resolve identity. |
+| Inline table | A block contains ordered rows and ordered rich-text cells with source header flags and dimensions. Preserve empty cells. It has no database schema or independently navigable records. |
+| Structured database | A database document owns ordered property definitions with stable property keys, display names, type and available options/configuration. Preserve multiple source schemas or data sources under their distinct identities where supplied. Keep membership as ordered references to record documents, scoped to the corresponding schema. Record source order when specified, otherwise identify the enumeration order as observed. A saved view's sort order is separate. |
+| Record page | The record document owns its typed values keyed by property identity and its own page body. Its document ID serves both row navigation and page navigation. Renaming a property preserves the binding. Preserve title/text runs, numbers and precision, booleans, dates/ranges and timezone, choices and option IDs, multi-values, links, file references and relationship target IDs where supplied. A missing value, explicit null, empty array, false and zero remain distinct. A table row is a projection of this record. |
+| Asset occurrence | Blocks or property values refer to an authorized asset ID, with occurrence-specific caption, alternative text, display metadata and ordinal. Preserve file name, MIME, byte count and digest when available, recording separately what Guardian verified. A temporary URL can aid acquisition but never serves as the retained file. |
+| Source lineage and extensions | Bind the durable document ID to account, logical source namespace, exact external object type and ID, snapshot selection and acquisition route. Preserve available source workspace/container, block/property/option IDs, author references, timestamps, canonical locator, source version, normalization version and observation time. Distinguish provider assertions from Guardian observations. Store unknown fields and definitions in a versioned, adapter-namespaced, inert preservation section tied to their original location. Only the adapter interprets provider shapes. Shared clients see native fields, safe descriptions and fidelity notices. |
+
+A logical source namespace must remain identifiable after disconnect or credential rotation. A verified source scope or explicitly selected logical source is sufficient when its basis is recorded. Never infer sameness from provider name or title alone. Where the route provides no stable sub-element ID, use a snapshot-local occurrence key derived from the containing identity and ordered position, and record its limited basis. Missing top-level identities or ambiguous cross-object matches require an unresolved item. Secret-bearing URLs, headers, tokens and credential fields are excluded from stored lineage and opaque payloads. Record the field location and reason for any policy exclusion without retaining the secret.
+
+## Fidelity matrix
+
+Classify each observed feature at its source location, by dimension and import route. **Structural** fidelity covers identity, order, nesting and schema. **Content** covers runs, typed values, definitions and bytes. **Relationship** covers membership and link endpoints. **Presentation** covers the meaningful distinctions a reader can see or navigate. **Behavioral** covers actions and computation. The first useful release prioritizes the first four. The examples below are acceptance targets for M1 preservation and M2 presentation, conditional on the source supplying the information.
+
+| Classification | Examples and acceptance evidence |
+| --- | --- |
+| Faithfully represented | Reopen a parent with nested pages and a record page after disconnect. Compare sibling order, heading levels, runs and marks, list and checkbox states, code whitespace, inline cell coordinates, typed schema and record values. Open a resolved link after renaming its target. Verify acquired files byte-for-byte by digest. |
+| Preserved with simplified presentation | Render a toggle with its children and a callout with its role in Codexify styling. Show a database as a table with record links. Show supplied formula or rollup results as captured values and relations as labeled links or unresolved references. Compare the underlying metadata and values before and after rendering. |
+| Preserved but not rendered | Retain supplied view layouts, filters, sorts, formula expressions, rollup configuration, relation definitions, unknown blocks and additional formatting attributes at their original locations. Show a notice for omitted presentation. Verify the retained field values and sequence after export/restore. |
+| Unavailable from source | A route omits a view definition, a property endpoint denies access, or an attachment expires before acquisition. Report the item, route, missing aspect, evidence or reason and retryability. An unknown count stays unknown. A missing definition cannot be reconstructed from displayed rows. |
+| Unsupported | Formula execution, rollup recomputation, automation, and board/timeline/calendar interactions have no native behavior in this milestone. Mark that dimension unsupported while preserving each supplied definition and observed value under its own classification. If even inert retention is impossible under policy or format constraints, record what was excluded and mark the snapshot incomplete. |
+
+A source may expose a formula expression but withhold the computed value. That yields two findings, one preserved definition and one unavailable value. The report must also distinguish deliberate display simplification from traversal that stopped early. These labels are human-readable contract language. Before exposing machine values, review the domain, register canonical tokens and share them across Guardian, persistence and clients under the [runtime protocol token contract](./runtime-protocol-token-contract.md).
+
+## Import lifecycle and proof of completion
+
+### G2.4a governed acquisition boundary
+
+The existing account-import worker dispatches an explicitly admitted Notion acquisition through the internal Command Bus operation `internal::guardian.structured_import.acquire`. It is visible only in the trusted worker manifest and requires an ephemeral in-process worker context; it is not exposed by an HTTP route or as general Connection access. Durable intent contains the authenticated owner, destination Project, logical source, exact selected resource IDs, operation posture, Connection continuity binding, cancellation flag and fenced attempt generation. The Command Bus request carries only the durable job ID and current attempt generation. Guardian reloads and validates that binding, current Project and Connection state, exact selection and execution fence before dispatch and before each remote request. Routine authorized credential refresh preserves Connection continuity. Current durable authorization, not the queue payload or historical receipt, governs resumed work.
+
+G2.4a persists no credentials, signed provider locators or reusable bearer capabilities. Its acquisition result is retained only in the worker's ephemeral context and bounded Command Bus execution evidence; that slice alone publishes no native documents, attachment references or binary assets. G2.4b composes the governed acquisition command with private staging and transactional publication as described below. G2.4c proves recovery through the existing account-import job checkpoint and worker startup re-enqueue path, as described below.
+
+### G2.4b private staging and publication
+
+The existing account-import job checkpoint is the durable owner of the bounded staging manifest. It binds the private body and attachment object keys to the admitted job, stable snapshot and document identities, source occurrence paths, integrity digests, exact selection, logical Connection continuity and current attempt generation. Credentials and temporary provider locators are excluded. Normalized bodies and verified original attachment bytes are written to the existing isolated import-staging storage, outside the ordinary media namespace. Publication validates the staged bytes and their identities before copying verified bytes into canonical storage. Until the SQL commit creates the corresponding canonical rows, ordinary document readers, Library/retrieval surfaces and media authorization have no published object to authorize.
+
+Provider acquisition and byte verification occur outside the publication transaction. One PostgreSQL transaction, fenced by current job attempt, account, Project and Connection authority, writes the snapshot receipt, document and body-asset identities, Project links, source mappings, verified attachment asset references and occurrence custody, bounded unavailable/failed/excluded outcomes, and the terminal durable job outcome. A permitted partial capture is represented with `completed_with_warnings` and explicit occurrence state; SQL success alone does not mean traversal or custody is complete. The existing post-publication custody resolver remains available. External provider revocation is not atomic with PostgreSQL. Canonical storage writes precede SQL and are cleaned only when the failed attempt can establish that the paths are unreferenced; this is not a distributed transaction guarantee. The G2.4b PostgreSQL proofs exercise staged invisibility, media denial, atomic readback, authority invalidation, tamper rejection, rollback, ambiguous commit reconciliation, and concurrent publication.
+
+### G2.4c durable recovery proof
+
+G2.4c exercises the real account-import worker entry and existing startup recovery selector in fresh OS processes against durable PostgreSQL state. Abrupt termination covers admission before acquisition, provider traversal, normalized capture before staging, attachment acquisition, verified attachment staging, the publication transaction before commit, successful commit before worker return, and persisted terminal outcome before queue completion. Recovery reconciles the same admitted job and stable snapshot/document identities. Verified staged attachment bytes are reused only after integrity and current authority checks. Repeated delivery of a terminal job does not reacquire from Notion. A changed source capture or tampered staged binary is refused without publishing a snapshot.
+
+The proof also covers overlapping worker attempts, where stale failure handling is fenced by the durable attempt generation; cancellation, Project archival, Connection replacement and disconnection prevent remote work after restart; complete and partial custody outcomes survive redelivery; and committed documents and attachments remain readable after Notion disconnect and provider HTTP disablement. The test harness uses scripted provider transport, fresh Python OS processes, PostgreSQL 15.19 and a controlled enqueue/ack callback around the existing worker code. It does not prove live provider consistency, Redis delivery or acknowledgment behavior, or public activation. Provider traversal completeness is not transactional point-in-time source consistency. No migration or new execution authority is introduced. Release posture remains HOLD.
+
+1. **Admit an explicit selection.** Record the authenticated account, source namespace and route, exact selected root IDs, included descendants/records/assets, authorized destination and an idempotency key. Show the selection and applicable resource bounds. Searching the source, connecting it or opening a live preview performs no import. A retry with the same key and different parameters is a conflict.
+2. **Enumerate the selected closure.** Visit containment children and record pages once per logical identity, preserving all occurrences and source order. Follow every applicable cursor for children, database schemas, records and paginated property values. Ordinary links and relations do not select more roots. Bound requests, bytes, depth and time. Repeated/missing cursors, malformed pages, cycles, throttling, denied reads or exhausted budgets leave an explicit incomplete work item with a reason and resume point where possible.
+3. **Normalize.** Normalize before the lossy text-read projection. Account for each supplied field as native content, retained extension or diagnosed exclusion. Keep the G1 mapper pure and presentation-independent. Preserve fidelity and source revision evidence; traversal completeness does not claim transactional point-in-time consistency.
+4. **Acquire and stage.** Fetch explicitly selected attachments through the authorized provider path, including redirect-destination, type, size, request and byte-budget checks. Verify original bytes and stage them privately before document publication. Staged bytes remain inaccessible through listings, retrieval and media delivery. Persist only non-secret recovery evidence. Reuse after a restart requires integrity, admission, occurrence and current fenced-attempt validation. A missing asset remains a labeled reference and coverage gap. The reader never needs the source token.
+5. **Publish once and recover.** Bind each accepted import to one snapshot identity. A unique mapping of snapshot, logical source and external object identity yields one native document even when selected roots overlap or workers race. Resolve forward links through the snapshot mapping after target IDs exist; preserve unavailable, denied, deleted and out-of-selection targets as unresolved source references. Perform remote acquisition and byte verification outside PostgreSQL. In one fenced SQL transaction publish Guardian document identities and bodies, Project memberships, source mappings, verified attachment assets and occurrence custody, bounded unavailable/excluded/failed/outstanding outcomes, immutable snapshot receipt and provenance, and authoritative durable execution outcome. Serialize against stale attempt takeover, cancellation and locally recorded authority changes. External provider revocation cannot be atomic with PostgreSQL. A permitted terminal partial result may publish verified documents and assets with explicit unresolved custody while preserving separate acquisition, consistency, persistence and custody evidence. Never mark unresolved bytes verified or report complete custody. Validate ownership, digests, typed references and hierarchy before publication. Preserve the authorized post-publication resolver for remaining custody gaps. After a successful commit, recover its receipt without repeating reads or publication. A crash may leave reclaimable unreferenced bytes, never a completed item pointing to unstored bytes. Reject conflicting content for an already committed admission. Report mixed or unknown source-version coverage when the route lacks an atomic snapshot. A deliberate new capture requires a distinct admission and retains its own lineage.
+6. **Account for the result.** The Guardian receipt names the snapshot, source and destination, roots, acquisition interval, format/version, discovered/committed/failed objects, asset and edge counts, outstanding cursors and item-level fidelity findings. Report known totals separately from unenumerated ranges. Completion requires durable authenticated readback of the reconciled selection, acquired bytes and all promised relationships, plus checkpoint closure. A finished traversal with known inaccessible items is reported as partial. Preserved content with a presentation or behavior limitation can complete preservation with the limitation visible. Embedding and rendering have independent outcomes.
+7. **Disconnect and delete separately.** Disconnect stops subsequent remote acquisition and disables live consultation. Saved documents and acquired bytes remain readable under local ownership and retention. A revoked source grant cannot resume a job. Explicit authenticated deletion of a local copy uses the document lifecycle, removes it from normal reads and recall, invalidates derived indexes, and accounts for incoming links and shared asset references. Confirm the set before deleting descendants. Retire unreferenced bytes under retention policy. A retry of the old job must not resurrect a deleted document. Local deletion issues no upstream write.
+
+## Workspace, search and conversation
+
+Library **All** and **Documents** list the same document IDs used by Project navigation. Page and database labels or subcategories can help readers browse within those filters. Preserve the approved four-filter taxonomy and coverage reporting. A Project selection scopes results through existing associations. A source parent, linked record or Library item cannot attach a document to another Project. [Library, Projects and Spaces](./library-projects-spaces-product-surface-contract.md)
+
+Extend the existing workspace document viewer with a read-only structured-body projection. Render nested navigation, rich text, accessible headings and lists, checkbox state, expandable sections, callouts, literal code, file access, inline tables and typed database tables. A row opens its own document. Page long tables with truthful coverage and a way to read remaining rows. Render unresolved or unpresented items where the reader encounters them. Use Codexify design-system styles. Keep imported markup outside the executable GenUI/widget channel and keep text autosave away from structured bodies. [Generative UI contract](./generative-ui-contract.md) · [Saved Widget boundary, ADR-102](./adr/102-saved-widget-identity-and-revision-boundary.md)
+
+For existing search surfaces, Guardian derives searchable titles, block text and labeled record values from the committed body, with document ID, snapshot version and stable block/property locator. Apply account, Project/thread scope, deletion and coverage checks before returning hits or snippets. Rebuild indexes from the body. For conversation, use the existing retrieval router, ContextBroker, eligible document memberships, readiness and context budget. Uploaded-document eligibility currently requires ready embeddings. Preserve per-message retrieval provenance and source attribution to the actual page, record or block used. Searching, selecting, injecting and citing have separate evidence. Imported text enters the request as untrusted evidence under provider-disclosure policy. It cannot select tools or populate personal facts or persona memory. [Document recall contract](./document-recall-contract.md) · [ADR-060](./adr/060-workspace-retrieval-source-for-local-knowledge.md)
+
+### G4 desktop and web read contract
+
+The Library and Project Documents views use `GET /api/media/document-artifacts`. For
+`application/vnd.codexify.structured+json`, Guardian checks the active owning
+Project and account before pagination and reads titles from verified bodies on
+the requested page. It returns no signed body URL. An unreadable body gets an
+unavailable label. The existing workspace open event selects the uploaded
+document ID in the Workspace Inspector. This selection never enables a Project
+knowledge link or grants retrieval authority.
+
+`GET /api/media/documents/{document_id}/structured?offset=0` returns the
+`DocumentView` in `guardian/services/structured_content_view.py`. Guardian
+authenticates the request and uses the existing document reader to verify
+ownership, Project, deletion state, asset binding, digest and v1 identity.
+It projects ordered blocks, marked text, captions, current occurrence states,
+table definitions and at most 25 records per schema at a nonnegative offset.
+Each schema has its own total, with null indicating unknown membership.
+A record links to the same page that supplies its cells. Local links resolve
+only to currently readable documents in that snapshot. An unresolved target
+has no navigation action. Back navigation follows the pages visited in the
+Inspector. Direct entry does not guess an ancestor from titles or source IDs.
+
+`GET /api/media/documents/{document_id}/structured/attachments/{key}` takes
+the occurrence path hash within that document. Guardian enumerates the verified
+body's occurrences and rechecks current document, custody and asset authority
+and byte integrity before returning the original. The hash cannot authorize a
+read. Both reads use private, no-store responses. PNG previews use authenticated
+local bytes. PDF and PNG downloads require an explicit action. Missing custody
+remains visible without a remote retry. Historical capture time, source,
+completeness and finding counts are secondary to the body. The projection
+omits raw evidence, storage keys, source identities and execution state.
+
+The Inspector renders text as data. Only explicit HTTP(S) link actions use
+the workspace external opener. Computed and aggregate cells present stored
+results. Empty, null, false, zero, missing and opaque values remain distinct.
+A quote or divider preserved only as an opaque block by a v1 adapter receives
+the unsupported fallback. The viewer does not interpret its source definition.
+These reads preserve ADR-005, ADR-076, ADR-081 and ADR-092 authority boundaries,
+ADR-071 and ADR-075 source separation, and ADR-102's widget boundary. They do
+not invoke ADR-112 worker dispatch or enable ADR-089 document recall.
+
+The PostgreSQL proof in `tests/routes/test_structured_document_view_postgres.py`
+uses the governed scripted import and a clean v12 restore. Set
+`G4_BROWSER_OUTPUT` to an absolute evidence directory to also run
+`frontend/src/e2e/structuredDocument.mjs` against both instances. The Vite
+test entry mounts AppShell with the local media and Project routers. This
+proof scope excludes production login, live providers and public import.
+
+### G5 Project document recall
+
+The internal `request_index` service in
+`guardian/services/structured_content_retrieval.py` requires an authenticated
+owner, active Project and explicit selection of mapped uploaded documents.
+It enables only those existing Project knowledge links, marks the selected
+documents pending and queues the existing document embedding worker after
+commit. A queue failure leaves pending work ineligible. Repeat the explicit
+request to rebuild, including after v12 restore into an empty vector store.
+Import, restore and viewing do not initiate indexing. No public action is added.
+
+The worker derives title, ordered block and heading paths, schema columns and
+typed property passages from verified v1 bodies. Record values and prose use
+one document ID. JSON preserves null, empty values, zero and false. Missing
+and opaque values carry unavailable and unsupported markers. Computed values
+are observations only. The worker uses the existing Project namespace and
+stable passage IDs for Chroma upsert. Repeated ready deliveries do no index
+write. The index is disposable and has no authority to return stored text.
+
+Under ADR-004, ADR-081 and ADR-089, ContextBroker uses the existing Project
+document allowance and budget. The active thread and Project must belong to
+the account. It considers up to four ranked vector candidates per Project
+document slot, applies the broker's confidence threshold and retains at most
+one passage per document. These passages share the Project limit with ordinary
+excerpts. Conversation-only and Obsidian-only requests exclude this path.
+The broker and completion assembly independently check enabled links, ready
+status, current scope, deletion, mapped identity and verified bodies. They
+reconstruct evidence locally. Stale vector entries can remain in storage and
+cannot supply withdrawn text. Generic semantic and thread excerpts exclude
+structured bodies.
+
+Parent discovery checks up to 16 eligible same-snapshot candidates per page,
+databases first. It reports bounded lookup when that window is exhausted.
+References resolve only to authorized local targets, with up to 16 distinct
+lookups per projected document. Other references stay unresolved. An
+unavailable schema leaves the record's own property keys. Occurrence names,
+captions and current custody are metadata. No binary is interpreted or sent
+to inference. Oversize typed values or relationships are omitted as a unit
+with a limitation marker. If even the marker and identity exceed the excerpt
+budget, the passage is withheld.
+
+The retained document record carries snapshot, source, capture coverage and
+finding counts. Completion provenance uses the native document ID and
+snapshot/document/location chunk ID. Model input carries bounded JSON evidence
+outside the system prompt, tool selection and persisted conversation turns.
+Only the trust instruction is privileged. Existing disclosure rules apply.
+A contributing passage proves neither a model citation nor exhaustive review.
+
+`tests/services/test_structured_content_retrieval_postgres.py` exercises the
+governed fixture and independent v12 restoration with provider access disabled,
+FAISS, deterministic embeddings and a controlled local completion stream.
+The proof covers message assembly, scope and attribution. It excludes live
+reasoning quality, exhaustive typed filters, production queue delivery and
+cross-process vector deployment.
+
+## Account export and restore
+
+Extend the existing versioned account archive. Include the owning documents, native body version and bytes, stable sub-element identities, local Project memberships, snapshot/source mapping, accepted fidelity report, parent and reference edges, table definitions, record pages, typed values, opaque definitions and referenced assets. Export the canonical direction of each relationship. Include manifest family counts, payload and binary digests, and explicit coverage of partial or deleted endpoints. Exclude connector credentials, live cursor secrets and derived indexes. Legacy archive readers must reject unsupported structured versions. Older writers must refuse a requested format that would omit structured state. Archives predating this feature restore with no invented structured bodies. [Account export and restore contract](./account-export-restore-contract.md)
+
+The canonical `account-export.v12` bundle includes verified body and asset bytes for a self-contained snapshot. It includes explicit snapshot receipts, source mappings, and occurrence custody outcomes alongside the existing document, Project, and asset families. Restore validates structured endpoints and hashes, writes bytes into destination storage before publishing database references, and never restores Connection credentials or executable import authority. Versions v1 through v11 remain frozen; older explicit export requests fail closed when structured snapshots exist. An expired provider URL or metadata-only restore cannot satisfy offline readability. The G3 clean-storage PostgreSQL round-trip proof covers the implemented structured-content fixture; it does not qualify public import activation or change the release gate.
+
+Preflight archive version, integrity, owner binding, Project closure, identity uniqueness, types and references before publishing restored data. Restore documents/assets and their ID mapping before binding references. Preserve stable logical IDs or explicitly remap all local references, including rich-text anchors, record memberships and asset occurrences. External source IDs and opaque source definitions retain their original namespace. Bind to the authorized destination account under canonical restore rules. Contradictory ownership, conflicting duplicates or unexplained dangling edges fail closed. Carry forward a deliberately unresolved external edge as such. Report counts, remaps, duplicate hits, missing blobs and failures. Repeat restore into the same scope must converge. Rebuild search only after content is readable and validated.
+
+## Campaign order and first atomic slice
+
+| Milestone | Deliverables and proof gate |
+| --- | --- |
+| **M1 — Preserve** | Reconcile document representation, implement deterministic source normalization, then prove persistence, lineage and recovery. Use a paginated fixture with overlapping roots, nested records, missing and future types, interrupted writes and asset failures. Exercise concurrent retry and disconnect, reject cross-account or foreign-Project writes, and compare an authorized cold read before and after account archive restore into clean storage. Verify content, edges, opaque definitions and binary digests with the source unavailable. |
+| **M2 — Present** | Expose authenticated canonical read surfaces, then render hierarchical pages and structured tables through Library and Project navigation. Prove scoped search and conversation attribution with two accounts and distinct Projects, including denial via direct document, asset and linked-record access. Verify partial coverage, accessible rendering and offline navigation from Library to record page. |
+| **M3 — Author (deferred)** | Native page, schema and record editing need revision/conflict rules and proofs that edits preserve opaque source fields. Additional presentation types depend on demonstrated use. |
+
+**First atomic implementation recommendation — an offline normalization fixture and pure mapper.** Proposed new files are `guardian/services/structured_content.py` for the source-independent value representation, `guardian/connections/notion/normalization.py` for translation of already-acquired provider objects, and `tests/connections/test_notion_structured_normalization.py` for fixture inputs and expected native outputs. Keep the existing live read contract in `guardian/connections/notion/service.py` as a compatibility reference. This slice has no network, migrations, persistence, route or UI dependency.
+
+The fixture should include two sibling pages with the same title and different IDs, a nested checklist and formatted link, an inline table, and a database with a record body, zero/false/null/missing cells, a formula definition and result, and an unknown block next to a file occurrence. Supply fixed acquisition metadata. Assert stable ordered native output and source keys across repeated runs and different pagination boundaries for the same ordered input. Compare exact text, type, reference and preservation paths. Assert an explicit gap for a withheld target or value and no invented bytes, IDs or evaluated behavior. The future slice can run `python -m pytest -q tests/connections/test_notion_structured_normalization.py tests/connections/test_notion_read_bounds.py`. Passing would prove only fixture normalization and bounded-read compatibility.
+
+G2.4a adds admission and attempt-binding fields to the existing account-import job entity. G2.4b uses that job and the existing structured snapshot, document, asset, and custody models for private staging and atomic publication. G2.4c proves worker restart and interruption recovery within the existing account-import lifecycle. G3 owns archive version allocation and binary write-back; adapter traversal and client/readback proofs remain later work. Full Notion parity, pixel-identical styling, formula and rollup execution, board/timeline/calendar renderers, real-time collaboration, bidirectional synchronization, Notion automations, new identity/memory mechanisms, unrelated connector refactoring and release activation are outside this campaign contract.

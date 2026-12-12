@@ -6,8 +6,15 @@ creates embeddings, or calls the historical connector subsystem.
 
 from __future__ import annotations
 
+import http.client
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote, unquote
+from uuid import UUID
 
 import requests
 
@@ -126,6 +133,23 @@ def _block_text(block: dict[str, Any]) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class SourceRead:
+    """One fixed-host read. Cursors and property IDs never select a host."""
+
+    kind: Literal[
+        "page", "block", "database", "data_source", "children", "records", "property"
+    ]
+    object_id: str
+    property_id: str | None = None
+
+
+class SourceHTTPError(NotionError):
+    def __init__(self, status: int):
+        super().__init__("Notion source read failed")
+        self.status = status
+
+
 class NotionClient:
     """Thin client for the Notion read endpoints used by this connection."""
 
@@ -174,6 +198,105 @@ class NotionClient:
         if not isinstance(payload, dict):
             raise NotionProviderError("Notion returned an invalid response")
         return payload
+
+    def read_source(
+        self,
+        read: SourceRead,
+        cursor: str | None,
+        *,
+        deadline: float,
+        charge_bytes: Callable[[int], None],
+    ) -> dict[str, Any]:
+        """Read one unflattened object or list page within the capture budget."""
+        ident = str(UUID(read.object_id))
+        paths = {
+            "page": f"/pages/{ident}",
+            "database": f"/databases/{ident}",
+            "data_source": f"/data_sources/{ident}",
+            "records": f"/data_sources/{ident}/query",
+            "children": f"/blocks/{ident}/children",
+        }
+        if read.kind == "property":
+            prop = unquote(read.property_id or "")
+            if not prop or prop in (".", "..") or len(prop) > 512:
+                raise ValueError("Invalid Notion property identity")
+            path = f"/pages/{ident}/properties/{quote(prop, safe='')}"
+        else:
+            path = paths[read.kind]
+        query = (
+            {"page_size": 100}
+            if read.kind in ("records", "children", "property")
+            else {}
+        )
+        if cursor is not None:
+            query["start_cursor"] = cursor
+        post = read.kind == "records"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Acquisition deadline reached")
+        body = bytearray()
+        try:
+            with requests.request(
+                "POST" if post else "GET",
+                NOTION_API_BASE + path,
+                headers=self._headers,
+                json=query if post else None,
+                params=None if post else query,
+                timeout=min(REQUEST_TIMEOUT_SECONDS, remaining),
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                if response.status_code != 200:
+                    raise SourceHTTPError(response.status_code)
+                for chunk in response.iter_content(8192):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Acquisition deadline reached")
+                    charge_bytes(len(chunk))
+                    body.extend(chunk)
+        except requests.RequestException:
+            raise NotionTransportError("Notion source read failed") from None
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Notion response")
+        return payload
+
+    def read_attachment_owner(self, read: SourceRead, budget, *, open_tls) -> dict:
+        """One authenticated renewal on the fixed API. No URL supplied by a document."""
+        resources = {"page": "pages", "block": "blocks"}
+        path = f"/v1/{resources[read.kind]}/{UUID(read.object_id)}"
+        host = "api.notion.com"
+        # Credentials are server-owned; reject any malformed header value.
+        token = self._integration_token
+        if (
+            not token.isascii()
+            or not token
+            or any(not 33 <= ord(c) <= 126 for c in token)
+        ):
+            raise NotionAuthorizationError("Invalid Notion credential")
+        message = (
+            f"GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n"
+            f"Notion-Version: {NOTION_API_VERSION}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        )
+        with open_tls(host, budget) as tls:
+            tls.sendall(message.encode("ascii"))
+            with http.client.HTTPResponse(tls) as response:
+                response.begin()
+                if response.status != 200:
+                    raise SourceHTTPError(response.status)
+                if response.getheader("Content-Encoding", "identity") != "identity":
+                    raise NotionProviderError("Invalid renewal response")
+                body = bytearray()
+                while chunk := response.read(8192):
+                    budget.charge(len(chunk))
+                    if len(body) + len(chunk) > 1024 * 1024:
+                        raise NotionProviderError("Renewal metadata exceeds limit")
+                    body.extend(chunk)
+                if response.length:
+                    raise NotionProviderError("Incomplete renewal response")
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            raise NotionProviderError("Invalid renewal response")
+        return result
 
     def validate(self) -> None:
         # Search is a low-cost, read-only request that validates the actual

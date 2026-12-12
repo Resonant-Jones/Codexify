@@ -64,10 +64,12 @@ PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION = "account-export.v8"
 OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION = "account-export.v9"
 NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION = "account-export.v10"
 IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION = "account-export.v11"
+STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION = "account-export.v12"
 OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS = (
     OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
     NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+    STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
 )
 OPENAI_IMPORT_PAYLOAD_ORDER = (
     ("openai_import_sources", "entities/openai_import_sources.json", ""),
@@ -289,6 +291,23 @@ PAYLOAD_ORDER_BY_SCHEMA[NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = (
 PAYLOAD_ORDER_BY_SCHEMA[IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = (
     PAYLOAD_ORDER_BY_SCHEMA[OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION]
 )
+STRUCTURED_CONTENT_PAYLOAD_ORDER = (
+    ("structured_snapshots", "entities/structured_snapshots.json", ""),
+    (
+        "structured_document_mappings",
+        "entities/structured_document_mappings.json",
+        "",
+    ),
+    (
+        "structured_attachment_custody",
+        "entities/structured_attachment_custody.json",
+        "",
+    ),
+)
+PAYLOAD_ORDER_BY_SCHEMA[STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION] = (
+    PAYLOAD_ORDER_BY_SCHEMA[IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION]
+    + STRUCTURED_CONTENT_PAYLOAD_ORDER
+)
 EXPORT_PAYLOAD_ORDER_BY_SCHEMA = {
     MANIFEST_SCHEMA_VERSION: PAYLOAD_ORDER,
     STAGED_MANIFEST_SCHEMA_VERSION: STAGED_PAYLOAD_ORDER,
@@ -313,6 +332,9 @@ EXPORT_PAYLOAD_ORDER_BY_SCHEMA[NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = 
 )
 EXPORT_PAYLOAD_ORDER_BY_SCHEMA[IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION] = (
     PAYLOAD_ORDER_BY_SCHEMA[IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION]
+)
+EXPORT_PAYLOAD_ORDER_BY_SCHEMA[STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION] = (
+    PAYLOAD_ORDER_BY_SCHEMA[STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION]
 )
 BINARY_FAMILIES = {
     "uploaded_documents",
@@ -1616,6 +1638,7 @@ def _build_manifest(
         if schema_version in (
             NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
             IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+            STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
         ):
             compatibility["reader"] = schema_version.replace(
                 "account-export", "account_export"
@@ -1634,6 +1657,17 @@ def _build_manifest(
             notes.append(
                 "Generic restore retains imported assertions as descriptive evidence "
                 "and cannot restore trusted local imported verification."
+            )
+        if schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
+            compatibility["reader"] = "account_export.v12"
+            compatibility["restore_mode"] = "supported"
+            compatibility["restore_supported"] = True
+            notes.extend(
+                [
+                    "This v12 archive explicitly preserves structured snapshots, source mappings, and attachment custody outcomes.",
+                    "Structured document bodies and verified attachment binaries are included in the canonical blob payload and restored to destination storage.",
+                    "Snapshot receipts and source lineage are historical evidence; Connection credentials and worker execution authority are excluded.",
+                ]
             )
     elif schema_version == PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION:
         # v8 is the v7 canonical graph plus purge suppression tombstones.
@@ -1807,9 +1841,9 @@ def build_account_export_zip(
         if any(
             _archive_message_has_imported_origin(row) for row in bundle["chat_messages"]
         ):
-            if schema_version is not None and (
-                resolved_schema_version
-                != IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+            if schema_version is not None and resolved_schema_version not in (
+                IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+                STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
             ):
                 raise RuntimeError(
                     "imported_origin_custody_requires_account_export_v11"
@@ -1821,6 +1855,7 @@ def build_account_export_zip(
                 not in (
                     NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
                     IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+                    STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
                 )
             ):
                 raise RuntimeError("native_origin_custody_requires_account_export_v10")
@@ -1833,6 +1868,13 @@ def build_account_export_zip(
             if schema_version is not None:
                 raise RuntimeError("openai_import_sources_require_account_export_v9")
             resolved_schema_version = OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION
+        if bundle.get("structured_snapshots"):
+            if schema_version is not None and (
+                resolved_schema_version != STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
+            ):
+                raise RuntimeError("structured_content_requires_account_export_v12")
+            if schema_version is None:
+                resolved_schema_version = STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
         payload_order = EXPORT_PAYLOAD_ORDER_BY_SCHEMA[resolved_schema_version]
         payload_families = tuple(entry[0] for entry in payload_order)
         rows_by_family = {
@@ -1843,6 +1885,10 @@ def build_account_export_zip(
             for row in rows_by_family["chat_threads"]:
                 row.pop("openai_import_source_id", None)
     else:
+        if resolved_schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
+            raise RuntimeError(
+                "structured_content_requires_canonical_account_export_reader"
+            )
         if resolved_schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
             raise RuntimeError(
                 "imported_origin_custody_requires_canonical_account_export_reader"
@@ -1870,19 +1916,36 @@ def build_account_export_zip(
             for row in rows_by_family["chat_messages"]
         ):
             raise RuntimeError("imported_origin_custody_requires_account_export_v11")
-    if resolved_schema_version != IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+    # Compatibility readers can return document rows without the canonical
+    # receipt query. A reserved internal body locator requires structured export.
+    if (
+        any(
+            str(row.get("src_url") or "").startswith("documents/structured/")
+            for row in rows_by_family.get("uploaded_documents", [])
+        )
+        and resolved_schema_version != STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
+    ):
+        raise RuntimeError("Account archive cannot preserve structured snapshots")
+    if resolved_schema_version not in (
+        IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
+    ):
         for row in rows_by_family["chat_messages"]:
             row.pop("imported_origin_custody", None)
     if resolved_schema_version not in (
         NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
         IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
     ):
         for row in rows_by_family["chat_messages"]:
             row.pop(NATIVE_ORIGIN_CUSTODY_FIELD, None)
     if resolved_schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         _validate_openai_import_archive(rows_by_family, user_id=user.id)
         include_unified_memory = True
-    if resolved_schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+    if resolved_schema_version in (
+        IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
+    ):
         _validate_imported_origin_archive(rows_by_family, user_id=user.id)
     _validate_persona_profile_export(rows_by_family, user_id=user.id)
     if include_unified_memory:
