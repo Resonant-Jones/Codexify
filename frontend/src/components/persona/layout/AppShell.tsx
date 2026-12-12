@@ -1332,6 +1332,9 @@ export default function AppShell({
     if (view !== "configurationInspector") configurationSnapshotRequest.current = null;
   }, [view]);
   const [isPhoneSidebarOpen, setIsPhoneSidebarOpen] = useState(false);
+  // Keep the disconnected preview unavailable until B04-C provides verified
+  // Browser Host capability and lifecycle integration under ADR-054.
+  const browserWorkspaceAvailable = false;
   const [browserPresentation, setBrowserPresentation] = useState<BrowserPresentation>("closed");
   const [focusedSidebarOpen, setFocusedSidebarOpen] = useState(false);
   const [focusedSidebarPinned, setFocusedSidebarPinned] = useState(false);
@@ -2216,7 +2219,8 @@ export default function AppShell({
     [shellViewportProfile]
   );
   const isPhoneShell = mobileShellProfile.active;
-  const isFocusedBrowser = browserPresentation === "focused" && !isPhoneShell;
+  const isFocusedBrowser =
+    browserWorkspaceAvailable && browserPresentation === "focused" && !isPhoneShell;
   const appShellPresentationProfile = resolveAppShellPresentationProfile(
     view,
     isPhoneShell
@@ -3642,7 +3646,7 @@ export default function AppShell({
   return (
     <OnboardingProvider key={auth.token ?? auth.status} ready={auth.ready && auth.status === "authenticated" && !startupLocked} mobile={isPhoneShell}>
     <UnifiedDesktopCompositor
-      enabled={!isPhoneShell}
+      enabled={browserWorkspaceAvailable}
       shellStyle={styleVars as React.CSSProperties}
       presentation={browserPresentation}
       onPresentationChange={handleBrowserPresentationChange}

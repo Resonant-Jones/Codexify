@@ -25,6 +25,7 @@ import {
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
 import api from "@/lib/api";
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
+import { isTauriRuntime } from "@/lib/runtimeConfig";
 import { resetAccountAppearanceFixture, setAccountAppearanceFixture, wallpaperSelections } from "@/test/accountPresentationHarness";
 
 vi.mock("@/features/settings/accountPresentation", async () => import("@/test/accountPresentationHarness"));
@@ -586,6 +587,17 @@ function setViewportWidth(width: number) {
     value: width,
   });
   window.dispatchEvent(new Event("resize"));
+}
+
+function expectBrowserWorkspaceUnavailable() {
+  expect(screen.queryByTestId("unified-desktop")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("unified-desktop-browser")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("browser-edge-summon")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("unified-desktop-divider")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("focused-sidebar-edge")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /browser/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Browser location" })).not.toBeInTheDocument();
+  expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0]?.browserFocused).toBe(false);
 }
 
 describe("AppShell canonical desktop geometry", () => {
@@ -2077,44 +2089,77 @@ describe("AppShell workspace drawer shell", () => {
     expect(screen.queryByRole("button", { name: "Open Guardian" })).toBeNull();
   });
 
-  it("preserves the selected Guardian view and open Workspace through browser focus, restore, and close", async () => {
+  it("keeps Guardian and Workspace usable in a wide WebUI without browser preview controls", async () => {
+    setViewportWidth(1280);
     localStorage.setItem("cfy.lastView", "guardian");
     setRoutePath("/chat");
     render(<AppShell />);
 
     const guardian = await screen.findByTestId("guardian-chat-with-sidebar-mock");
+    expectBrowserWorkspaceUnavailable();
+    expect(guardian).toBeInTheDocument();
+    expect(guardian.closest("[inert]")).toBeNull();
+    const draft = screen.getByRole("textbox", { name: "Test chat draft" });
+    fireEvent.change(draft, { target: { value: "Guardian remains available" } });
+    expect(draft).toHaveValue("Guardian remains available");
+
     fireEvent.click(screen.getByTestId("workspace-drawer-toggle"));
     const workspace = await screen.findByTestId("workspace-drawer");
-    const root = screen.getByTestId("unified-desktop");
-
-    fireEvent.click(screen.getByRole("button", { name: "Open browser preview" }));
-    expect(root).toHaveAttribute("data-browser-state", "docked");
-    fireEvent.click(screen.getByRole("button", { name: "Focus browser" }));
-    expect(root).toHaveAttribute("data-browser-state", "focused");
-    expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0]?.browserFocused).toBe(true);
     expect(screen.getByTestId("guardian-chat-with-sidebar-mock")).toBe(guardian);
     expect(screen.getByTestId("workspace-drawer")).toBe(workspace);
+    expect(draft).toHaveValue("Guardian remains available");
+    expectBrowserWorkspaceUnavailable();
+  });
 
-    expect(root).toHaveAttribute("data-focused-sidebar-pinned", "true");
-    act(() => setViewportWidth(1027));
-    expect(root).toHaveAttribute("data-focused-sidebar-pinned", "false");
-    expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0]?.allowDockedSidebar).toBe(false);
-    expect(screen.getByTestId("workspace-drawer")).toBe(workspace);
+  it("keeps the Browser Workspace unavailable in the narrow mobile shell", async () => {
+    setViewportWidth(390);
+    setRoutePath("/chat");
+    render(<AppShell />);
+
+    const guardian = await screen.findByTestId("guardian-chat-with-sidebar-mock");
+    expectBrowserWorkspaceUnavailable();
+    expect(guardian).toHaveAttribute("data-frame-first-mobile", "true");
+    expect(screen.getByRole("textbox", { name: "Test chat draft" })).toBeInTheDocument();
+  });
+
+  it("keeps the Browser Workspace unavailable in Tauri without verified host capability", async () => {
+    const nativeWindow = window as typeof window & { __TAURI_IPC__?: object };
+    const previousDescriptor = Object.getOwnPropertyDescriptor(nativeWindow, "__TAURI_IPC__");
+    Object.defineProperty(nativeWindow, "__TAURI_IPC__", {
+      configurable: true,
+      value: {},
+    });
+
+    try {
+      expect(isTauriRuntime()).toBe(true);
+      setViewportWidth(1280);
+      setRoutePath("/chat");
+      render(<AppShell />);
+
+      expect(await screen.findByTestId("guardian-chat-with-sidebar-mock")).toBeInTheDocument();
+      expectBrowserWorkspaceUnavailable();
+    } finally {
+      cleanup();
+      if (previousDescriptor) {
+        Object.defineProperty(nativeWindow, "__TAURI_IPC__", previousDescriptor);
+      } else {
+        delete nativeWindow.__TAURI_IPC__;
+      }
+    }
+  });
+
+  it("does not reveal the disconnected preview as viewport profiles change", async () => {
+    setViewportWidth(1280);
+    setRoutePath("/chat");
+    render(<AppShell />);
+
+    expect(await screen.findByTestId("guardian-chat-with-sidebar-mock")).toBeInTheDocument();
+    expectBrowserWorkspaceUnavailable();
+
+    act(() => setViewportWidth(390));
+    expectBrowserWorkspaceUnavailable();
     act(() => setViewportWidth(1280));
-    expect(root).toHaveAttribute("data-focused-sidebar-pinned", "true");
-
-    fireEvent.click(screen.getByRole("button", { name: "Restore docked browser" }));
-    expect(root).toHaveAttribute("data-browser-state", "docked");
-    expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0]?.browserFocused).toBe(false);
-    expect(screen.getByTestId("guardian-chat-with-sidebar-mock")).toBe(guardian);
-    expect(screen.getByTestId("workspace-drawer")).toBe(workspace);
-
-    fireEvent.click(screen.getByRole("button", { name: "Focus browser" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close browser preview" }));
-    expect(root).toHaveAttribute("data-browser-state", "closed");
-    expect(screen.getByTestId("guardian-chat-with-sidebar-mock")).toBe(guardian);
-    expect(screen.getByTestId("workspace-drawer")).toBe(workspace);
-    expect(window.location.pathname).toBe("/chat");
+    expectBrowserWorkspaceUnavailable();
   });
 
   it("does not render workspace controls on dashboard", () => {

@@ -4,6 +4,11 @@
 
 Accepted.
 
+Amended 2026-12-11 by Resonant Jones. The original Context records the
+2026-08-14 rationale. The amendment supersedes its local-first positioning
+and any product-wide preference for local inference. The supported install
+and provider exposure remain unchanged. **Release remains HOLD.**
+
 ## Date
 
 2026-08-14
@@ -67,8 +72,14 @@ without rewriting ADR-057's historical acceptance record.
 
 ## Definition of Beta
 
-Codexify Beta is the intentionally shipped and supportable local-first product
-envelope. Beta is **not** a synonym for production-grade proof maturity. Bugs
+Codexify is a local-capable, provider-neutral cognitive workspace. Beta covers
+the experience intentionally shipped and supported within declared boundaries.
+Local and cloud inference participate in the same Guardian-governed selection
+and execution architecture. Local inference remains first-class. No provider
+has universal precedence. Offline use is supported where the chosen capabilities
+and reachable services permit it.
+
+Beta is **not** a synonym for production-grade proof maturity. Bugs
 and incomplete polish are compatible with Beta. Unknown, unrestricted, or
 authority-ambiguous execution surfaces are not compatible with Beta. A Beta
 capability may carry `proven-test` or `proven-code-path` evidence where the
@@ -147,6 +158,85 @@ The release boundary must follow this hierarchy:
 If these disagree, the conflict must be surfaced and reconciled. No source
 silently chooses whichever source is more convenient.
 
+## Provider selection and authority
+
+These requirements govern qualification and promotion. They confer no new
+runtime permission. Apply them through existing Guardian and profile controls.
+
+Resolve each dimension independently, then enforce their combined constraints.
+
+| Dimension | Decision for each supported configuration |
+| --- | --- |
+| Application deployment | Where Guardian, workers and the client run and which trust boundaries they cross. Self-hosting does not require local inference. Cloud inference does not require hosted deployment. |
+| Inference execution | Where the chosen provider and model process the request, with a verified route and capability set. A remote workspace needs a reachable, authorized route to user hardware. |
+| Data custody | The account owns its workspace, continuity and permitted export/restore. Identify storage, processing destination, permitted payload and retention separately. Sending authorized input to a cloud model transfers no workspace authority and implies no guarantee of zero provider retention. |
+| Credential custody | Identify the account or service custodian, revocable reference, authorized principal, purpose and payer. Neither host location nor data ownership supplies a credential grant. |
+| Connectivity and egress | Apply the effective offline setting, destination restrictions, source policy and operation-specific grants. Any applicable denial wins. |
+
+### Selection and readiness
+
+Offer eligible choices explicitly. Honor a saved user selection only while it
+remains permitted. If the user has made no selection, ask them to choose.
+When no provider is eligible, report the blocking requirement and preserve access
+to available workspace functions. Never select a replacement provider, explicit
+model, credential or payer silently. Changing future turns preserves the same
+account, Project, Thread, artifacts, provenance and authorized history. It
+cannot retarget accepted work or transfer opaque provider sessions.
+
+Qualify cloud chat without requiring a local chat daemon or downloaded local
+chat model. Report core readiness, inference readiness and ingestion/retrieval
+readiness separately. Keep required frontend, backend, database, Redis, chat
+worker, document embedding worker and migration lifecycle obligations. Declare
+the embedding runtime, model, vector store, durable storage and any network
+dependencies independently. A cloud chat selection confers no cloud embedding
+permission. A missing required service blocks the affected claim even when
+chat works.
+
+### Credential and funding authority
+
+Deployment settings constrain routes. For each account invocation, Guardian
+must bind the original owner, task and
+attempt to the requested provider, model, endpoint, capability, credential
+reference, authorized purpose, funding route and applicable usage limits.
+User-managed local inference may require no secret. For cloud inference,
+distinguish a user-owned credential billed under that user's arrangement from
+a service-owned credential used under an explicit Codexify-managed account
+entitlement. Record the actual custodian and payer, including authorized
+included or metered use. Require eligibility, revocation and usage enforcement
+before advertising either mode. No ambient operator fallback, credential pooling,
+personal subscription resale or transfer of service ownership to the account.
+Subscription OAuth is outside the minimum requirement.
+
+Revalidate ownership, authority, expiry, revocation, funding, destination and
+content policy immediately before each attempt, retry or continuation. Workers
+use Guardian's authorized binding. Keep secrets and bearer grants out of queues,
+prompts, logs, provenance, artifacts and portable exports. Retain secret-free
+attribution and reauthorize after restore. Missing or conflicting authority
+prevents dispatch.
+
+### External operations and restricted context
+
+Govern inference and connector access separately.
+A local turn may consult an authorized connector under a profile permitting
+that destination. A cloud turn may have no connector access at all. Check the
+specific operation, account, resource, approval, payload and result destination.
+Permission to read a connector does not authorize forwarding its result to a
+model. Apply restrictions to discovery, probes, tool results and retries as
+well as inference. Preserve user-selectable offline and restricted-egress modes.
+Offline forbids external traffic, including implicit fallback and deferred sends.
+
+Preserve the approved-local processing rules of ADR-016 and ADR-084. They
+cover imported transcript content and import-derived Personal Facts through
+embedding, reranking, context assembly, tool results, continuations and retries.
+Mixed context inherits the strictest applicable restriction. Provider switching
+preserves account history without expanding disclosure rights.
+
+Guardian must withhold ineligible content and tell the user what kind of
+context could not be used, how that limits the answer and which permitted
+choice could help, without revealing protected material. Never present a
+partial answer as comprehensive. If the task requires the withheld input,
+stop and request an eligible choice.
+
 ## Current Beta Envelope
 
 The intended current Beta envelope is the union of the surfaces below. If the
@@ -156,12 +246,13 @@ classified as Qualification Pending with the exact gap documented.
 
 ### Beta Supported
 
-**A. Local runtime and lifecycle**
+**A. Runtime and lifecycle**
 
-- Local Docker Compose runtime.
-- Local-only default provider posture (`CODEXIFY_LOCAL_ONLY_MODE=true`,
-  `ALLOW_CLOUD_PROVIDERS=false`, `LLM_PROVIDER=local`).
-- Whoosh'd / local inference on the supported local profile.
+- Local Docker Compose remains the supported application deployment.
+- Whoosh'd / local inference retains its existing scope on the restricted
+  `v1-local-core-web-mcp` profile. Its default applies to that profile only.
+- No additional hosting topology is admitted. Existing local limits on
+  repository intelligence, desktop clients, migration and retrieval remain.
 - Core startup / migration lifecycle.
 - Queue-backed chat completion lifecycle.
 - Durable thread / message / task persistence.
@@ -321,15 +412,27 @@ The following remain explicitly internal:
 
 ## Qualification-Pending Doctrine
 
+Local inference on user hardware, OpenAI, MiniMax and DeepSeek are first-class
+Beta qualification targets. Apply the same admission criteria to each. Publish
+the supported models, credential modes and capabilities separately. Equal
+eligibility requires neither identical features nor identical authentication.
+Retain existing local support only in its recorded scope. Wider local claims and
+each external inference claim require the profile, authority, live proof and
+promotion steps below. Keep implemented but unqualified claims pending with
+the exact open gate named. Target selection assigns no release class by itself.
+
 At minimum:
 
 - **Coding Loop** — open gate: adapter execution plus terminal durable result
   plus source-thread readback on the claimed profile.
 - **Hosted Rooms** — open gate: clean supported / tester startup plus owner /
   guest live semantic proof after migration repair.
-- **DeepSeek / private-preview provider lane** — open gate: required
-  credentials, authenticated provider-specific persisted runtime proof, and
-  explicit supported-profile promotion.
+- **OpenAI, MiniMax and DeepSeek inference** — each requires its own
+  authorized credential or entitlement, aligned supported profile,
+  authenticated live inference with persisted readback and explicit promotion.
+- **Private Preview** — retain separate deployment, eligibility and proof
+  gates. General Beta DeepSeek qualification and Preview qualification cannot
+  promote one another.
 - **Browser side-panel / Browser Host release surface** — open gate: whichever
   current host / auth / release proof remains open after reading current
   `main`.
@@ -374,6 +477,11 @@ Promotion of a surface from one release class to another requires:
 Demotion follows the same shape. A change to the meaning of the release
 classes themselves requires a new ADR.
 
+External inference promotion requires live provider-specific evidence.
+No claim inherits another provider's, credential mode's or deployment's proof.
+A new profile, isolated test, catalog entry, accepted request or live receipt
+alone cannot promote a surface.
+
 ## Product Architecture Assertion Relationship
 
 The canonical posture assertion set for present Beta support is recorded in
@@ -392,13 +500,13 @@ corpus:
 ## Supported Runtime Profile Relationship
 
 Supported runtime profiles (`config/supported_profiles/*.yaml`) remain the
-binding surface for runtime exposure. ADR-069 does not modify any profile in
-this task. The default `v1-local-core-web-mcp` profile continues to define
-the supported Beta:
+binding surface for runtime exposure. The current restricted Beta baseline
+is `v1-local-core-web-mcp`. Its settings and route restrictions remain in force.
 
 - `CODEXIFY_LOCAL_ONLY_MODE=true`
 - `ALLOW_CLOUD_PROVIDERS=false`
 - `LLM_PROVIDER=local`
+- Empty `CODEXIFY_EGRESS_ALLOWLIST`
 - public extension: `mcp`
 - internal extensions: `command_bus_http`, `plugin_sdk`
 - `command_bus` remains `internal_only`
@@ -408,6 +516,33 @@ the supported Beta:
 If a profile change is required for a future release-class move, that change
 is a separate task with its own proof.
 
+A future accepted profile must declare permitted providers, model and
+capability constraints, allowed credential modes, service requirements,
+endpoints, connector permissions and egress limits separately from the active
+selection. Unspecified access is denied. No setup, upgrade, catalog, credential
+discovery or health probe may enable cloud access implicitly.
+
+### Configuration, execution and release reporting
+
+Make six independent decisions. More than one condition may apply at a time.
+
+| Decision | Authority and required behavior |
+| --- | --- |
+| Profile compliance | Compare effective settings with the accepted manifest. Fail closed on a missing, invalid or unverifiable profile or a mismatch. Identify drift without disclosing secrets. Explicit cloud configuration remains drift where forbidden. Cloud capability alone is no violation under a profile that permits it. |
+| Configuration eligibility | Check the selected provider, model, route and capability against the permitted set. Refuse unsupported or unknown combinations. Without a trustworthy profile, authorize no provider dispatch. |
+| Execution authorization | Guardian checks the account, operation, credential, funding and disclosure policy on each attempt. Refuse before disclosure. Correct refusal can pass a negative test. Unauthorized execution or disclosure blocks release until remediated and proven again. |
+| Runtime availability | Report actual readiness, outages, degraded capabilities and missing dependencies. Preserve work and explain recovery. A failed required scenario blocks its gate. |
+| Qualification | Missing, stale or insufficient evidence keeps the affected gate open. Trials require explicit authorization and an approved test configuration. |
+| Release disposition | Only explicit human approval can lift HOLD. Healthy services, compliant configuration and passing tests cannot confer release approval. |
+
+**Compatibility clarification.** The existing `release_hold` field retains
+its current implementation semantics pending a dedicated audit of consumers,
+including health projections, clients and proof tooling. Retention, change of
+meaning, replacement, migration or retirement requires a separately authorized
+contract decision. This amendment prescribes no mapping of that field to the
+six decisions. Neither value establishes human release disposition. Surface
+conflicting or unknown observations explicitly.
+
 ## Proof / Test Relationship
 
 Proof receipts (`docs/architecture/proofs/`) and tests provide evidence.
@@ -415,6 +550,34 @@ They are not independently authorized to redefine the release boundary. A
 proof may justify a future promotion; it does not itself perform the
 promotion. The Canonical Authority Hierarchy (§4) governs how a proof is
 translated into a posture assertion.
+
+### Provider qualification requirements
+
+For each advertised startup, provider, credential mode and claimed capability,
+record the frozen source, image, migration, profile, policy, rubric, model,
+execution location, data scope and funding class. Correlate authenticated
+selection with redacted Guardian decisions, queue and worker attempts,
+actual destination and provider observation, terminal persistence, independent
+account readback and visible result. Verify both execution and non-execution
+using independent observations. Never include credentials or private content.
+
+| Required proof | Observable acceptance condition |
+| --- | --- |
+| Local offline | With external access disabled and required local dependencies provisioned, complete a local turn, retrieve permitted local material and reopen after restart. Observe zero external requests. |
+| OpenAI | Correlate an authorized live OpenAI turn with the selected endpoint, effective model, provider receipt or trace and durable answer. |
+| MiniMax | Independently correlate live MiniMax execution, authorized credential mode, effective model and persisted result. API-key success supplies no subscription evidence. |
+| DeepSeek | Independently correlate live DeepSeek execution and persisted result on the profile under qualification. Tester or Preview evidence cannot substitute. |
+| Startup without local chat | For each cloud target, start without a local chat runtime, select it explicitly and complete a turn. Identify any separate embedding dependency and prove required ingestion and retrieval. |
+| Continuity | Change providers on one Thread, interrupt, resume and verify ownership, message identity, artifact readback and actual route per turn. Exercise account export/restore within its supported scope without restoring grants. |
+| Refusal and degradation | Exercise unset selection, unavailable model, unsupported capability, revoked grant and provider outage. Observe no unauthorized dispatch, substitution, fabricated success or loss of work. Distinguish pre-dispatch refusals from failed live attempts. |
+| Account and billing isolation | Alternate two accounts on one worker. Revoke between acceptance and retry. Prove no credential, cache, context, charge or result crosses accounts. Verify grant limits and attribution for each managed mode claimed. |
+| Independent connectors | Demonstrate an approved connector operation with local inference in a permitted configuration. Deny the same operation with cloud inference and no connector grant. Verify the external outcome or absence and separately check onward disclosure. |
+| Egress and diagnostics | Deny a destination, restricted mixed context and forbidden retries. Observe no prohibited traffic. Verify that restricted content stays local and that users see the resulting context limits. Compare health, catalog and worker decisions for permitted cloud, prohibited configuration, missing profile and unavailable credentials. |
+
+Keep separate launcher and stock receipts. Keep the integrated eight-gate run
+on one frozen revision and runtime instance and the independent human gate.
+A missing observation remains unproven. Keep historical local-only results at
+their original revision, profile, startup and freshness.
 
 ## Governing and aligned ADRs
 
@@ -448,8 +611,20 @@ translated into a posture assertion.
   service boundary.
 - ADR-056 (Document Lifecycle Graph Control Plane) — DLG identity and
   lifecycle authority.
-- ADR-062 (Provider Capability Model Contract) — provider capability model
-  doctrine.
+- ADR-062 (Provider Capability Model Contract) remains proposed and grants
+  no release authority.
+- [ADR-074](074-tester-provider-model-configuration-authority.md) and ADR-052
+  retain their named Tester and startup defaults.
+- [ADR-092](092-credential-purpose-and-mixed-principal-authentication-boundary.md),
+  [ADR-093](093-native-execution-channel-and-inference-routing-contract.md)
+  and [ADR-094](094-account-scoped-execution-credential-authority.md) separate
+  principals, routing, placement, funding and credential custody. Establish
+  ordinary-chat authority explicitly before enabling managed execution.
+  A coding-worker binding supplies no ordinary-chat grant.
+- [ADR-016](016-continuity-governance-surface-contract.md),
+  [ADR-084](084-unified-account-owned-memory-store.md) and
+  [ADR-112](112-trusted-worker-account-bound-dispatch.md) retain content
+  restrictions and account-bound revalidation for accepted work.
 
 ## Acceptance record
 
@@ -473,6 +648,30 @@ the Product Architecture Ontology prose reconciliation, the bounded canonical
 Beta support-posture assertion corpus, and architecture drift tests. Runtime
 implementation, supported-profile changes, complete source-subsystem
 inventory, and qualification of pending surfaces are explicitly deferred.
+
+## Amendment record · 2026-12-11
+
+Resonant Jones accepted the provider-neutral amendment with the
+`release_hold` compatibility clarification. The clarification above supersedes
+the field mapping in the [review proposal](../../Campaign/2026-12-beta-closure-adr-069-amendment-proposal.md).
+The original acceptance record and its documentation follow-through remain
+historical records of the 2026-08-14 decision.
+
+The amendment changes the Beta definition, provider authority, lifecycle and
+qualification requirements, profile interpretation, promotion evidence and
+diagnostic boundaries. It preserves the five release classes, authority
+hierarchy, assertion dimensions, evidence rules and unrelated exclusions.
+
+Users can change providers while retaining their workspace and continuity.
+Operators can distinguish denied access from a provider outage. Each
+advertised combination adds live proof, revocation and funding checks.
+Restricted inputs can limit the context available to a selected provider.
+
+The current-state and assertion documents still describe the earlier local-first
+posture. Their reconciliation, profile changes, consumer audit, implementation
+and qualification require separate work. Existing runtime behavior and local
+support remain in force. No provider or deployment is promoted. Release remains
+HOLD.
 
 ## Related Documents
 
@@ -541,7 +740,7 @@ explicitly Out of Beta.
 - Complete Product Architecture relationship assertion corpus.
 - Coding Loop qualification.
 - Hosted Room qualification.
-- Private-preview / DeepSeek promotion.
+- General Beta DeepSeek promotion and separate Private Preview qualification.
 - Browser Host promotion.
 - TTS / voice.
 - Federation.
