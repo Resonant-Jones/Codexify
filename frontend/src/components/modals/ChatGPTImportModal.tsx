@@ -169,6 +169,29 @@ function selectedFolderFiles(files: FileList | null): AccountImportBrowserFile[]
   }));
 }
 
+function stripSelectedFolderName(
+  files: AccountImportBrowserFile[]
+): AccountImportBrowserFile[] {
+  if (files.length === 0) return files;
+  const paths = files.map(({ relativePath }) =>
+    relativePath.replace(/\\/g, "/").replace(/^\/+/, "")
+  );
+  if (paths.some((path) => !path.includes("/"))) return files;
+
+  const selectedFolderName = paths[0].split("/", 1)[0];
+  if (
+    !selectedFolderName ||
+    paths.some((path) => path.split("/", 1)[0] !== selectedFolderName)
+  ) {
+    return files;
+  }
+
+  return files.map((item, index) => ({
+    ...item,
+    relativePath: paths[index].slice(selectedFolderName.length + 1),
+  }));
+}
+
 const formatFileSize = (size: number) => {
   if (size >= 1024 * 1024) {
     return `${(size / (1024 * 1024)).toFixed(1)} MB`;
@@ -381,9 +404,11 @@ export function ChatGPTImportModal({
       );
       return;
     }
+    const importFiles =
+      sourceSystem === "anthropic" ? stripSelectedFolderName(files) : files;
     const transfer = sourceSelected
-      ? startOpenAIAccountImport(files, sourceSystem, selectedOpenAISource)
-      : startOpenAIAccountImport(files, sourceSystem);
+      ? startOpenAIAccountImport(importFiles, sourceSystem, selectedOpenAISource)
+      : startOpenAIAccountImport(importFiles, sourceSystem);
     void transfer.catch(() => {
       // The module-level coordinator owns and exposes the durable error state.
     });
