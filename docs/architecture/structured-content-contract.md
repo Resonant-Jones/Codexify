@@ -99,7 +99,7 @@ failure with the cancellation flag, displayed as Cancelled. No new lifecycle
 token, staging access, sync or cognitive selection follows from admission.
 
 The [Q5A browser test](../../tests/routes/test_notion_import_postgres.py)
-loads version 1 of `v1-structured-content-qualification-web` in Guardian and
+originally used version 1 of `v1-structured-content-qualification-web` in Guardian and
 the account-import worker. Chromium used the login form with an account
 whose Connection was configured through the authenticated setup API.
 Controlled Notion HTTP, PostgreSQL 15.19 and Redis 7.4.12 exercised a
@@ -193,6 +193,42 @@ uses the governed scripted import and a clean v12 restore. Set
 `frontend/src/e2e/structuredDocument.mjs` against both instances. The Vite
 test entry mounts AppShell with the local media and Project routers. This
 proof scope excludes production login, live providers and public import.
+
+### Q5B explicit Guardian access
+
+The [internal qualification profile](./config-and-ops.md#structured-content-qualification)
+exposes **Available to Guardian** in the native structured document Inspector.
+The existing read response advertises the control with
+`X-Guardian-Document-Access: available`. Only the authenticated access endpoint
+can report or change permission. Import and reading leave the link unchanged.
+
+- `GET /api/media/documents/{document_id}/guardian-access` returns the current
+  document ID, Project ID and name, link `enabled` flag and `embedding_status`.
+- `PUT` on that path accepts only `project_id` and a boolean `enabled`.
+  Guardian resolves the account from the current session and requires the
+  matching live uploaded document, structured mapping, active owned Project
+  and existing typed link. Selection calls the existing `request_index` for
+  that one ID. No parent, child, reference or sibling gains access.
+- Pending, processing and failed documents remain ineligible. The Inspector
+  shows the recorded index status separately and permits explicit retry for
+  pending or failed work. A queue error can follow a committed selection.
+  Recheck the state before retrying. Ready describes the derived index and
+  cannot guarantee service availability or inclusion in a particular answer.
+- Withdrawal disables that Project link without deleting the document,
+  changing historical evidence or depending on vector deletion. Current
+  scope and body checks still apply at ranking and completion assembly.
+  Previously delivered messages are outside this prospective control.
+
+The [authenticated browser trial](../../tests/services/test_structured_content_deployed_runtime.py)
+used five fresh Project threads. Only the selected record was indexed. After
+Notion disconnection, the controlled model received its canonical document ID,
+source, incomplete capture flag, numeric zero and boolean false in the relevant
+requests. Instruction-like text appeared only as untrusted user evidence.
+The same question excluded the record before selection and after withdrawal
+with eight vectors still present. The Library still opened the record.
+Five native user messages and five assistant results carried protected origin
+evidence. This trial does not qualify restoration after a conversation or
+live model behavior.
 
 ### G5 Project document recall
 

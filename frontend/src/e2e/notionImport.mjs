@@ -24,7 +24,10 @@ const origin = server.resolvedUrls.local[0];
 page.on("pageerror", (e) => console.log(e.message));
 page.on("response", (r) => {
   const path = new URL(r.url()).pathname;
-  if (r.status() >= 400 || /imports|connections|notion|structured|auth\/login/.test(path))
+  if (
+    r.status() >= 400 ||
+    /\/api\/chat|guardian-access|imports|connections|notion|structured|auth\/login/.test(path)
+  )
     console.log(r.status(), path);
 });
 await page.route("**/*", (route) => {
@@ -93,11 +96,102 @@ try {
   const article = page.locator("article.structured-document");
   await expect(article).toContainText("April survey");
   await shot("inspector");
+  const access = article.getByRole("checkbox", { name: "Available to Guardian in Fieldwork" });
+  await expect(access).not.toBeChecked();
+  await expect(article).toContainText("Reading only");
+  const question = "What is North count?";
+  async function ask(content, label) {
+    const created = await page.request.post(origin + "api/chat/threads", {
+      headers,
+      data: {
+        title: label,
+        project_id: Number(process.env.Q5B_PROJECT),
+        source_mode: "project",
+      },
+    });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    const { id } = await created.json();
+    console.log("asking", label, id);
+    const chat = page;
+    try {
+      // Wait for the app's own thread hydration before editing its draft.
+      const [history] = await Promise.all([
+        chat.waitForResponse(
+          (r) =>
+            new URL(r.url()).pathname === `/api/chat/${id}/messages` &&
+            r.request().method() === "GET"
+        ),
+        chat.goto(origin + "chat/" + id),
+      ]);
+      expect(history.ok()).toBe(true);
+      await expect(
+        chat.getByText("This thread is ready. Start the conversation below.")
+      ).toBeVisible();
+      const composer = chat.getByTestId("composer-textarea");
+      await composer.fill(content);
+      await expect(button("Send")).toBeEnabled();
+      await expect(composer).toHaveValue(content);
+      const completed = chat.waitForResponse(
+        (r) => new URL(r.url()).pathname === `/api/chat/${id}/complete`,
+        { timeout: 20000 }
+      );
+      await composer.press("Enter");
+      const result = await completed;
+      expect(result.ok(), await result.text()).toBeTruthy();
+      await expect
+        .poll(
+          async () => {
+            const history = await page.request.get(origin + `api/chat/${id}/messages`, { headers });
+            return (await history.json()).messages?.some(
+              (m) => m.role === "assistant" && m.content === "Captured"
+            );
+          },
+          { timeout: 45000 }
+        )
+        .toBe(true);
+    } catch (e) {
+      console.log((await chat.locator("body").innerText()).slice(-800));
+      await chat.screenshot({ path: output + "/chat-failure.png" });
+      throw e;
+    }
+  }
+  async function reopenRecord() {
+    await page.goto(origin + "library");
+    const shelf = page.getByTestId("library-primary-frame");
+    await shelf.getByTestId("library-filter-documents").click();
+    await shelf.getByLabel("Expedition journal", { exact: true }).first().click();
+    await button("Work").click();
+    await button("North ridge").click();
+    await expect(article).toContainText("PRIVATE_PROBE");
+  }
+  if (process.env.Q5B_PROJECT) {
+    await button("Work").click();
+    await button("North ridge").click();
+    await expect(article.getByRole("heading", { name: "North ridge" })).toBeVisible();
+    await expect(article).toContainText("Reading only");
+    await shot("before");
+    await ask(question, "Before selection");
+    await reopenRecord();
+    await access.click();
+    await expect(article).toContainText("Index ready", { timeout: 60000 });
+    await shot("ready");
+  }
   const disconnected = await page.request.post(origin + "api/connect/notion/disconnect", {
     headers,
   });
   expect(disconnected.ok()).toBe(true);
   await writeFile(output + "/disconnected", "");
+  if (process.env.Q5B_PROJECT) {
+    await ask(question, "Selected");
+    await ask("Was North visited?", "Boolean");
+    await ask("What are North instructions?", "Untrusted");
+    await reopenRecord();
+    await expect(access).toBeChecked();
+    await access.click();
+    await expect(article).toContainText("Reading only");
+    await shot("withdrawn");
+    await ask(question, "Withdrawn");
+  }
   await page.goto(origin + "library");
   const library = page.getByTestId("library-primary-frame");
   await library.getByTestId("library-filter-documents").click();
@@ -108,6 +202,12 @@ try {
   expect(new URL((await offlineRead).url()).pathname).toBe(canonical);
   await expect(article).toContainText("Map.pdf");
   await shot("offline");
+  if (process.env.Q5B_PROJECT) {
+    await button("Work").click();
+    await button("North ridge").click();
+    await expect(article).toContainText("PRIVATE_PROBE");
+    await expect(article).toContainText("Reading only");
+  }
 } catch (error) {
   await shot("failure");
   console.log((await page.locator("body").innerText()).slice(-1000));

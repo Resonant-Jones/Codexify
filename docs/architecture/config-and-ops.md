@@ -201,11 +201,11 @@ execution, Guardian provenance, or release support.
 
 ### Structured Content qualification
 
-[Version 1 of `v1-structured-content-qualification-web`](../../config/supported_profiles/v1-structured-content-qualification-web.yaml)
-is an internal Q5A profile under [ADR-069](./adr/069-codexify-beta-runtime-support-boundary.md#supported-runtime-profile-relationship).
+[Version 2 of `v1-structured-content-qualification-web`](../../config/supported_profiles/v1-structured-content-qualification-web.yaml)
+is an internal Q5A and Q5B profile under [ADR-069](./adr/069-codexify-beta-runtime-support-boundary.md#supported-runtime-profile-relationship).
 It uses the existing profile loader and startup validation. It has no public
 extensions and no release promotion. Setup and shipped launchers retain
-their existing selections. Both Guardian and the account-import worker
+their existing selections. Guardian and the import, document embedding and chat workers
 must select the same manifest. Public allowlist mode, Private Preview,
 local-key authentication and disabled account isolation fail validation.
 The health response reports the profile name, surface, validity and release
@@ -229,12 +229,28 @@ Notion discovery, import admission, status and cancellation, and authorized
 Library and Inspector reads. Guardian narrows the mounted method and path
 set because the shared routers also carry unrelated operations. The worker
 checks the mounted Notion read operation and dispatches through the internal
-Command Bus. Direct provider reads, ordinary archive actions, generation,
-Project mutation, chat, embeddings and HTTP Command Bus access remain
-unavailable on this profile. Unrelated AppShell probes can return 404.
+Command Bus. Direct provider reads, ordinary archive actions, unrelated
+generation, Project mutation, public embedding actions and HTTP Command Bus
+access remain unavailable. Unrelated AppShell probes can return 404.
+
+Version 2 adds the Inspector's per-document Guardian access action and
+authenticated chat thread, message and completion operations, including
+scoped task receipts and event streams. The existing
+Redis queues serve the document embedding and chat workers. Both need
+canonical media read access and the same internal Chroma HTTP endpoint.
+Only the Chroma server opens vector persistence under ADR-067. Each independent
+deployment needs separate database, storage, vector and Redis state, including
+turn leases. Use controlled inference and keep provider downloads closed.
+
+Run `Q3A_DOCKER=1 python -m pytest -q tests/services/test_structured_content_deployed_runtime.py::test_authenticated_access`
+with the disposable test prerequisites above and Docker Compose. The Q5B
+browser trial used PostgreSQL, Redis and Chroma in Compose with separate
+source processes for Guardian and the three workers. A deterministic
+embedding model and controlled model inventory and transport bound the proof.
 
 The [Q5A outcome](./structured-content-contract.md#q5a-authenticated-snapshot-admission)
-covers this profile only. Q5B–Q5E require separate authorization. The
+and [Q5B controls](./structured-content-contract.md#q5b-explicit-guardian-access)
+apply to this internal profile only. Q5C–Q5E require separate authorization. The
 controlled provider does not qualify live access, production downloads,
 packaged runtimes or a public deployment. Release remains HOLD.
 

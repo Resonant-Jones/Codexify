@@ -1,7 +1,7 @@
-# Internal Q5A qualification only. Release HOLD. No public or preview deployment.
+# Internal Q5A and Q5B qualification only. Release HOLD. No public or preview deployment.
 # Select explicitly on an isolated node with account sessions and controlled Notion.
 name: v1-structured-content-qualification-web
-version: 1
+version: 2
 surface: internal-proof-only-structured-content-web
 required_services:
   - frontend
@@ -10,6 +10,9 @@ required_services:
   - redis
   - worker-account-import
   - migrator
+  - chroma
+  - worker-document-embed
+  - worker-chat
 optional_services: []
 extension_posture:
   public: []
@@ -28,6 +31,7 @@ route_posture:
     - documents
     - projects
     - api_projects
+    - api_chat
   # Unlisted labels are quarantined. The worker dispatches in process.
   quarantined:
     - command_bus
@@ -38,7 +42,6 @@ route_posture:
     - api_tools
     - embeddings
     - chat
-    - api_chat
     - simple_chat
     - coding_work_orders
     - exports
@@ -49,5 +52,5 @@ provider_contract:
   CODEXIFY_EGRESS_ALLOWLIST: ""
 criticality:
   tier0:
-    services: [frontend, backend, db, redis, worker-account-import, migrator]
-    routes: [health, auth, onboarding, connections, notion_setup, notion_knowledge, migration, media, documents, projects, api_projects]
+    services: [frontend, backend, db, redis, worker-account-import, migrator, chroma, worker-document-embed, worker-chat]
+    routes: [health, auth, onboarding, connections, notion_setup, notion_knowledge, migration, media, documents, projects, api_projects, api_chat]

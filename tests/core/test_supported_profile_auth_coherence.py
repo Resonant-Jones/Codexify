@@ -79,7 +79,13 @@ def test_structured_qualification_requires_isolated_account_runtime(monkeypatch)
     assert profile.surface == "internal-proof-only-structured-content-web"
     assert profile.public_extensions == ()
     assert profile.enabled_routes == ("health",)
-    assert "worker-account-import" in profile.required_services
+    assert profile.version == 2
+    assert {
+        "worker-account-import",
+        "worker-document-embed",
+        "worker-chat",
+        "chroma",
+    } <= set(profile.required_services)
     assert set(profile.internal_only_routes) == {
         "auth",
         "onboarding",
@@ -91,6 +97,7 @@ def test_structured_qualification_requires_isolated_account_runtime(monkeypatch)
         "documents",
         "projects",
         "api_projects",
+        "api_chat",
     }
     for label in (
         "chat",
@@ -164,6 +171,7 @@ def test_shipped_apps_exclude_qualification_admission(monkeypatch):
                 env.setenv("CODEXIFY_SUPPORTED_PROFILE", name)
                 app = importlib.reload(api).app
                 paths = {r.path for r in app.routes if hasattr(r, "path")}
+                assert not any(p.endswith("/guardian-access") for p in paths)
                 assert "/api/imports/openai-account" in paths
                 assert not any(p.startswith("/api/imports/notion") for p in paths)
                 assert ("/api/auth/login" in paths) == (name != "v1-local-core-web-mcp")

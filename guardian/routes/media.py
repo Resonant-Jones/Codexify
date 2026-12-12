@@ -68,6 +68,7 @@ from guardian.db.models import (
 from guardian.image_gen.router import ImageGenRouter
 from guardian.queue.document_embed_queue import enqueue_document_embed
 from guardian.services import structured_content_store as structured_store
+from guardian.services import structured_content_retrieval as retrieval
 from guardian.services import structured_content_view as structured_view
 from guardian.services.document_parsers import (
     MAX_DOCX_INPUT_BYTES,
@@ -3085,12 +3086,100 @@ async def list_document_artifacts(
     }
 
 
+# Mounted only with the internal structured-content qualification profile.
+access_router = APIRouter(dependencies=[Depends(_require_media_api_key)])
+
+
+class AccessSelection(BaseModel, extra="forbid"):
+    project_id: int = Field(gt=0, strict=True)
+    enabled: bool = Field(strict=True)
+
+
+class DocumentAccess(AccessSelection):
+    document_id: str
+    project_name: str
+    embedding_status: EmbeddingLifecycleStatus
+
+
+def _document_access(document_id, request, response, selection=None):
+    response.headers["Cache-Control"] = "private, no-store"
+    db = _get_db()
+    try:
+        owner = structured_store.authenticated_owner(request)
+        if selection and selection.enabled:
+            # The service locks and validates the exact link, commits permission
+            # and pending state, then dispatches through the existing Redis queue.
+            retrieval.request_index(request, db, selection.project_id, [document_id])
+        with db.get_session() as session:
+            project_id = (
+                session.query(UploadedDocument.project_id)
+                .filter_by(
+                    id=document_id,
+                    user_id=owner,
+                    deleted_at=None,
+                    mime_type=structured_store.MIME,
+                )
+                .scalar()
+            )
+            if not project_id or (selection and selection.project_id != project_id):
+                raise PermissionError
+            structured_store.require_project(session, owner, project_id)
+            rows = retrieval._links(session, owner, project_id).filter(
+                UploadedDocument.id == document_id
+            )
+            withdraw = selection is not None and not selection.enabled
+            row = (rows.with_for_update() if withdraw else rows).one_or_none()
+            if not row:
+                raise PermissionError
+            doc, link, _ = row
+            if withdraw:
+                link.is_enabled = False
+            state = DocumentAccess(
+                document_id=doc.id,
+                project_id=project_id,
+                project_name=session.get(Project, project_id).name,
+                enabled=link.is_enabled,
+                embedding_status=doc.embedding_status,
+            )
+            if withdraw:
+                session.commit()
+            return state
+    except PermissionError:
+        raise HTTPException(404, "Document unavailable") from None
+    except ValueError:
+        raise HTTPException(409, "Check current indexing status") from None
+    except HTTPException:
+        raise
+    except Exception:
+        # Queue failure can follow a committed selection. Read back before retrying.
+        logger.exception("Document access operation unavailable")
+        raise HTTPException(
+            503, "Check current document access before retrying"
+        ) from None
+
+
+@access_router.get("/documents/{document_id}/guardian-access")
+def read_document_access(
+    document_id: str, request: Request, response: Response
+) -> DocumentAccess:
+    return _document_access(document_id, request, response)
+
+
+@access_router.put("/documents/{document_id}/guardian-access")
+def select_document_access(
+    document_id: str, selection: AccessSelection, request: Request, response: Response
+) -> DocumentAccess:
+    return _document_access(document_id, request, response, selection)
+
+
 @router.get("/documents/{document_id}/structured")
 def get_structured_document(
     document_id: str, request: Request, response: Response, offset: int = Query(0, ge=0)
 ) -> structured_view.DocumentView:
     response.headers["Cache-Control"] = "private, no-store"
     try:
+        if getattr(request.app.state, "structured_access", False):
+            response.headers["X-Guardian-Document-Access"] = "available"
         return structured_view.view(request, _get_db(), storage, document_id, offset)
     except (PermissionError, ValueError, OSError, LookupError):
         raise HTTPException(404, "Structured document unavailable") from None

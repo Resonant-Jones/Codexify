@@ -564,7 +564,7 @@ from guardian.routes.iddb import router as iddb_router
 from guardian.routes.imprint import router as imprint_router
 from guardian.routes.imprint import system_docs_router, system_prompt_router
 from guardian.routes.intents import router as intents_router
-from guardian.routes.media import router as media_router
+from guardian.routes.media import access_router, router as media_router
 from guardian.routes.memory import EPHEMERAL_MEMORY  # re-export for tests
 from guardian.routes.obsidian import router as obsidian_router
 from guardian.routes.onboarding import router as onboarding_router
@@ -1431,10 +1431,19 @@ _include_router(
         include_in_schema=_include_internal_only_schema("google_drive_setup"),
     ),
 )
+
+
+def _include_media_routes():
+    app.include_router(media_router, prefix="/api/media")
+    if _STRUCTURED_QUALIFICATION and _SUPPORTED_PROFILE_MANIFEST.version >= 2:
+        app.include_router(access_router, prefix="/api/media", include_in_schema=False)
+        app.state.structured_access = True
+
+
 _include_router(
     label="media",
     flag_name="CODEXIFY_ENABLE_MEDIA_ROUTES",
-    include_fn=lambda: app.include_router(media_router, prefix="/api/media"),
+    include_fn=_include_media_routes,
     core_surface=True,
 )
 _include_router(
@@ -1774,7 +1783,11 @@ async def stream_events(
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@app.get("/api/tasks/{task_id}/events", tags=["Tasks"])
+@app.get(
+    "/api/tasks/{task_id}/events",
+    tags=["Tasks"],
+    include_in_schema=not _STRUCTURED_QUALIFICATION,
+)
 async def stream_task_events(
     request: Request,
     task_id: str,
@@ -2171,6 +2184,28 @@ if _STRUCTURED_QUALIFICATION:
         },
         "PATCH": {"/api/onboarding"},
     }
+    if _SUPPORTED_PROFILE_MANIFEST.version >= 2:
+        access_path = "/api/media/documents/{document_id}/guardian-access"
+        _qualification_paths["GET"].update(
+            {
+                access_path,
+                "/api/chat/threads",
+                "/api/chat/threads/{thread_id}",
+                "/api/chat/threads/{thread_id}/tasks",
+                "/api/chat/{thread_id}/messages",
+            }
+        )
+        # This SSE handler lives on the app rather than the chat router.
+        if "api_chat" in app.state.supported_profile_enabled_labels:
+            _qualification_paths["GET"].add("/api/tasks/{task_id}/events")
+        _qualification_paths["PUT"] = {access_path}
+        _qualification_paths["POST"].update(
+            {
+                "/api/chat/threads",
+                "/api/chat/{thread_id}/messages",
+                "/api/chat/{thread_id}/complete",
+            }
+        )
     app.router.routes[:] = [
         route
         for route in app.routes

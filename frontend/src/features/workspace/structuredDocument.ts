@@ -48,6 +48,7 @@ export type DocumentView = Target & {
   unavailable: number;
   blocks: Block[] | null;
   page_size: number;
+  accessControl?: boolean;
   tables: {
     columns: { name: string; kind: string }[];
     records: { page: Target | null; cells: Cell[] }[];
@@ -68,7 +69,10 @@ export async function loadView(id: string, offset: number, signal: AbortSignal) 
   const response = await read(id, `?offset=${offset}`, signal);
   const view: DocumentView = await response.json();
   if (view.id !== id) throw new Error("Unexpected document");
-  return view;
+  return {
+    ...view,
+    accessControl: response.headers.get("X-Guardian-Document-Access") === "available",
+  };
 }
 
 export async function loadAttachment(file: Attachment, signal?: AbortSignal) {
@@ -81,4 +85,37 @@ export async function loadAttachment(file: Attachment, signal?: AbortSignal) {
   if (blob.type !== file.mime || !["image/png", "application/pdf"].includes(blob.type))
     throw new Error("Attachment unavailable");
   return URL.createObjectURL(blob);
+}
+
+export type DocumentAccess = {
+  document_id: string;
+  project_id: number;
+  project_name: string;
+  enabled: boolean;
+  embedding_status: "pending" | "processing" | "ready" | "failed";
+};
+
+export async function documentAccess(
+  id: string,
+  signal: AbortSignal,
+  selection?: Pick<DocumentAccess, "project_id" | "enabled">
+): Promise<DocumentAccess> {
+  const response = await fetch(
+    resolveApiUrl(`/api/media/documents/${encodeURIComponent(id)}/guardian-access`),
+    buildAuthenticatedFetchInit({
+      signal,
+      cache: "no-store",
+      redirect: "error",
+      ...(selection && {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(selection),
+      }),
+    })
+  );
+  if (!response.ok) throw new Error("Access unavailable");
+  const state: DocumentAccess = await response.json();
+  if (state.document_id !== id || (selection && state.project_id !== selection.project_id))
+    throw new Error("Unexpected document");
+  return state;
 }
