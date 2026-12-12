@@ -203,6 +203,21 @@ The proof covers message assembly, scope and attribution. It excludes live
 reasoning quality, exhaustive typed filters, production queue delivery and
 cross-process vector deployment.
 
+The [Q3A deployment proof](../../tests/services/test_structured_content_deployed_runtime.py)
+uses one [ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md)
+Chroma owner and separate Redis-driven document and chat workers. Both
+workers need read-only access to current canonical media. Vector hits
+locate evidence. Guardian rechecks scope, selection and body integrity
+before assembling the model request. A server outage cannot authorize a
+worker-local substitute.
+
+The disposable source Compose trial used scripted ingestion, disconnected
+the source, then checked structured and ordinary evidence at a controlled
+completion transport. It repeated selection and indexing on a clean v12
+restore with a fresh Chroma directory. The archive preceded conversation
+creation. Protected native-origin restore restrictions still apply. This
+trial excludes live providers, packaged deployment and production recovery.
+
 ## Account export and restore
 
 Extend the existing versioned account archive. Include the owning documents, native body version and bytes, stable sub-element identities, local Project memberships, snapshot/source mapping, accepted fidelity report, parent and reference edges, table definitions, record pages, typed values, opaque definitions and referenced assets. Export the canonical direction of each relationship. Include manifest family counts, payload and binary digests, and explicit coverage of partial or deleted endpoints. Exclude connector credentials, live cursor secrets and derived indexes. Legacy archive readers must reject unsupported structured versions. Older writers must refuse a requested format that would omit structured state. Archives predating this feature restore with no invented structured bodies. [Account export and restore contract](./account-export-restore-contract.md)

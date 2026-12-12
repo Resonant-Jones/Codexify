@@ -132,7 +132,9 @@ def _count_chroma_embeddings() -> tuple[int | None, str]:
     chroma_path = os.getenv("CODEXIFY_CHROMA_PATH", "./.chroma")
     collection = os.getenv("CODEXIFY_COLLECTION", "codexify_vault")
     try:
-        client = chromadb.PersistentClient(path=chroma_path)
+        from backend.rag.embedder import _create_chroma_client
+
+        client = _create_chroma_client(chroma_path)
         coll = client.get_or_create_collection(name=collection)
         return int(coll.count()), "chroma_collection"
     except Exception as exc:

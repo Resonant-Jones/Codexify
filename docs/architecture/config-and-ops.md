@@ -463,22 +463,56 @@ fails the requested provider's proof even when a response persists. Use
 `scripts/private_preview_validate.sh providers` and the focused helper it
 invokes; static or reachability modes are deliberately weaker proof classes.
 
+### Deployed Chroma ownership
+
+[ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md) assigns
+the active derived store exclusively to `chromadb/chroma:1.0.15`. Source
+Compose retains the existing `./.chroma` bind. Compiled Compose and its web
+variant retain `codexify_chroma`. Only `chroma` mounts it at `/app/.chroma`.
+The server has no published port. Keep the Compose network private to
+trusted services. Wait for the v2 heartbeat before starting consumers,
+including when using a launcher with `--no-deps`.
+
+The API, chat, voice, document and chat embedding workers and applicable CLI jobs
+use `chromadb==1.0.15` HttpClient with `CODEXIFY_CHROMA_HOST=chroma`,
+`CODEXIFY_CHROMA_PORT=8000` and proxy bypass for that host. Preserve the
+default tenant and database, matching model and dimensions, collection
+(default `codexify_vault_supported`), namespace filters and collection distance
+settings. A configured endpoint failure must never open a local substitute.
+Only an isolated exclusive owner may omit the host and use
+`CODEXIFY_CHROMA_PATH` for embedded access. Set an explicit, separate
+`OBSIDIAN_DIR` when invoking optional vault ingestion. An unset vault no
+longer mounts the host root, which could expose the active index.
+
+Quiesce previous owners and independently preserve and verify the store
+before a change of owner. Check a disposable copy with the pinned server
+and verify counts and representative filtered queries before cutover.
+Stop on incompatibility and apply ADR-067. Never auto-delete or overwrite
+the original. A successful compatible layout check cannot qualify older
+or non-stock stores. Never run embedded tools against the active directory.
+
+The document embedding and chat workers mount Guardian media read-only at
+`/app/data/media` for current body verification. The API and source import
+worker retain write access. Private import staging is separate. No derived
+index substitutes for missing canonical bytes.
+
+Run `Q3A_DOCKER=1 python -m pytest -q tests/services/test_structured_content_deployed_runtime.py`
+in a dedicated Linux Python 3.12 test environment with Docker Compose v2.24.4+
+and disposable PostgreSQL test configuration. The harness uses isolated
+source Compose projects, temporary loopback ports and read-only test
+dependencies in Python worker containers. Guardian runs in the test process.
+The trial verified a disposable copy of a pinned embedded store, independent
+HTTP clients and restart readback. The official 1.0.15 image reported
+1.0.0 through the server version API. Record the image digest and client
+version separately. Compiled Compose received configuration checks only.
+
 ### Private-preview Chroma topology and lifecycle
 
-The [ADR-067 private-preview refinement](./adr/067-operator-approved-derived-chroma-retirement.md)
-is frozen architecture, not deployed configuration. The existing entry point
-`scripts/ops/codexify_private_preview.sh` explicitly loads `docker-compose.yml`
-and `docker-compose.private-preview.yml`, not `docker-compose.override.yml`.
-The narrow implementation target is the private-preview overlay and
-`tests/ops/test_private_preview_contract.py`; live recovery is a separate task.
-
-The selected engine-local volume is `codexify_private_preview_chroma`, referenced
-by Compose key `private_preview_chroma` with `external: true`. It must use
-Docker-managed local storage without bind-backed driver options. Backend,
-chat and embedding workers, and separately enabled ingestion/backfill consumers
-must resolve the same volume at `/app/.chroma`, with `nocopy: true` and common
-vector backend/path/collection configuration. In particular, the preview must
-add the chat-worker mount currently absent from the explicit Compose pair.
+`scripts/ops/codexify_private_preview.sh` loads `docker-compose.yml` and
+`docker-compose.private-preview.yml`. The overlay gives the server alone
+the external `private_preview_chroma` volume with engine-local name
+`codexify_private_preview_chroma` and `nocopy: true`. It must use
+Docker-managed local storage without bind-backed driver options.
 
 The human operator owns volume identity acceptance, creation, preservation and
 ADR-067 retirement. Service restart, container recreation, reconciliation, image

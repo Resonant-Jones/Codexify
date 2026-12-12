@@ -5352,7 +5352,16 @@ def _embed_message(thread_id: int, role: str, content: str, message_id: int) -> 
     if not dependencies._vector_store:
         return
     try:
+        # Accepted native vector work is read-only. Unscoped completion
+        # writes must use the persisted thread owner in a shared collection.
+        if require_accepted_work_budget() is not None:
+            return
+        thread = dependencies.chatlog_db.get_chat_thread(thread_id)
+        owner = (thread or {}).get("user_id")
+        if not isinstance(owner, str) or not owner.strip():
+            return
         meta = {
+            "user_id": owner,
             "thread_id": thread_id,
             "role": role,
             "message_id": message_id,

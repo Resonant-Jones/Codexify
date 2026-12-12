@@ -4,7 +4,7 @@ This file is the canonical short-form source of truth for Codexify's current ope
 
 ## Last updated
 
-2026-11-28
+2026-12-12
 
 ## Interpretation rule
 
@@ -15,6 +15,8 @@ Operational and release claims are tied to independently verified mainline or de
 ## Current phase
 
 `main` is in local-first Beta hardening with a separately gated Private Preview lane. The release gate remains `HOLD`.
+
+- On the isolated Q3A candidate, [the deployment trial](../../tests/services/test_structured_content_deployed_runtime.py) exercised one internal Chroma owner, Redis delivery and separate document and chat workers on disposable source Compose infrastructure. Controlled completion requests included authorized evidence after restart and after a fresh index rebuild from a pre-conversation v12 restore. Compiled deployment, live Notion, production recovery and full authenticated journey qualification remain open. Release remains `HOLD`.
 
 - The source migration graph is a single Alembic head, `28f81267de53`, across 168 revision files. This graph-only join preserves the structured import head `c1a2b3d4e5f6` and mainline head `7be58bd22104`. From `4f89a1c72e6d` the structured branch adds snapshots and mappings (`f4b73d8a2c10`), attachment custody (`fb390e27d614`) and durable admission (`c1a2b3d4e5f6`).
 - On the isolated Q1 candidate, [the PostgreSQL convergence tests](../../tests/migration/test_structured_content_convergence_postgres.py) passed on disposable PostgreSQL 15.19 for an empty database and populated upgrades from `4f89a1c72e6d` and both parents. Removing the join alone restored both version rows and preserved both schemas and their data. Reapplying it returned to one head. This evidence covers local migration compatibility only.
