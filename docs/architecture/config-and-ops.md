@@ -1,5 +1,5 @@
 Purpose: Give senior engineers the operational truth needed to run, debug, and change Codexify safely, with special attention to config precedence, worker dependencies, and failure signatures.
-Last updated: 2026-08-04
+Last updated: 2026-12-12
 Source anchors:
 - Makefile
 - package.json
@@ -198,6 +198,45 @@ profile route-posture change requires restarting the tester `backend` service.
 It does not require a frontend restart. OpenAPI visibility proves router
 registration only; it does not qualify live Hosted Room invocation, worker
 execution, Guardian provenance, or release support.
+
+### Structured Content qualification
+
+[Version 1 of `v1-structured-content-qualification-web`](../../config/supported_profiles/v1-structured-content-qualification-web.yaml)
+is an internal Q5A profile under [ADR-069](./adr/069-codexify-beta-runtime-support-boundary.md#supported-runtime-profile-relationship).
+It uses the existing profile loader and startup validation. It has no public
+extensions and no release promotion. Setup and shipped launchers retain
+their existing selections. Both Guardian and the account-import worker
+must select the same manifest. Public allowlist mode, Private Preview,
+local-key authentication and disabled account isolation fail validation.
+The health response reports the profile name, surface, validity and release
+hold independently. A valid configuration still reports `release_hold=true`.
+
+The [authenticated test](../../tests/routes/test_notion_import_postgres.py)
+sets `CODEXIFY_SUPPORTED_PROFILE=v1-structured-content-qualification-web`,
+`GUARDIAN_EXPOSURE_MODE=local_safe`, `GUARDIAN_AUTH_MODE=remote` and
+`CODEXIFY_MULTI_USER_ENABLED=true`. It pins local inference, local-only mode,
+cloud providers off and an empty egress allowlist. It removes the profile
+directory override and uses only controlled loopback Notion transport.
+Provide disposable `TEST_DATABASE_URL` and empty loopback `Q5A_REDIS_URL`
+instances, Chromium and the web workspace dependencies. Run
+`python -m pytest -q tests/routes/test_notion_import_postgres.py`.
+The test uses separate processes, a migrated database, a unique queue
+and private per-run storage for media, staging and derived vectors.
+
+Only health is enabled for discovery. The internal route groups support
+account login and onboarding, Project listing, Connection setup, bounded
+Notion discovery, import admission, status and cancellation, and authorized
+Library and Inspector reads. Guardian narrows the mounted method and path
+set because the shared routers also carry unrelated operations. The worker
+checks the mounted Notion read operation and dispatches through the internal
+Command Bus. Direct provider reads, ordinary archive actions, generation,
+Project mutation, chat, embeddings and HTTP Command Bus access remain
+unavailable on this profile. Unrelated AppShell probes can return 404.
+
+The [Q5A outcome](./structured-content-contract.md#q5a-authenticated-snapshot-admission)
+covers this profile only. Q5B–Q5E require separate authorization. The
+controlled provider does not qualify live access, production downloads,
+packaged runtimes or a public deployment. Release remains HOLD.
 
 ### Development-only Browser Host attachment adapter
 

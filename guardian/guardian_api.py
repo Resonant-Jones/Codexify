@@ -262,6 +262,9 @@ _CHATGPT_IMPORT_STARTUP_RETRY_CAP = _env_positive_int(
     "CODEXIFY_CHATGPT_IMPORT_STARTUP_RETRY_CAP", 128
 )
 _SUPPORTED_PROFILE_MANIFEST = get_active_supported_profile()
+_STRUCTURED_QUALIFICATION = bool(
+    _SUPPORTED_PROFILE_MANIFEST and _SUPPORTED_PROFILE_MANIFEST.structured_qualification
+)
 
 
 def _include_router(
@@ -1493,7 +1496,11 @@ else:
 _include_router(
     label="migration",
     flag_name="CODEXIFY_ENABLE_MIGRATION_ROUTES",
-    include_fn=lambda: app.include_router(migration.router),
+    include_fn=lambda: app.include_router(
+        migration.notion_import_router
+        if _STRUCTURED_QUALIFICATION
+        else migration.router
+    ),
     core_surface=True,
 )
 _include_router(
@@ -2125,6 +2132,55 @@ def root():
 # =========================
 # Module Exports
 # =========================
+
+# ADR-069 internal proof only. Shared routers also carry unrelated mutations.
+# Narrow already mounted routes, preserving their dependencies and handlers.
+# This cannot mount anything excluded by the manifest or a launch flag.
+if _STRUCTURED_QUALIFICATION:
+    _qualification_paths = {
+        "GET": {
+            "/openapi.json",
+            "/health",
+            "/api/onboarding",
+            "/api/projects",
+            "/projects",
+            "/api/connections",
+            "/api/connections/{connection_id}",
+            "/api/connect/notion/status",
+            "/api/knowledge/notion/search",
+            "/api/knowledge/notion/read/{object_id}",
+            "/api/imports/notion",
+            "/api/documents/{document_id}",
+            "/api/media/document-artifacts",
+            "/api/media/document-artifacts/{artifact_id}",
+            "/api/media/documents",
+            "/api/media/documents/{document_id}",
+            "/api/media/documents/{document_id}/structured",
+            "/api/media/documents/{document_id}/structured/attachments/{key}",
+            "/media/{file_path:path}",
+        },
+        "POST": {
+            "/api/auth/register",
+            "/api/auth/login",
+            "/api/auth/logout",
+            "/api/connect/notion/configure",
+            "/api/connect/notion/validate",
+            "/api/connect/notion/disconnect",
+            "/api/imports/notion",
+            "/api/imports/notion/{job_id}/cancel",
+        },
+        "PATCH": {"/api/onboarding"},
+    }
+    app.router.routes[:] = [
+        route
+        for route in app.routes
+        if getattr(route, "methods", None)
+        and all(
+            route.path in _qualification_paths.get("GET" if m == "HEAD" else m, ())
+            for m in route.methods
+        )
+    ]
+
 
 # Export app and selected globals for tests and ASGI servers
 __all__ = ["app", "chatlog_db", "EPHEMERAL_MEMORY"]

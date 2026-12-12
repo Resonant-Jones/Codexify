@@ -39,6 +39,14 @@ Source anchors:
 
 The vector store is a derived retrieval/index artefact, not canonical application authority: Postgres remains the sole source of truth, and semantic retrieval corpus state is never promoted to authority. When a persisted Chroma index cannot be consumed by the supported `chromadb==1.0.15` runtime, [[adr/067-operator-approved-derived-chroma-retirement|ADR-067]] governs the operator-approved preserve-retire-rebuild handling: the historical bytes must be preserved as evidence before the active index is retired, a fresh store is initialised exclusively through the canonical runtime, no records are copied from the retired store into the fresh one, and restoration of the historical store requires a separate ADR-gated task.
 
+Under [amended ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md),
+only the internal Chroma server opens the deployed persistence directory.
+Guardian and the consuming workers use the configured HTTP endpoint at
+`chroma:8000` and fail closed on service failure. Embedded access requires
+an isolated single owner. Document embedding and chat workers read canonical
+bodies from the read-only media mount. Neither the derived index nor private
+import staging substitutes for authorized canonical readback.
+
 ### Private-preview Chroma persistence decision
 
 The [private-preview refinement of ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md)
@@ -49,7 +57,7 @@ host; implementation and live recovery are still pending.
 | --- | --- |
 | Canonical authority | Postgres; no Persona ownership, revision, manifest, binding, or selection change |
 | Derived retrieval state | Chroma, rebuildable only from canonical supported sources or deterministic supported built-ins |
-| Logical runtime path | `/app/.chroma`, shared by backend and applicable workers/ingestion tools |
+| Logical runtime path | `/app/.chroma`, mounted only by the `chroma` service |
 | Physical preview persistence | One Docker-managed local volume, `codexify_private_preview_chroma`, declared external to Compose lifecycle; no host-bind driver options |
 | Identity and lifetime | Operator-owned acceptance/retirement; same volume across service restart, container recreation, reconciliation, image replacement, and host reboot while Docker storage survives |
 | Historical preservation | Immutable, separately retained outside active storage; no historical content or SQLite-byte migration into the fresh store |

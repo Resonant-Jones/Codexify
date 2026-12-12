@@ -63,6 +63,7 @@ import {
   setRuntimeApiKey,
 } from "@/lib/api";
 import { SUPPORTED_PROFILE_ROUTE_LABELS } from "@/contracts/supportedProfileRoutes";
+import NotionImport from "@/features/connectors/NotionImport";
 import { downloadAsset, notifyAssetActionError } from "@/lib/assetActions";
 import { GuardianEventSource } from "@/lib/guardianEventSource";
 import { useRuntimeRouteCapabilities } from "@/lib/runtimeRouteCapabilities";
@@ -2292,6 +2293,11 @@ function ConnectionsBay({
           >
             Configure
           </Button>
+          {selected.id === "notion" && (
+            <NotionImport
+              connected={!!selected.validation?.configured || selected.setup_state === "connected"}
+            />
+          )}
         </div>
       )}
 

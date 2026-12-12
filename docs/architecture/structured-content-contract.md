@@ -66,6 +66,52 @@ A source may expose a formula expression but withhold the computed value. That y
 
 ## Import lifecycle and proof of completion
 
+### Q5A authenticated snapshot admission
+
+On the [internal qualification profile](./config-and-ops.md#structured-content-qualification),
+the signed-in user opens Settings → Connectors → Notion, selects pages or
+entire databases, and chooses an active destination Project. The action includes containment
+descendants, record pages and eligible files. Links do not extend traversal.
+The existing `GET /api/knowledge/notion/search` requires `for_import=true`
+on this profile and offers up to 25 roots on one search page. Other profiles
+retain their existing search posture and cannot use import discovery. A data
+source identifies its database only through an explicit parent ID. Moving
+to another search page requires clearing the current selection.
+
+`POST /api/imports/notion` takes the selected kinds and IDs, Project ID,
+discovery query and cursor, opaque logical source and a UUID admission key.
+Guardian resolves the owner from the request, checks the mounted knowledge
+operation, current Connection and Project, and verifies a new selection
+against a fresh bounded search. Search text and cursor stay out of durable
+intent. Reusing a key for the same selection returns its job. Conflicting
+reuse fails. A queued job can be redelivered through the existing account
+import queue. HTTP 202 acknowledges admission only. These account actions
+are excluded from the OpenAPI tool surface. Trusted worker dispatch stays
+internal under ADR-112.
+
+`GET /api/imports/notion` supplies eligible Projects and the latest owner job.
+With `job_id` it reads that owner's specific job. Published root links require
+current document access. The Inspector and Library read the same native IDs,
+including after disconnect. Status keeps traversal, normalization and custody
+evidence separate. `POST /api/imports/notion/{job_id}/cancel` records a request
+on a queued or running job. The UI shows cancellation pending until terminal
+failure with the cancellation flag, displayed as Cancelled. No new lifecycle
+token, staging access, sync or cognitive selection follows from admission.
+
+The [Q5A browser test](../../tests/routes/test_notion_import_postgres.py)
+loads version 1 of `v1-structured-content-qualification-web` in Guardian and
+the account-import worker. Chromium used the login form with an account
+whose Connection was configured through the authenticated setup API.
+Controlled Notion HTTP, PostgreSQL 15.19 and Redis 7.4.12 exercised a
+cancelled job and a separate page and database import. The worker published
+five documents with capture and custody warnings. All five Project cognitive
+links remained disabled. Inspector and Library read the same native page ID
+before and after disconnection without subsequent provider requests.
+
+This supersedes the disposable-manifest demonstration for Q5A only.
+ADR-069 keeps the shipped profiles unchanged. No production origin, live
+provider, packaging, later qualification gate or release approval follows.
+
 ### G2.4a governed acquisition boundary
 
 The existing account-import worker dispatches an explicitly admitted Notion acquisition through the internal Command Bus operation `internal::guardian.structured_import.acquire`. It is visible only in the trusted worker manifest and requires an ephemeral in-process worker context; it is not exposed by an HTTP route or as general Connection access. Durable intent contains the authenticated owner, destination Project, logical source, exact selected resource IDs, operation posture, Connection continuity binding, cancellation flag and fenced attempt generation. The Command Bus request carries only the durable job ID and current attempt generation. Guardian reloads and validates that binding, current Project and Connection state, exact selection and execution fence before dispatch and before each remote request. Routine authorized credential refresh preserves Connection continuity. Current durable authorization, not the queue payload or historical receipt, governs resumed work.

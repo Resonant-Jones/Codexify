@@ -303,15 +303,48 @@ class NotionClient:
         # integration scope without assuming a global database identifier.
         self._request_json("POST", "/search", json={"page_size": 1})
 
-    def search(self, *, query: str, cursor: str | None, limit: int) -> dict[str, Any]:
+    @staticmethod
+    def _import_roots(items: list) -> list[dict[str, str]]:
+        # This API version discovers data sources. Only a provider-identified
+        # containing database is selectable, never a guessed database ID.
+        roots = {}
+        for item in items:
+            if (
+                not isinstance(item, dict)
+                or item.get("archived")
+                or item.get("in_trash")
+            ):
+                continue
+            kind = item.get("object")
+            if kind == "page":
+                ident, title = item.get("id"), _page_title(item)
+            elif kind == "data_source":
+                parent = item.get("parent")
+                if not isinstance(parent, dict) or parent.get("type") != "database_id":
+                    continue
+                kind, ident = "database", parent.get("database_id")
+                title = _rich_text_text(item.get("title")) or "Untitled source"
+            else:
+                continue
+            try:
+                key = str(UUID(str(ident)))
+            except ValueError:
+                continue
+            roots.setdefault(
+                (kind, key), {"kind": kind, "object_id": key, "title": title[:512]}
+            )
+        return list(roots.values())
+
+    def search(
+        self, *, query: str, cursor: str | None, limit: int, for_import: bool = False
+    ) -> dict[str, Any]:
         page_size = min(max(int(limit), 1), MAX_SEARCH_RESULTS)
         payload: dict[str, Any] = {
             "query": query,
             "page_size": page_size,
-            # The read contract intentionally supports page-like content;
-            # data-source querying is a later, separately bounded decision.
-            "filter": {"property": "object", "value": "page"},
         }
+        if not for_import:
+            payload["filter"] = {"property": "object", "value": "page"}
         if cursor:
             payload["start_cursor"] = cursor
         response = self._request_json("POST", "/search", json=payload)
@@ -319,11 +352,15 @@ class NotionClient:
         raw_results = response.get("results")
         if not isinstance(raw_results, list):
             raise NotionProviderError("Notion returned invalid search results")
-        results = [
-            _normalize_search_page(item, retrieved_at)
-            for item in raw_results
-            if isinstance(item, dict) and item.get("object") == "page"
-        ][:page_size]
+        results = (
+            self._import_roots(raw_results[:page_size])
+            if for_import
+            else [
+                _normalize_search_page(item, retrieved_at)
+                for item in raw_results
+                if isinstance(item, dict) and item.get("object") == "page"
+            ][:page_size]
+        )
         return {
             "connection_id": "notion",
             "capability": ConnectionCapability.CONTENT_SEARCH.value,
