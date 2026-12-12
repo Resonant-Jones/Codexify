@@ -29,12 +29,10 @@ from guardian.extensions.tokens import (
 # restore and purge cannot drift into disagreeing about what a tombstone means.
 from guardian.services.account_export import (  # noqa: E402
     EXPORT_KIND,
-    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+    IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
-    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
-    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
     PAYLOAD_FAMILIES,
     PAYLOAD_ORDER,
     PAYLOAD_ORDER_BY_SCHEMA,
@@ -1242,10 +1240,7 @@ class AccountRestoreService:
                     payload_rows=payload_rows,
                 )
 
-                if schema_version in (
-                    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-                    STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-                ):
+                if schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
                     try:
                         _validate_imported_origin_archive(
                             payload_rows, user_id=manifest_user_id
@@ -1256,12 +1251,9 @@ class AccountRestoreService:
                             "Invalid imported message origin",
                             manifest=manifest,
                         ) from exc
-                elif (
-                    schema_version != STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
-                    and any(
-                        _archive_message_has_imported_origin(row)
-                        for row in payload_rows["chat_messages"]
-                    )
+                elif any(
+                    _archive_message_has_imported_origin(row)
+                    for row in payload_rows["chat_messages"]
                 ):
                     raise self._validation_error(
                         "imported_origin_schema_required",
@@ -2955,7 +2947,7 @@ class AccountRestoreService:
                         elif openai_import_archive and family == "chat_messages":
                             if (
                                 parsed.schema_version
-                                == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+                                in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS
                             ):
                                 rows = [
                                     {
@@ -3026,10 +3018,9 @@ class AccountRestoreService:
                     "code": getattr(exc, "code", None),
                     "canonical_payload": {
                         family: list(getattr(exc, "details", {}).get(family, []) or [])
-                        for family in RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
-                            parsed.schema_version,
-                            REVISION_MEMORY_RESTORE_PLAN_FAMILIES,
-                        )
+                        for family in RESTORE_PLAN_FAMILIES_BY_SCHEMA[
+                            parsed.schema_version
+                        ]
                     },
                     **(
                         {"details": exc.details}
@@ -3159,8 +3150,7 @@ class AccountRestoreService:
         family_reports: list[FamilyRestoreReport],
         counts: dict[str, int],
     ) -> CanonicalMemoryRestoreResult:
-        """Restore the v4 unified-memory canonical payload within the open
-        production transaction.
+        """Restore canonical memory families in the open transaction.
 
         Reuses the existing UMS-04C-A preflight and UMS-04C-B persistence
         executor. Source-to-target identity maps are identity maps because
@@ -3169,14 +3159,7 @@ class AccountRestoreService:
         message mapping therefore reduces to ``{id: id}`` for every row
         restored in the regular pass above.
         """
-        # UMS-05C9: v5 carries a sixth canonical family, memory_revisions.
-        # v4 keeps exactly the five-family set.
-        plan_families = RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
-            parsed.schema_version, REVISION_MEMORY_RESTORE_PLAN_FAMILIES
-        )
-        canonical_payload: dict[str, list[dict[str, Any]]] = {}
-        for family in plan_families:
-            canonical_payload[family] = list(parsed.payload_rows.get(family, []))
+        plan_families = RESTORE_PLAN_FAMILIES_BY_SCHEMA[parsed.schema_version]
 
         project_map = _build_identity_pk_map(
             parsed.payload_rows.get("projects", []), pk="id"
@@ -3196,7 +3179,10 @@ class AccountRestoreService:
             message_map=message_map,
             schema_version=parsed.schema_version,
         )
-        plan = preflight.plan(canonical_payload)
+        # Let preflight distinguish missing families from explicitly empty ones.
+        plan = preflight.plan(parsed.payload_rows)
+        if parsed.schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
+            _reject_suppressed_replay(conn, plan)
         executor = CanonicalMemoryRestoreExecutor(plan)
         result = executor.execute(conn)
 
@@ -3204,7 +3190,7 @@ class AccountRestoreService:
             imported, skipped, failed, unresolved = _canonical_family_counts(
                 family, result
             )
-            payload_rows = len(canonical_payload.get(family, []))
+            payload_rows = len(parsed.payload_rows[family])
             if failed:
                 status = "failed"
             elif payload_rows == 0:
@@ -3281,7 +3267,10 @@ class AccountRestoreService:
                 "Bundled blob files were validated against manifest digests and not written back to storage.",
             ]
         )
-        if parsed.schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+        if parsed.schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS and any(
+            _archive_message_has_imported_origin(row)
+            for row in parsed.payload_rows["chat_messages"]
+        ):
             notes.append(
                 "Imported origin assertions were retained as descriptive evidence. "
                 "Trusted local imported verification cannot be restored from this archive."
@@ -3614,8 +3603,7 @@ PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES: tuple[str, ...] = (
     "memory_purge_tombstones",
 )
 
-#: Revision families are only planned for the six-family v5 graph. A v4
-#: archive carries no revision family and keeps exactly v4 semantics.
+#: v9 and its successors inherit the entire v8 memory and suppression set.
 RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
     STAGED_MANIFEST_SCHEMA_VERSION: UNIFIED_MEMORY_RESTORE_PLAN_FAMILIES,
     REVISION_MANIFEST_SCHEMA_VERSION: REVISION_MEMORY_RESTORE_PLAN_FAMILIES,
@@ -3628,14 +3616,9 @@ RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
     PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION: (
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
-    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION: (
-        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
-    ),
-    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
-        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
-    ),
-    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
-        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    **dict.fromkeys(
+        OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES,
     ),
 }
 _UNIFIED_MEMORY_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
@@ -3834,7 +3817,7 @@ class PlannedMemoryRecord:
     held: bool
     review_state: str
     lifecycle_state: str
-    extensions: dict[str, Any]
+    extensions: dict[str, Any] | None
     created_at: str
     updated_at: str
 
@@ -3919,7 +3902,7 @@ class PlannedMemoryProvenance:
     target_memory_id: str
     target_account_id: str
     source_system: str
-    source_record_id: str
+    source_record_id: str | None
     target_source_thread_id: int | None
     target_source_message_id: int | None
     source_import_job_id: str | None
@@ -3927,7 +3910,7 @@ class PlannedMemoryProvenance:
     source_subject_kind: str | None
     source_subject_id: str | None
     is_imported: bool
-    extensions: dict[str, Any]
+    extensions: dict[str, Any] | None
     created_at: str
 
 
@@ -3957,6 +3940,43 @@ class CanonicalMemoryRestorePlan:
     #: Codexify instance: without them a previously purged source atom would
     #: be silently resurrectable on the destination.
     memory_purge_tombstones: tuple[PlannedMemoryPurgeTombstone, ...] = ()
+
+
+def _imported_atom_digest(provenance: PlannedMemoryProvenance) -> str | None:
+    if not provenance.is_imported or not provenance.source_record_id:
+        return None
+    return source_atom_fingerprint(
+        source_system=provenance.source_system,
+        source_entity_kind=provenance.source_subject_kind,
+        source_atom_identity=provenance.source_record_id,
+    )
+
+
+def _reject_suppressed_replay(conn: Any, plan: CanonicalMemoryRestorePlan) -> None:
+    """An older archive may predate a destination purge or use a new local ID."""
+    if not plan.memory_records:
+        return
+    records = [
+        purged_record_fingerprint(m.target_memory_id) for m in plan.memory_records
+    ]
+    atoms = [
+        digest
+        for provenance in plan.memory_provenance
+        if (digest := _imported_atom_digest(provenance)) is not None
+    ]
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM memory_purge_tombstones "
+            "WHERE user_id = %s AND suppress_reimport AND "
+            "(purged_record_fingerprint = ANY(%s) OR source_atom_fingerprint = ANY(%s)) "
+            "LIMIT 1",
+            (plan.target_account_id, records, atoms),
+        )
+        if cur.fetchone() is not None:
+            raise UnifiedMemoryRestoreConflictError(
+                message="A destination purge suppresses memory in this archive",
+                code="memory_purge_tombstone_conflict",
+            )
 
 
 def _preflight_identity_str(value: Any, *, field: str) -> str:
@@ -4004,9 +4024,9 @@ def _preflight_optional_int(value: Any, *, field: str) -> int | None:
         ) from exc
 
 
-def _preflight_extensions(value: Any, *, field: str) -> dict[str, Any]:
+def _preflight_extensions(value: Any, *, field: str) -> dict[str, Any] | None:
     if value is None:
-        return {}
+        return None
     if not isinstance(value, dict):
         raise _preflight_error(
             "payload_invalid_required_field",
@@ -4379,11 +4399,9 @@ class UnifiedMemoryRestorePreflight:
         self._project_map: dict[int, int] = dict(project_map or {})
         self._thread_map: dict[int, int] = dict(thread_map or {})
         self._message_map: dict[int, int] = dict(message_map or {})
-        # UMS-05C9: the revision family exists only in the six-family v5
-        # graph. A v4 archive plans exactly the v4 five families.
-        self._plan_families: tuple[str, ...] = RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
-            schema_version, REVISION_MEMORY_RESTORE_PLAN_FAMILIES
-        )
+        self._plan_families: tuple[str, ...] = RESTORE_PLAN_FAMILIES_BY_SCHEMA[
+            schema_version
+        ]
 
     @property
     def target_account_id(self) -> str:
@@ -4733,9 +4751,13 @@ class UnifiedMemoryRestorePreflight:
                         row.get("source_system"),
                         field="memory_provenance.source_system",
                     ),
-                    source_record_id=_preflight_identity_str(
-                        row.get("source_record_id"),
-                        field="memory_provenance.source_record_id",
+                    source_record_id=(
+                        None
+                        if row["source_record_id"] is None
+                        else _preflight_identity_str(
+                            row["source_record_id"],
+                            field="memory_provenance.source_record_id",
+                        )
                     ),
                     target_source_thread_id=target_source_thread_id,
                     target_source_message_id=target_source_message_id,
@@ -5475,18 +5497,7 @@ class UnifiedMemoryRestorePreflight:
 
             if source_fingerprint is not None:
                 for provenance in planned_provenance:
-                    if not provenance.is_imported:
-                        continue
-                    identity = (provenance.source_record_id or "").strip()
-                    source_system = (provenance.source_system or "").strip()
-                    if not identity or not source_system:
-                        continue
-                    replayed = source_atom_fingerprint(
-                        source_system=source_system,
-                        source_entity_kind=provenance.source_subject_kind,
-                        source_atom_identity=identity,
-                    )
-                    if replayed == source_fingerprint:
+                    if _imported_atom_digest(provenance) == source_fingerprint:
                         raise _preflight_error(
                             "memory_purge_tombstone_conflicts_live_source_atom",
                             "archive carries both a live imported memory and a "
@@ -5856,6 +5867,8 @@ class CanonicalMemoryRestoreExecutor:
     # ------------------------------------------------------------------
 
     def _classify(self, conn: Any) -> CanonicalMemoryRestoreClassification:
+        from psycopg.rows import tuple_row
+
         plan = self._plan
 
         # Subjects
@@ -6113,7 +6126,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_source_fingerprints: dict[str, str] = {}
         if purge_tombstone_ids:
-            with conn.cursor() as cur:
+            with conn.cursor(row_factory=tuple_row) as cur:
                 cur.execute(
                     "SELECT source_atom_fingerprint, purge_receipt_id "
                     "FROM memory_purge_tombstones "
@@ -6189,7 +6202,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_revision_sequences: dict[tuple[str, int], str] = {}
         if existing_revisions:
-            with conn.cursor() as cur:
+            with conn.cursor(row_factory=tuple_row) as cur:
                 cur.execute(
                     "SELECT memory_id, revision_number, revision_id "
                     "FROM memory_revisions WHERE user_id = %s",
@@ -6265,7 +6278,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_review_sequences: dict[tuple[str, int], str] = {}
         if existing_review_revisions:
-            with conn.cursor() as cur:
+            with conn.cursor(row_factory=tuple_row) as cur:
                 cur.execute(
                     "SELECT memory_id, revision_number, review_revision_id "
                     "FROM memory_review_revisions WHERE user_id = %s",
@@ -6346,7 +6359,7 @@ class CanonicalMemoryRestoreExecutor:
         # ID quietly occupy an already-populated (memory_id, revision_number)
         # slot and surface later as a raw database constraint violation
         # instead of a clean conflict.
-        with conn.cursor() as cur:
+        with conn.cursor(row_factory=tuple_row) as cur:
             cur.execute(
                 "SELECT memory_id, revision_number, lifecycle_revision_id "
                 "FROM memory_lifecycle_revisions WHERE user_id = %s",
@@ -6628,7 +6641,7 @@ class CanonicalMemoryRestoreExecutor:
                             m.held,
                             m.review_state,
                             m.lifecycle_state,
-                            Json(m.extensions),
+                            Json(m.extensions) if m.extensions is not None else None,
                             m.created_at,
                             m.updated_at,
                         ),
@@ -6942,7 +6955,7 @@ class CanonicalMemoryRestoreExecutor:
                             p.source_subject_kind,
                             p.source_subject_id,
                             p.is_imported,
-                            Json(p.extensions),
+                            Json(p.extensions) if p.extensions is not None else None,
                             p.created_at,
                         ),
                     )

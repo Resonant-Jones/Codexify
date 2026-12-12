@@ -187,7 +187,8 @@ stored `extra_meta.imported_message_origin` together. The assertion preserves
 provider and logical-source lineage, external keys, attributed role,
 normalization profile, historical timestamp and its basis, acquisition time,
 and the original normalized text digest. A witnessed or descriptive assertion
-selects v11 automatically. An explicit older format refuses it.
+selects at least v11 automatically. An explicit older format refuses it.
+Structured snapshots select v12 even when imported assertions are present.
 
 Generic restore validates the representation and the referenced account,
 thread and logical source before writes. The canonical restored message
@@ -1055,6 +1056,22 @@ payload meanings. A canonical export selects v12 when the account has a
 structured snapshot; explicitly requesting an older version fails closed.
 Compatibility readers cannot emit v12 because they cannot read the canonical
 snapshot and custody evidence.
+
+The canonical reader selects Unified Memory in the same account-scoped,
+repeatable-read snapshot as structured content, even without message-origin
+evidence. Explicit v12 selection survives imported-origin detection. Every
+inherited family needs an archive member, including an empty array for a
+family with zero rows. The restore transaction plans the same nine memory
+and suppression families as v11. It preserves nullable Vault provenance,
+ordered content, review and lifecycle histories, and purge receipts.
+Replaying unchanged evidence skips identical rows. A v12 backup carrying
+a live memory suppressed by a destination account tombstone conflicts
+and rolls back, including when an imported atom has a different local ID.
+
+Imported message assertions remain descriptive. The v12 report identifies
+the loss of source-local verification when those assertions are present.
+Generic restore continues to refuse protected native-origin claims, and
+the manifest marks those archives unsupported for restore.
 
 The three structured families preserve immutable receipt and source lineage,
 document-to-snapshot identity, and occurrence-level custody outcomes. They do

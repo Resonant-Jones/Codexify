@@ -6160,7 +6160,8 @@ def fetch_account_export_bundle_for_user(
                     (user_id,),
                 )
             include_unified_memory = include_unified_memory or (
-                auto_import_source_schema and bool(sources or groups)
+                auto_import_source_schema
+                and bool(sources or groups or structured_snapshots)
             )
             bundles: dict[str, list[dict[str, Any]]] = {
                 family: [] for family in payload_order

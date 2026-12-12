@@ -107,11 +107,86 @@ def _drop_member(archive_bytes: bytes, path: str) -> bytes:
     return output.getvalue()
 
 
+def _populate_source(authority_env, monkeypatch, tmp_path):
+    _, source_engine, source_db, request, app = authority_env
+    # Source fixture comes through the governed Notion Command Bus path.
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "source-storage"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "source-staging"))
+    replies = scripts()
+    for block_number, filename in ((900, "manual.pdf"), (901, "manual-copy.pdf")):
+        replies["GET", f"/blocks/{ROOT}/children", None]["results"].append(
+            {
+                "object": "block",
+                "id": str(uuid.UUID(int=block_number)),
+                "type": "file",
+                "file": binary.descriptor(filename),
+                "has_children": False,
+                "last_edited_time": STAMP,
+            }
+        )
+    script_http(monkeypatch, replies)
+    binary.transport(monkeypatch)
+    accepted = admit(source_db, request, admission_key="g3-roundtrip")
+    attempt = ingestion.begin_notion_structured_import_attempt(
+        source_db, accepted["job_id"]
+    )
+    _run_dispatch(source_db, app, attempt, publish=True)
+
+    # Preserve a terminal partial capture in the same full-account archive.
+    from tests.connections.test_notion_attachment_acquisition import transport
+
+    transport(monkeypatch, status=429, data=b"", headers=[])
+    partial = admit(
+        source_db, request, admission_key="g3-roundtrip-partial", project_id=1
+    )
+    partial_attempt = ingestion.begin_notion_structured_import_attempt(
+        source_db, partial["job_id"]
+    )
+    _run_dispatch(source_db, app, partial_attempt, publish=True)
+
+    # A second Project and ordinary document exercise the full-account
+    # archive alongside the imported page/database graph.
+    with source_engine.begin() as conn:
+        second_project = conn.scalar(
+            text(
+                "INSERT INTO projects (name,user_id) VALUES ('Project A2','a') RETURNING id"
+            )
+        )
+        ordinary_id = str(uuid.uuid4())
+        ordinary_key = "documents/ordinary-g3.txt"
+        conn.execute(
+            text(
+                "INSERT INTO uploaded_documents "
+                "(id,user_id,project_id,filename,filesize,mime_type,src_url,source_tag) "
+                "VALUES (:id,'a',:project,'ordinary.txt',17,'text/plain',:url,'uploaded')"
+            ),
+            {
+                "id": ordinary_id,
+                "project": second_project,
+                "url": "/media/" + ordinary_key,
+            },
+        )
+    source_storage = StorageManager("local", base_path=str(tmp_path / "source-storage"))
+    ordinary_bytes = b"ordinary account\n"
+    source_storage.upload_file(ordinary_bytes, ordinary_key, "text/plain")
+
+    credentials.disconnect(source_db, "a")
+
+    def offline(*args, **kwargs):
+        pytest.fail("Provider HTTP must remain disabled during export and restore")
+
+    from guardian.connections.notion import service as notion_service
+
+    monkeypatch.setattr(notion_service.requests, "request", offline)
+    monkeypatch.setattr(binary.files, "_open", offline)
+    return source_storage, ordinary_id, ordinary_key, ordinary_bytes
+
+
 @pytest.mark.integration
 def test_governed_structured_import_restores_to_clean_postgres_and_storage(
     authority_env, monkeypatch, tmp_path
 ):
-    config, source_engine, source_db, request, app = authority_env
+    config, source_engine, source_db, request, _ = authority_env
     source_url = source_engine.url.render_as_string(hide_password=False)
     target_name = f"codexify_g3_target_{uuid.uuid4().hex[:12]}"
     target_url = _database_url(source_url, target_name)
@@ -129,69 +204,9 @@ def test_governed_structured_import_restores_to_clean_postgres_and_storage(
         monkeypatch.setenv("GUARDIAN_DATABASE_URL", target_url)
         command.upgrade(target_config, "head")
 
-        # Source fixture comes through the governed Notion Command Bus path.
-        monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "source-storage"))
-        monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "source-staging"))
-        replies = scripts()
-        for block_number, filename in ((900, "manual.pdf"), (901, "manual-copy.pdf")):
-            replies["GET", f"/blocks/{ROOT}/children", None]["results"].append(
-                {
-                    "object": "block",
-                    "id": str(uuid.UUID(int=block_number)),
-                    "type": "file",
-                    "file": binary.descriptor(filename),
-                    "has_children": False,
-                    "last_edited_time": STAMP,
-                }
-            )
-        script_http(monkeypatch, replies)
-        binary.transport(monkeypatch)
-        accepted = admit(source_db, request, admission_key="g3-roundtrip")
-        attempt = ingestion.begin_notion_structured_import_attempt(
-            source_db, accepted["job_id"]
+        source_storage, ordinary_id, ordinary_key, ordinary_bytes = _populate_source(
+            authority_env, monkeypatch, tmp_path
         )
-        _run_dispatch(source_db, app, attempt, publish=True)
-
-        # Preserve a terminal partial capture in the same full-account archive.
-        from tests.connections.test_notion_attachment_acquisition import transport
-
-        transport(monkeypatch, status=429, data=b"", headers=[])
-        partial = admit(
-            source_db, request, admission_key="g3-roundtrip-partial", project_id=1
-        )
-        partial_attempt = ingestion.begin_notion_structured_import_attempt(
-            source_db, partial["job_id"]
-        )
-        _run_dispatch(source_db, app, partial_attempt, publish=True)
-
-        # A second Project and ordinary document exercise the full-account
-        # archive alongside the imported page/database graph.
-        with source_engine.begin() as conn:
-            second_project = conn.scalar(
-                text(
-                    "INSERT INTO projects (name,user_id) VALUES ('Project A2','a') RETURNING id"
-                )
-            )
-            ordinary_id = str(uuid.uuid4())
-            ordinary_key = "documents/ordinary-g3.txt"
-            conn.execute(
-                text(
-                    "INSERT INTO uploaded_documents "
-                    "(id,user_id,project_id,filename,filesize,mime_type,src_url,source_tag) "
-                    "VALUES (:id,'a',:project,'ordinary.txt',17,'text/plain',:url,'uploaded')"
-                ),
-                {
-                    "id": ordinary_id,
-                    "project": second_project,
-                    "url": "/media/" + ordinary_key,
-                },
-            )
-        source_storage = StorageManager(
-            "local", base_path=str(tmp_path / "source-storage")
-        )
-        ordinary_bytes = b"ordinary account\n"
-        source_storage.upload_file(ordinary_bytes, ordinary_key, "text/plain")
-
         source_pgdb = PgDB(source_url)
         archive_path = build_account_export_zip(source_pgdb, SimpleNamespace(id="a"))
         archive_bytes = Path(archive_path).read_bytes()
@@ -376,16 +391,6 @@ def test_governed_structured_import_restores_to_clean_postgres_and_storage(
             target_factory = sessionmaker(target_engine)
             target_db_session = SimpleNamespace(get_session=target_factory)
             target_request = request
-            credentials.disconnect(source_db, "a")
-            from guardian.connections.notion import service as notion_service
-
-            monkeypatch.setattr(
-                notion_service.requests,
-                "request",
-                lambda *args, **kwargs: (_ for _ in ()).throw(
-                    AssertionError("provider HTTP must remain unused after restore")
-                ),
-            )
             source_doc_ids = [
                 row["document_id"]
                 for row in source_snapshot["structured_document_mappings"]

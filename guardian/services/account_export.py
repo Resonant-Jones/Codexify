@@ -65,11 +65,17 @@ OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION = "account-export.v9"
 NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION = "account-export.v10"
 IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION = "account-export.v11"
 STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION = "account-export.v12"
-OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS = (
-    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
-    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS = (
     IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
+)
+NATIVE_ORIGIN_ARCHIVE_SCHEMA_VERSIONS = (
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
+    *IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS,
+)
+OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS = (
+    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
+    *NATIVE_ORIGIN_ARCHIVE_SCHEMA_VERSIONS,
 )
 OPENAI_IMPORT_PAYLOAD_ORDER = (
     ("openai_import_sources", "entities/openai_import_sources.json", ""),
@@ -1635,11 +1641,7 @@ def _build_manifest(
             "v9 preserves account-owned logical OpenAI import sources, group-to-Project bindings, and Project lifecycle.",
             "Logical sources are user-selected and are not verified provider identities.",
         ]
-        if schema_version in (
-            NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-            IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-            STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-        ):
+        if schema_version in NATIVE_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
             compatibility["reader"] = schema_version.replace(
                 "account-export", "account_export"
             )
@@ -1653,15 +1655,12 @@ def _build_manifest(
                 "Native origin custody describes the stored source. "
                 "Generic restore refuses native custody and reserved message-origin claims."
             )
-        if schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
+        if schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
             notes.append(
                 "Generic restore retains imported assertions as descriptive evidence "
                 "and cannot restore trusted local imported verification."
             )
         if schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-            compatibility["reader"] = "account_export.v12"
-            compatibility["restore_mode"] = "supported"
-            compatibility["restore_supported"] = True
             notes.extend(
                 [
                     "This v12 archive explicitly preserves structured snapshots, source mappings, and attachment custody outcomes.",
@@ -1841,22 +1840,21 @@ def build_account_export_zip(
         if any(
             _archive_message_has_imported_origin(row) for row in bundle["chat_messages"]
         ):
-            if schema_version is not None and resolved_schema_version not in (
-                IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-                STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
+            if (
+                schema_version is not None
+                and resolved_schema_version
+                not in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS
             ):
                 raise RuntimeError(
                     "imported_origin_custody_requires_account_export_v11"
                 )
-            resolved_schema_version = IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+            if schema_version is None:
+                resolved_schema_version = (
+                    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
+                )
         elif _native_origin_custody_present(bundle):
             if schema_version is not None and (
-                resolved_schema_version
-                not in (
-                    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-                    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-                    STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-                )
+                resolved_schema_version not in NATIVE_ORIGIN_ARCHIVE_SCHEMA_VERSIONS
             ):
                 raise RuntimeError("native_origin_custody_requires_account_export_v10")
             if schema_version is None:
@@ -1877,6 +1875,11 @@ def build_account_export_zip(
                 resolved_schema_version = STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
         payload_order = EXPORT_PAYLOAD_ORDER_BY_SCHEMA[resolved_schema_version]
         payload_families = tuple(entry[0] for entry in payload_order)
+        if resolved_schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
+            # A missing canonical query must never look like an empty family.
+            for family in payload_families:
+                if bundle.get(family) is None:
+                    raise RuntimeError(f"structured_archive_missing_family: {family}")
         rows_by_family = {
             family: [dict(row) for row in bundle.get(family, []) or []]
             for family in payload_families
@@ -1926,26 +1929,16 @@ def build_account_export_zip(
         and resolved_schema_version != STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
     ):
         raise RuntimeError("Account archive cannot preserve structured snapshots")
-    if resolved_schema_version not in (
-        IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-    ):
+    if resolved_schema_version not in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
         for row in rows_by_family["chat_messages"]:
             row.pop("imported_origin_custody", None)
-    if resolved_schema_version not in (
-        NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-        IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-    ):
+    if resolved_schema_version not in NATIVE_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
         for row in rows_by_family["chat_messages"]:
             row.pop(NATIVE_ORIGIN_CUSTODY_FIELD, None)
     if resolved_schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         _validate_openai_import_archive(rows_by_family, user_id=user.id)
         include_unified_memory = True
-    if resolved_schema_version in (
-        IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
-        STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
-    ):
+    if resolved_schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
         _validate_imported_origin_archive(rows_by_family, user_id=user.id)
     _validate_persona_profile_export(rows_by_family, user_id=user.id)
     if include_unified_memory:
