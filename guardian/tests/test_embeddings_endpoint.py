@@ -6,12 +6,12 @@ from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
 import guardian.embedding_engine as embedding_engine
+from guardian.core import dependencies as core_dependencies
 from guardian.core.dependencies import (
     get_account_user_scope,
     require_account_session,
 )
 from guardian.routes import embeddings as embeddings_route
-from guardian.vector import store as vector_store_module
 
 VALID_KEY = os.environ["GUARDIAN_API_KEY"]
 
@@ -118,7 +118,7 @@ def test_embeddings_endpoint_accepts_local_backends(
     monkeypatch,
     backend_value,
 ):
-    _RecordingVectorStore.created.clear()
+    monkeypatch.setattr(_RecordingVectorStore, "created", [])
     monkeypatch.delenv("CODEXIFY_ALLOW_EMBEDDINGS_FALLBACK", raising=False)
     monkeypatch.delenv("CODEXIFY_EMBEDDINGS_BACKEND", raising=False)
     monkeypatch.delenv("EMBEDDER", raising=False)
@@ -129,9 +129,9 @@ def test_embeddings_endpoint_accepts_local_backends(
         "_get_bge_model",
         lambda *args, **kwargs: _FakeLocalModel(),
     )
-    monkeypatch.setattr(
-        vector_store_module, "VectorStore", _RecordingVectorStore
-    )
+    # get_vector_store uses the dependencies module's cached instance and constructor.
+    monkeypatch.setattr(core_dependencies, "_vector_store", None)
+    monkeypatch.setattr(core_dependencies, "VectorStore", _RecordingVectorStore)
 
     payload = {"texts": ["hello embeddings"], "model": "unit"}
     response = client.post(
