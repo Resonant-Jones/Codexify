@@ -1570,6 +1570,7 @@ export default function AppShell({
     sequence: number;
   } | null>(null);
   const focusSequence = useRef(0);
+  const focusedBack = useRef<(() => void) | null>(null);
   const focused = focusRequest?.session === librarySession ? focusRequest : null;
   React.useLayoutEffect(() => {
     if (focusRequest && !focused) setFocusRequest(null);
@@ -1585,9 +1586,19 @@ export default function AppShell({
     setFocusRequest((current) => current && { ...current, returning: true });
   }, []);
   useEffect(() => {
-    if (!focused) return;
-    window.addEventListener("popstate", dismissFocus);
-    return () => window.removeEventListener("popstate", dismissFocus);
+    if (!focused || focused.returning) return;
+    const origin = window.location.href;
+    function handleBack(event: PopStateEvent) {
+      // Keep one shell marker. Only the focused host knows the local trail.
+      if (event.isTrusted && window.location.href === origin && focusedBack.current) {
+        window.history.pushState({ spacesFocus: true }, "");
+        focusedBack.current();
+      } else {
+        dismissFocus();
+      }
+    }
+    window.addEventListener("popstate", handleBack);
+    return () => window.removeEventListener("popstate", handleBack);
   }, [focused, dismissFocus]);
 
   const documentsEntrySeededRef = useRef(false);
@@ -4749,6 +4760,7 @@ export default function AppShell({
       <div style={styleVars as React.CSSProperties}>
         <FocusedDocumentView
           key={focused.sequence}
+          backRef={focusedBack}
           id={focused.origin.id}
           scope={documentsScope}
           onReturn={() => {

@@ -5,7 +5,7 @@ import type { DocumentsScope } from "@/components/documents/documentScopeProject
 import { buildLibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 import type { DocumentLike } from "@/types/documents";
 
-import { STRUCTURED_MIME } from "../structuredDocument";
+import { STRUCTURED_MIME, type Target } from "../structuredDocument";
 
 import StructuredDocument from "./StructuredDocument";
 
@@ -55,40 +55,112 @@ export function SpacesEntry({
   );
 }
 
-export default function FocusedDocumentView({
-  id,
-  scope,
-  onReturn,
-}: {
+type Props = {
   id: string;
   scope: DocumentsScope;
   onReturn: () => void;
-}) {
+  backRef?: React.MutableRefObject<(() => void) | null>;
+};
+
+type Visit = {
+  id: string;
+  position?: {
+    offset: number;
+    top: number;
+    left: number;
+    target: string;
+    occurrence: number;
+  };
+};
+
+function linksTo(container: HTMLElement, id: string) {
+  return Array.from(
+    container.querySelectorAll<HTMLButtonElement>("button[data-document-target]")
+  ).filter((link) => link.dataset.documentTarget === id);
+}
+
+export default function FocusedDocumentView(props: Props) {
+  const { id, scope } = props;
+  return (
+    <Activity key={JSON.stringify([id, scope.kind, scope.projectId, scope.threadId])} {...props} />
+  );
+}
+
+function Activity({ id, scope, onReturn, backRef }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [notice, setNotice] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  const [visits, setVisits] = useState<Visit[]>([{ id }]);
+  const current = visits[visits.length - 1];
+  const nested = visits.length > 1;
+  const back = useCallback(() => {
+    setVisits((trail) => (trail.length > 1 ? trail.slice(0, -1) : trail));
+  }, []);
+  useLayoutEffect(() => {
+    if (!backRef || !nested) return;
+    backRef.current = back;
+    return () => {
+      backRef.current = null;
+    };
+  }, [backRef, nested, back]);
+
+  // Only the renderer can initiate a visit, from a resolved Guardian link.
+  // Retain position, never a body, download URL or permission decision.
+  function open(target: Target, offset: number, trigger: HTMLButtonElement) {
+    const host = content.current;
+    if (!host) return;
+    const occurrence = linksTo(host, target.id).indexOf(trigger);
+    if (occurrence < 0) return;
+    const position = {
+      offset,
+      top: host.scrollTop,
+      left: trigger.closest<HTMLElement>(".sd-scroll")?.scrollLeft ?? 0,
+      target: target.id,
+      occurrence,
+    };
+    setVisits([...visits.slice(0, -1), { id: current.id, position }, { id: target.id }]);
+  }
+
+  function restorePosition() {
+    const host = content.current;
+    const saved = current.position;
+    if (!host || !saved) return;
+    const link = linksTo(host, saved.target)[saved.occurrence];
+    if (!link) return;
+    for (let node = link.parentElement; node && node !== host; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+    }
+    link.focus({ preventScroll: true });
+    const region = link.closest<HTMLElement>(".sd-scroll");
+    if (region) region.scrollLeft = saved.left;
+    host.scrollTop = saved.top;
+  }
+
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
     return () => node.close();
   }, []);
 
-  // Detail is account-authorized but carries no originating thread or Project.
-  // Require positive evidence from the same bounded query, never widen on a miss.
+  // Guardian resolves links only inside the verified snapshot (one active
+  // owning Project). Thread membership is independent, including for files
+  // belonging to record pages. Never widen the original query on a miss.
   const verifyOrigin = useCallback(
-    async (signal: AbortSignal) => {
+    async (signal: AbortSignal, ownerId = current.id) => {
       const { resources } = await buildLibraryResourceProjection({
         scope,
         filter: "documents",
         signal,
       });
-      return resources.some(
-        (resource) =>
-          resource.sourceFamily === "uploaded_document" &&
-          resource.sourceId === id &&
-          resource.mimeType === STRUCTURED_MIME
-      );
+      const listed = (key: string) =>
+        resources.some(
+          (resource) =>
+            resource.sourceFamily === "uploaded_document" &&
+            resource.sourceId === key &&
+            resource.mimeType === STRUCTURED_MIME
+        );
+      return listed(id) && (scope.kind !== "thread" || (listed(current.id) && listed(ownerId)));
     },
-    [id, scope]
+    [id, current.id, scope]
   );
 
   return (
@@ -114,17 +186,38 @@ export default function FocusedDocumentView({
             <PanelsTopLeft size={16} aria-hidden /> Spaces
           </span>
         </header>
-        {notice && (
-          <p role="status" className="bg-[var(--surface-soft)] px-4 py-3 text-center text-sm">
-            Open the Library preview to follow document links.
-          </p>
+        {nested && (
+          <nav
+            aria-label="Focused document navigation"
+            className="flex items-center gap-2 border-b border-[var(--panel-border)] px-4 text-sm sm:px-8"
+          >
+            <button
+              type="button"
+              onClick={back}
+              className="flex min-h-11 items-center gap-1.5 rounded-full px-2 hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
+              <ArrowLeft size={15} aria-hidden /> Back
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisits([visits[0]])}
+              className="min-h-11 rounded-full px-2 hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
+              Return to root
+            </button>
+          </nav>
         )}
-        <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-3 py-5 sm:px-10 sm:py-10 [&>p]:text-center">
+        <div
+          ref={content}
+          key={visits.length}
+          className="min-h-0 flex-1 overflow-auto overscroll-contain px-3 py-5 sm:px-10 sm:py-10 [&>p]:text-center"
+        >
           <StructuredDocument
-            key={id}
-            id={id}
+            id={current.id}
+            initialOffset={current.position?.offset}
+            onPresented={restorePosition}
             verifyOrigin={verifyOrigin}
-            onNavigate={() => setNotice(true)}
+            onNavigate={open}
           />
         </div>
       </div>

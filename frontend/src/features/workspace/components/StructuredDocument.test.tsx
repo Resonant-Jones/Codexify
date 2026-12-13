@@ -146,7 +146,11 @@ it("lets the focused host contain child activation without changing workspace se
     );
     render(<StructuredDocument id="root" onNavigate={onNavigate} />);
     fireEvent.click(await screen.findByRole("button", { name: "Linked page" }));
-    expect(onNavigate).toHaveBeenCalledWith(target);
+    expect(onNavigate).toHaveBeenCalledWith(
+      target,
+      0,
+      screen.getByRole("button", { name: "Linked page" })
+    );
     expect(listener).not.toHaveBeenCalled();
     expect(screen.getByRole("heading")).toHaveTextContent("Root");
   } finally {

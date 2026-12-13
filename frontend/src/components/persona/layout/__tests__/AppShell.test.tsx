@@ -759,15 +759,20 @@ describe("AppShell logo wordmark color contract", () => {
     });
   });
 
-  it.each(["account", "endpoint", "project", "thread"])("retires an open Library root on %s change", async (change) => {
+  it.each(["account", "endpoint", "project", "thread"].flatMap((change) =>
+    [false, true].map((nested) => ({ change, nested }))
+  ))("retires the Library activity on $change change (nested=$nested)", async ({ change, nested }) => {
     setRoutePath("/library");
     const original = mockApi.get.getMockImplementation();
     const dialog = HTMLDialogElement.prototype;
     dialog.showModal = function () { this.open = true; };
     dialog.close = function () { this.open = false; };
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      url.includes("/structured?") ? Response.json({
-        id: "root", title: "Private root", provider: "Archive", kind: "page", blocks: [], tables: [],
+      url.includes("/child/structured?") ? Response.json({
+        id: "child", title: "Private child", provider: "Archive", kind: "page", blocks: [], tables: [],
+      }) : url.includes("/structured?") ? Response.json({
+        id: "root", title: "Private root", provider: "Archive", kind: "page", tables: [],
+        blocks: [{ kind: "child_document", target: { id: "child", title: "Notes" }, runs: [], children: [] }],
       }) : Response.json({})
     ));
     mockApi.get.mockImplementation(async (path: string, options) => {
@@ -781,6 +786,10 @@ describe("AppShell logo wordmark color contract", () => {
       const { rerender } = render(<AppShell />);
       fireEvent.click(await screen.findByRole("button", { name: "Open in Spaces" }));
       await screen.findByRole("heading", { name: "Private root" });
+      if (nested) {
+        fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+        await screen.findByRole("heading", { name: "Private child" });
+      }
       if (change === "account") {
         authTestState.auth = { ready: true, status: "authenticated", token: "account-b" };
         rerender(<AppShell />);
@@ -795,6 +804,7 @@ describe("AppShell logo wordmark color contract", () => {
       }
       await act(async () => {});
       expect(screen.queryByText("Private root")).toBeNull();
+      expect(screen.queryByText("Private child")).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Spaces document" })).toBeNull();
     } finally {
       vi.unstubAllGlobals();

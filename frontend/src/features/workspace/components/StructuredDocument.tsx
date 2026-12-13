@@ -16,12 +16,19 @@ import {
 } from "../structuredDocument";
 import "./StructuredDocument.css";
 
-const Navigate = createContext<(target: Target) => void>(() => {});
+type VerifyOrigin = (signal: AbortSignal, ownerId?: string) => Promise<boolean>;
+const VerifyAttachment = createContext<VerifyOrigin | undefined>(undefined);
+const Navigate = createContext<(target: Target, trigger: HTMLButtonElement) => void>(() => {});
 function Link({ target, children }: { target: Target | null; children?: React.ReactNode }) {
   const open = useContext(Navigate);
-  if (!target) return <span className="sd-note">{children} (Unresolved reference)</span>;
+  if (!target?.id?.trim())
+    return <span className="sd-note">{children} (Unresolved reference)</span>;
   return (
-    <button type="button" onClick={() => open(target)}>
+    <button
+      type="button"
+      data-document-target={target.id}
+      onClick={(event) => open(target, event.currentTarget)}
+    >
       {children || target.title}
     </button>
   );
@@ -70,30 +77,45 @@ function FileView({ file }: { file: Attachment }) {
   const [image, setImage] = useState("");
   const [failed, setFailed] = useState(false);
   const verified = file.state === "verified";
-  useEffect(() => {
-    if (!verified || file.mime !== "image/png") return;
+  const verify = useContext(VerifyAttachment);
+  const pending = useRef<AbortController | null>(null);
+  const read = React.useCallback(
+    async (signal: AbortSignal) => {
+      if (verify && !(await verify(signal, file.document_id))) throw new Error("Unavailable");
+      if (signal.aborted) return;
+      return loadAttachment(file, signal);
+    },
+    [file, verify]
+  );
+  React.useLayoutEffect(() => {
     const controller = new AbortController();
     let objectUrl: string | undefined;
-    loadAttachment(file, controller.signal)
-      .then((url) => {
-        if (controller.signal.aborted) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        objectUrl = url;
-        setImage(url);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
+    if (verified && file.mime === "image/png") {
+      read(controller.signal)
+        .then((url) => {
+          if (!url) return;
+          if (controller.signal.aborted) return URL.revokeObjectURL(url);
+          objectUrl = url;
+          setImage(url);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setFailed(true);
+        });
+    }
     return () => {
       controller.abort();
+      pending.current?.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file, verified]);
+  }, [file.mime, verified, read]);
   async function download() {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     try {
-      const url = await loadAttachment(file);
+      const url = await read(controller.signal);
+      if (!url) return;
+      if (controller.signal.aborted) return URL.revokeObjectURL(url);
       const a = document.createElement("a");
       a.href = url;
       const extension = file.mime === "image/png" ? ".png" : ".pdf";
@@ -102,12 +124,12 @@ function FileView({ file }: { file: Attachment }) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
-      setFailed(true);
+      if (!controller.signal.aborted) setFailed(true);
     }
   }
   return (
     <figure>
-      {image && <img src={image} alt={file.name} onError={() => setFailed(true)} />}
+      {image && !failed && <img src={image} alt={file.name} onError={() => setFailed(true)} />}
       <figcaption>
         {verified ? (
           <button type="button" onClick={download}>
@@ -383,10 +405,14 @@ export default function StructuredDocument({
   id,
   onNavigate,
   verifyOrigin,
+  initialOffset = 0,
+  onPresented,
 }: {
   id: string;
-  onNavigate?: (target: Target) => void;
-  verifyOrigin?: (signal: AbortSignal) => Promise<boolean>;
+  onNavigate?: (target: Target, offset: number, trigger: HTMLButtonElement) => void;
+  verifyOrigin?: VerifyOrigin;
+  initialOffset?: number;
+  onPresented?: () => void;
 }) {
   // Keep orientation only for links followed in this Inspector. A fresh
   // Shelf selection starts a new trail and always loads from Guardian.
@@ -395,7 +421,7 @@ export default function StructuredDocument({
     parents: [],
   });
   const trail = navigation.id === id ? navigation.parents : [];
-  const [page, setPage] = useState({ id, offset: 0 });
+  const [page, setPage] = useState({ id, offset: initialOffset });
   const offset = page.id === id ? page.offset : 0;
   const [result, setResult] = useState<{ id: string; offset: number; view: DocumentView | null }>();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -417,8 +443,13 @@ export default function StructuredDocument({
       });
     return () => controller.abort();
   }, [id, offset, verifyOrigin]);
-  useEffect(() => {
-    if (view) heading.current?.focus();
+  // Consume a return position once, never again on subsequent pagination.
+  const restore = useRef(onPresented);
+  React.useLayoutEffect(() => {
+    if (!view) return;
+    heading.current?.focus();
+    restore.current?.();
+    restore.current = undefined;
   }, [view]);
   const previous = !onNavigate && trail[trail.length - 1];
   const back = previous && (
@@ -440,9 +471,9 @@ export default function StructuredDocument({
         <p role="alert">Document unavailable</p>
       </div>
     );
-  function navigate(target: Target) {
+  function navigate(target: Target, trigger: HTMLButtonElement) {
     if (!view || target.id === view.id) return;
-    if (onNavigate) return onNavigate(target);
+    if (onNavigate) return onNavigate(target, offset, trigger);
     setNavigation({
       id: target.id,
       parents: [...trail.slice(-24), { id: view.id, title: view.title }],
@@ -451,34 +482,37 @@ export default function StructuredDocument({
     openDocument(target);
   }
   return (
-    <Navigate.Provider value={navigate}>
-      <article
-        className="structured-document"
-        key={id + ":" + offset}
-        style={onNavigate && view.kind === "database" ? { maxWidth: "80rem" } : undefined}
-      >
-        {back}
-        <h1 ref={heading} tabIndex={-1}>
-          {view.title}
-        </h1>
-        <details className="sd-note">
-          <summary>
-            Imported from {view.provider.charAt(0).toUpperCase() + view.provider.slice(1)}
-            {!view.complete ? " · Partial capture" : ""}
-          </summary>
-          <p>
-            Captured {view.captured}. {view.preserved} preserved fields, {view.unsupported}{" "}
-            unsupported and {view.unavailable} unavailable. Calculations show captured results only.
-          </p>
-        </details>
-        {view.blocks ? (
-          <Blocks items={view.blocks} />
-        ) : (
-          view.kind === "page" && <p>Page content unavailable</p>
-        )}
-        {view.kind === "database" && !view.tables.length && <p>Schema unavailable</p>}
-        <Tables view={view} offset={offset} move={(next) => setPage({ id, offset: next })} />
-      </article>
-    </Navigate.Provider>
+    <VerifyAttachment.Provider value={verifyOrigin}>
+      <Navigate.Provider value={navigate}>
+        <article
+          className="structured-document"
+          key={id + ":" + offset}
+          style={onNavigate && view.kind === "database" ? { maxWidth: "80rem" } : undefined}
+        >
+          {back}
+          <h1 ref={heading} tabIndex={-1}>
+            {view.title}
+          </h1>
+          <details className="sd-note">
+            <summary>
+              Imported from {view.provider.charAt(0).toUpperCase() + view.provider.slice(1)}
+              {!view.complete ? " · Partial capture" : ""}
+            </summary>
+            <p>
+              Captured {view.captured}. {view.preserved} preserved fields, {view.unsupported}{" "}
+              unsupported and {view.unavailable} unavailable. Calculations show captured results
+              only.
+            </p>
+          </details>
+          {view.blocks ? (
+            <Blocks items={view.blocks} />
+          ) : (
+            view.kind === "page" && <p>Page content unavailable</p>
+          )}
+          {view.kind === "database" && !view.tables.length && <p>Schema unavailable</p>}
+          <Tables view={view} offset={offset} move={(next) => setPage({ id, offset: next })} />
+        </article>
+      </Navigate.Provider>
+    </VerifyAttachment.Provider>
   );
 }

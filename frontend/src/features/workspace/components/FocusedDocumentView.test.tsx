@@ -128,3 +128,229 @@ it("drops the visible table if its thread relationship disappears during paging"
     expect.objectContaining({ params: { limit: 100, thread_id: 12 } })
   );
 });
+
+const target = (id: string) => ({ id, title: "Same label" });
+const link = (id: string) => ({
+  kind: "document_link",
+  target: target(id),
+  label: "Open " + id,
+  runs: [],
+  children: [],
+});
+function page(id: string, blocks: object[]) {
+  return Response.json({
+    id,
+    title: "Content " + id,
+    kind: "page",
+    provider: "Archive",
+    blocks,
+    tables: [],
+  });
+}
+const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+const mount = (origin: React.ComponentProps<typeof FocusedDocumentView>["scope"] = scope) =>
+  render(<FocusedDocumentView id="root" scope={origin} onReturn={vi.fn()} />);
+const thread = { kind: "thread", projectId: 7, threadId: 12 } as const;
+
+it("follows resolved links without requiring another Project tile, and returns directly to the root", async () => {
+  const root = () => page("root", [link("child"), { ...link("unknown"), target: null }]);
+  fetchView
+    .mockResolvedValueOnce(root())
+    .mockResolvedValueOnce(page("child", [link("next")]))
+    .mockResolvedValueOnce(view("next"))
+    .mockResolvedValueOnce(root());
+  mount();
+  await screen.findByText(/Unresolved reference/);
+  expect(screen.queryByRole("button", { name: /unknown/ })).toBeNull();
+  await press("Open child");
+  await press("Open next");
+  await screen.findByText("Content next");
+  await press("Return to root");
+  expect(await screen.findByText("Open child")).toHaveFocus();
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  expect(
+    fetchView.mock.calls.map(([url]) => String(url).split("/documents/")[1].split("/")[0])
+  ).toEqual(["root", "child", "next", "root"]);
+  expect(get).toHaveBeenCalledTimes(4);
+});
+
+it.each(["thread", "project", "foreign account", "wrong identity"])(
+  "fails closed on a nested read with %s denial",
+  async (reason) => {
+    fetchView.mockResolvedValueOnce(page("root", [link("child")]));
+    mount(reason === "thread" ? thread : scope);
+    await screen.findByText("Content root");
+    if (reason === "project") get.mockResolvedValueOnce({ data: { count: 0, documents: [] } });
+    fetchView.mockResolvedValueOnce(
+      reason === "wrong identity" ? view("other") : new Response(null, { status: 404 })
+    );
+    await press("Open child");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Document unavailable");
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(fetchView).toHaveBeenCalledTimes(["thread", "project"].includes(reason) ? 1 : 2);
+    expect(get).toHaveBeenLastCalledWith(
+      "/media/document-artifacts",
+      expect.objectContaining({
+        params: reason === "thread" ? { thread_id: 12, limit: 100 } : { project_id: 7, limit: 100 },
+      })
+    );
+  }
+);
+
+it("retires a pending child on Back and ignores delivery after a sibling opens", async () => {
+  const root = () => page("root", [link("slow"), link("current")]);
+  let deliver!: (response: Response) => void;
+  fetchView
+    .mockResolvedValueOnce(root())
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deliver = resolve;
+        })
+    )
+    .mockResolvedValueOnce(root())
+    .mockResolvedValueOnce(view("current"))
+    .mockResolvedValueOnce(root());
+  mount();
+  await press("Open slow");
+  await waitFor(() => expect(fetchView).toHaveBeenCalledTimes(2));
+  await press("Back");
+  await press("Open current");
+  await screen.findByText("Content current");
+  expect(fetchView.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  await act(async () => deliver(view("slow")));
+  expect(screen.getByRole("heading")).toHaveTextContent("Content current");
+  await press("Back");
+  expect(await screen.findByText("Open current")).toHaveFocus();
+});
+
+it("restores the paginated database, scroll and exact record link after an unavailable record", async () => {
+  const table = (id: string) =>
+    Response.json({
+      id: "root",
+      title: "Database",
+      kind: "database",
+      provider: "Archive",
+      blocks: [],
+      page_size: 25,
+      tables: [{ columns: [], total: 26, records: [{ page: target(id), cells: [] }] }],
+    });
+  fetchView
+    .mockResolvedValueOnce(table("first"))
+    .mockResolvedValueOnce(table("last"))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(table("last"));
+  mount();
+  await press("Next");
+  const region = await screen.findByRole("region");
+  region.scrollLeft = 142;
+  const host = screen.getByRole("article").parentElement!;
+  host.scrollTop = 96;
+  await press("Same label");
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("table")).toBeNull();
+  await press("Back");
+  expect(await screen.findByText("Same label")).toHaveFocus();
+  expect(screen.getByRole("region").scrollLeft).toBe(142);
+  expect(screen.getByRole("article").parentElement!.scrollTop).toBe(96);
+  expect(fetchView.mock.calls[2][0]).toMatch(/documents\/last\/structured/);
+  expect(fetchView.mock.calls[3][0]).toMatch(/documents\/root\/structured\?offset=25$/);
+});
+
+const pdf = {
+  kind: "file",
+  runs: [],
+  children: [],
+  asset: {
+    document_id: "root",
+    key: "occurrence",
+    state: "verified",
+    name: "Survey.pdf",
+    mime: "application/pdf",
+    caption: [],
+  },
+};
+
+it("aborts and discards a download when its focused visit is retired", async () => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const revokeObjectURL = vi.fn();
+  class LocalURL extends URL {
+    static createObjectURL = () => "blob:discard";
+    static revokeObjectURL = revokeObjectURL;
+  }
+  vi.stubGlobal("URL", LocalURL);
+  let deliver!: (response: Response) => void;
+  fetchView
+    .mockResolvedValueOnce(page("root", [pdf, link("child")]))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deliver = resolve;
+        })
+    )
+    .mockResolvedValueOnce(view("child"));
+  try {
+    mount();
+    await press("Download Survey.pdf");
+    await waitFor(() => expect(fetchView).toHaveBeenCalledTimes(2));
+    expect(fetchView.mock.calls[1][0]).toMatch(/root\/structured\/attachments\/occurrence$/);
+    await press("Open child");
+    await screen.findByText("Content child");
+    expect(fetchView.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    await act(async () =>
+      deliver(new Response("pdf", { headers: { "Content-Type": "application/pdf" } }))
+    );
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:discard"));
+    expect(click).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+  }
+});
+
+it("checks thread membership again on Back instead of trusting a previous visit", async () => {
+  const present = { data: { count: 2, documents: [doc, { ...doc, id: "child" }] } };
+  get
+    .mockResolvedValueOnce(present)
+    .mockResolvedValueOnce(present)
+    .mockResolvedValueOnce({ data: { count: 0, documents: [] } });
+  fetchView
+    .mockResolvedValueOnce(page("root", [link("child")]))
+    .mockResolvedValueOnce(view("child"));
+  mount(thread);
+  await press("Open child");
+  await screen.findByText("Content child");
+  await press("Back");
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("heading")).toBeNull();
+  expect(fetchView).toHaveBeenCalledTimes(2);
+});
+
+it("does not treat a database's thread membership as permission to download a record file", async () => {
+  fetchView.mockResolvedValueOnce(
+    Response.json({
+      id: "root",
+      title: "Database",
+      kind: "database",
+      provider: "Archive",
+      blocks: [],
+      page_size: 25,
+      tables: [
+        {
+          columns: [{ kind: "files", name: "Evidence" }],
+          total: 1,
+          records: [
+            {
+              page: target("record"),
+              cells: [{ kind: "files", files: [{ ...pdf.asset, document_id: "record" }] }],
+            },
+          ],
+        },
+      ],
+    })
+  );
+  mount(thread);
+  await press("Download Survey.pdf");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Attachment unavailable");
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(fetchView).toHaveBeenCalledOnce();
+});
