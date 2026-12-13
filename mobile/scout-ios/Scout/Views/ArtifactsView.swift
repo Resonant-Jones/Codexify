@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import UniformTypeIdentifiers
 
 struct ArtifactsView: View {
     var isActive = true
@@ -14,6 +15,7 @@ struct ArtifactsView: View {
     @State private var error: String?
     @State private var isLoading = false
     @State private var refreshID = UUID()
+    @State private var export: ScoutLibraryResource?
     @State private var preview: ScoutLibraryResource?
     @State private var loadingPage: ScoutLibrarySource?
     @State private var pageRequestID = UUID()
@@ -88,9 +90,14 @@ struct ArtifactsView: View {
         }
         .padding(.horizontal, ScoutVisualStyle.inset)
         .task(id: readIdentity) { await load(identity: readIdentity) }
-        .onChange(of: isActive) { _, active in if !active { preview = nil } }
+        .onChange(of: isActive) { _, active in if !active { preview = nil; export = nil } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && isActive { refreshID = UUID() }
+        }
+        .onChange(of: storedProfileData) { _, _ in export = nil; preview = nil }
+        .onChange(of: sessionGeneration) { _, _ in export = nil; preview = nil }
+        .sheet(item: $export) { resource in
+            if let service { ScoutImageExport(resource: resource, service: service) }
         }
         .sheet(item: $preview) { resource in
             if let service { ScoutLibraryPreview(resource: resource, service: service) }
@@ -104,21 +111,19 @@ struct ArtifactsView: View {
             if images.isEmpty {
                 emptyState("No images to display", complete: snapshot.sources.filter { $0.source != .documents }.allSatisfy { $0.issue == nil })
             } else if let service {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 240 : 145), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 150 : 102), spacing: 4)], spacing: 4) {
                     ForEach(images) { resource in
                         Button { preview = resource } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ScoutLibraryThumbnail(resource: resource, service: service)
-                                    .frame(height: 140).frame(maxWidth: .infinity)
-                                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(resource.title).font(.subheadline.weight(.medium)).lineLimit(2)
-                                provenance(resource)
-                            }
-                            .padding(10)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
+                            Color.primary.opacity(0.05).aspectRatio(1, contentMode: .fit)
+                                .overlay { ScoutLibraryThumbnail(resource: resource, service: service) }
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Rename & Export…", systemImage: "square.and.arrow.up") { export = resource }
+                        }
+                        .accessibilityValue(resource.origin)
                         .accessibilityLabel("Open image: " + resource.title)
                     }
                 }
@@ -134,20 +139,14 @@ struct ArtifactsView: View {
             if documents.isEmpty {
                 emptyState("No documents to display", complete: snapshot.sources.filter { $0.source == .documents }.allSatisfy { $0.issue == nil })
             } else {
-                ForEach(documents) { resource in
-                    Button { preview = resource } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "doc.text").font(.title2).foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(resource.title).font(.headline).multilineTextAlignment(.leading)
-                                provenance(resource)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        }.modifier(ScoutPanel(subtleOutline: true))
-                    }.buttonStyle(.plain)
-                    .accessibilityLabel("Open document: " + resource.title)
+                LazyVStack(spacing: 0) {
+                    ForEach(documents) { resource in
+                        ScoutDocumentRow(resource: resource, service: service) { preview = resource }
+                        if resource.id != documents.last?.id { Divider().padding(.leading, 68) }
+                    }
                 }
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: ScoutVisualStyle.radius))
+                .id(readIdentity)
             }
             pageButtons(snapshot.sources.filter { $0.source == .documents })
         }
@@ -191,10 +190,6 @@ struct ArtifactsView: View {
             Spacer()
             Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }.accessibilityElement(children: .combine)
-    }
-    private func provenance(_ resource: ScoutLibraryResource) -> some View {
-        Text(resource.origin == "unknown" ? "Origin unknown" : resource.origin.capitalized)
-            .font(.caption).foregroundStyle(.secondary)
     }
     private func emptyState(_ title: String, complete: Bool) -> some View {
         Text(complete ? title : "Resources could not all be loaded. Use Refresh to try again.")
@@ -247,7 +242,7 @@ private struct ScoutLibraryThumbnail: View {
     @State private var failed = false
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
             else if failed { Label("Preview unavailable", systemImage: "photo").font(.caption).foregroundStyle(.secondary) }
             else { ProgressView() }
         }
@@ -292,7 +287,7 @@ struct ScoutLibraryPreview: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .modifier(ScoutCanvas())
-            .navigationTitle(resource.title)
+            .navigationTitle(resource.isImage ? "" : resource.documentLabel(text: text))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task(id: reload) { await load() }
@@ -336,6 +331,128 @@ struct ScoutLibraryPreview: View {
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription; loading = false
+        }
+    }
+}
+
+private struct ScoutDocumentRow: View {
+    let resource: ScoutLibraryResource
+    let service: ScoutLibraryService?
+    let open: () -> Void
+    @State private var derivedTitle: String?
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var accent: Color {
+        switch resource.documentBadge {
+        case "PDF": .red
+        case "MD": .indigo
+        case "TXT": .cyan
+        case "DOC", "DOCX": .blue
+        case "SVG": .orange
+        case "CSV", "XLSX": .green
+        case "JSON", "HTML": .purple
+        default: .secondary
+        }
+    }
+
+    var body: some View {
+        let title = derivedTitle ?? resource.documentLabel()
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Text(resource.documentBadge).font(.caption2.bold().monospaced())
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(width: size.isAccessibilitySize ? 78 : 46, height: 34)
+                    .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(alignment: .bottom) { Capsule().fill(accent).frame(width: 24, height: 3) }
+                Text(verbatim: title).font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.leading).lineLimit(size.isAccessibilitySize ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open document: " + title + ", " + resource.documentBadge)
+        .accessibilityValue(resource.origin)
+        .task(id: resource) {
+            guard resource.needsDocumentTitle, derivedTitle == nil, let service,
+                  let text = try? await service.documentText(resource, maxBytes: 512 * 1024),
+                  !Task.isCancelled else { return }
+            derivedTitle = resource.documentLabel(text: text)
+        }
+    }
+}
+
+private struct ScoutImageFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.image] }
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct ScoutImageExport: View {
+    let resource: ScoutLibraryResource
+    let service: ScoutLibraryService
+    @Environment(\.dismiss) private var dismiss
+    @State private var file: ScoutImageFile?
+    @State private var type: UTType = .image
+    @State private var name = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error { Text(error) }
+                if file != nil {
+                    Section {
+                        HStack {
+                            TextField("Filename", text: $name).autocorrectionDisabled()
+                            if let ext = type.preferredFilenameExtension {
+                                Text("." + ext).foregroundStyle(.secondary)
+                            }
+                        }
+                    } footer: { Text("Only the exported copy will use this name.") }
+                } else if error == nil { ProgressView("Preparing original image…") }
+            }
+            .navigationTitle("Rename & Export")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Export") { saving = true }
+                        .disabled(file == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  name.contains("/") || name.contains(":"))
+                }
+            }
+            .fileExporter(isPresented: $saving, document: file, contentType: type,
+                          defaultFilename: name.trimmingCharacters(in: .whitespacesAndNewlines)) { result in
+                switch result {
+                case .success: dismiss()
+                case .failure(let failure): error = failure.localizedDescription
+                }
+            }
+            .task {
+                do {
+                    let media = try await service.media(resource)
+                    try Task.checkCancellation()
+                    guard let source = CGImageSourceCreateWithData(media.data as CFData, nil),
+                          let identifier = CGImageSourceGetType(source),
+                          let detected = UTType(identifier as String), detected.conforms(to: .image),
+                          detected.preferredFilenameExtension != nil else { throw ScoutLibraryError.unavailablePreview }
+                    type = detected
+                    name = resource.exportBasename
+                    file = ScoutImageFile(data: media.data)
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
         }
     }
 }
