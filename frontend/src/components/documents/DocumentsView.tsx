@@ -8,6 +8,7 @@ import { DocumentEmbeddingStatusBadge } from "@/components/documents/documentEmb
 import { useMobileShellProfile } from "@/components/persona/layout/mobileShellProfile";
 import { useShellViewportProfile } from "@/components/persona/layout/shellBreakpointContract";
 import TileShell from "@/components/surface/TileShell";
+import { SpacesEntry, type OpenInSpaces } from "@/features/workspace/components/FocusedDocumentView";
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
 import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import useUploader from "@/hooks/useUploader";
@@ -17,6 +18,7 @@ import { ExtColors } from "@/types/ui";
 interface DocumentsViewProps {
   documents: DocumentLike[];
   extColors: ExtColors;
+  onOpenInSpaces?: OpenInSpaces;
   onOpenInThread?: (doc: DocumentLike) => void;
   onDeleteDocument?: (doc: DocumentLike) => void;
   peopleState?: PeopleMessagingState;
@@ -165,6 +167,7 @@ function MobileDocumentRow({
 export default function DocumentsView({
   documents,
   extColors,
+  onOpenInSpaces,
   onOpenInThread,
   onDeleteDocument,
   peopleState,
@@ -330,6 +333,7 @@ export default function DocumentsView({
           className={contentAreaClassName}
           style={{ overflowX: "hidden" }}
           data-layout-mode={isPhoneShell ? "mobile-list" : "grid"}
+          data-library-scroll=""
           data-testid="documents-drop-zone"
           onDrop={uploader.onDrop}
           onDragOver={uploader.onDragOver}
@@ -367,43 +371,46 @@ export default function DocumentsView({
 
                 return (
                   <div key={key} className="relative">
-                    {isPhoneShell ? (
-                      <MobileDocumentRow
-                        doc={d}
-                        extColors={extColors}
-                        onClick={() => handleDocumentClick(d)}
-                      />
-                    ) : (
-                      <DocumentTile
-                        file={{
-                          id: d.id,
-                          name: d.name || d.title,
-                          structured: d.mime_type === STRUCTURED_MIME,
-                          ext: d.mime_type === STRUCTURED_MIME ? "doc" : d.ext,
-                          src_url: d.src_url,
-                          srcUrl: d.srcUrl,
-                          src: d.src,
-                          url: d.url,
-                          type: d.type,
-                          artifactType: d.artifactType,
-                          provenanceLabel,
-                          embeddingStatus: d.mime_type === STRUCTURED_MIME ? undefined : d.embeddingStatus,
-                          embeddingError: d.embeddingError,
-                        }}
-                        onClick={() => handleDocumentClick(d)}
-                        onDeleted={onDeleteDocument ? () => onDeleteDocument(d) : undefined}
-                        contextMenuItems={
-                          d.type === "codex_entry" || !onOpenInThread
-                            ? []
-                            : [
-                                {
-                                  label: "Open in Thread",
-                                  onSelect: () => onOpenInThread(d),
-                                },
-                              ]
-                        }
-                      />
-                    )}
+                    <SpacesEntry doc={d} onOpen={onOpenInSpaces}>
+                      {(items) => isPhoneShell ? (
+                        <MobileDocumentRow
+                          doc={d}
+                          extColors={extColors}
+                          onClick={() => handleDocumentClick(d)}
+                        />
+                      ) : (
+                        <DocumentTile
+                          file={{
+                            id: d.id,
+                            name: d.name || d.title,
+                            structured: d.mime_type === STRUCTURED_MIME,
+                            ext: d.mime_type === STRUCTURED_MIME ? "doc" : d.ext,
+                            src_url: d.src_url,
+                            srcUrl: d.srcUrl,
+                            src: d.src,
+                            url: d.url,
+                            type: d.type,
+                            artifactType: d.artifactType,
+                            provenanceLabel,
+                            embeddingStatus: d.mime_type === STRUCTURED_MIME ? undefined : d.embeddingStatus,
+                            embeddingError: d.embeddingError,
+                          }}
+                          onClick={() => handleDocumentClick(d)}
+                          onDeleted={onDeleteDocument ? () => onDeleteDocument(d) : undefined}
+                          contextMenuItems={[
+                            ...items,
+                            ...(d.type === "codex_entry" || !onOpenInThread
+                              ? []
+                              : [
+                                  {
+                                    label: "Open in Thread",
+                                    onSelect: () => onOpenInThread(d),
+                                  },
+                                ]),
+                          ]}
+                        />
+                      )}
+                    </SpacesEntry>
                     {peopleState && d.id && !d.mock && d.type !== "codex_entry" && d.artifactType !== "generated" ? (
                       <ShareButton
                         targetType="document"

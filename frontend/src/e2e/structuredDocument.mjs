@@ -76,7 +76,125 @@ try {
   const library = page.getByTestId("library-primary-frame");
   const root = library.getByLabel("Expedition journal", { exact: true }).first();
   await root.waitFor({ timeout: 35000 });
+  const dialog = page.getByRole("dialog", { name: "Spaces document" });
+  const trigger = library
+    .locator("[data-spaces-root]")
+    .filter({
+      has: page.getByRole("button", { name: /^(Open )?Expedition journal( in Workspace)?$/ }),
+    })
+    .getByRole("button", { name: "Open in Spaces" });
+  const session = () =>
+    page.evaluate(async () => {
+      const { SessionSpine } = await import("/state/session/SessionSpine.ts");
+      return SessionSpine.getRegisteredSpine().getSnapshot();
+    });
+  // The G4 Guardian fixture mounts Projects and media only. Exercise a real
+  // registered chat session without requiring a chat or persistence endpoint.
+  await page.evaluate(async () => {
+    const { SessionSpine } = await import("/state/session/SessionSpine.ts");
+    const { InMemorySessionStateStore } = await import("/state/session/SessionStateStore.ts");
+    const spine = new SessionSpine({
+      userId: "a",
+      deviceId: "browser",
+      store: new InMemorySessionStateStore(),
+    });
+    await spine.hydrate({ threadId: "42", title: "Unsent notes" });
+    spine.tabSetDraft(spine.getActiveTabId(), "Remember the ridge");
+  });
+  const before = await session();
+  expect(before.drafts[before.activeTabId]).toBe("Remember the ridge");
+  const requests = [];
+  const record = (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/")) requests.push([request.method(), url.pathname]);
+  };
+  const focusedHeading = dialog.getByRole("heading", { name: "Expedition journal" });
+  const returnButton = dialog.getByRole("button", { name: "Back to Library" });
+  await trigger.waitFor();
+  await expect(
+    library
+      .locator("[data-spaces-root]")
+      .filter({ has: page.getByLabel("ordinary.txt", { exact: true }) })
+  ).toHaveCount(0);
+  page.on("request", record);
+  await trigger.press("Enter");
+  await expect(focusedHeading).toBeFocused();
+  await shot("spaces-desktop");
+  await dialog.getByRole("button", { name: "Notes", exact: true }).press("Enter");
+  await expect(dialog.getByRole("status")).toContainText("Library preview");
+  await expect(focusedHeading).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/library");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(library.getByTestId("library-filter-all")).toHaveAttribute("aria-selected", "true");
+  page.off("request", record);
+  // The shell independently reconnects the existing event stream.
+  expect(
+    requests.filter(([method, path]) => !(method === "GET" && path === "/api/events"))
+  ).toEqual([
+    ["GET", "/api/media/document-artifacts"],
+    ["GET", expect.stringMatching(/^\/api\/media\/documents\/[^/]+\/structured$/)],
+  ]);
   await library.getByTestId("library-filter-documents").click();
+  await trigger.waitFor();
+  await trigger.click();
+  await expect(focusedHeading).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 812 });
+  await expect(returnButton).toBeInViewport();
+  await expect(focusedHeading).toBeInViewport();
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await shot("spaces-narrow");
+  await returnButton.click();
+  await expect(trigger).toBeFocused();
+  await expect(library.getByTestId("library-filter-documents")).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  expect(await session()).toEqual(before);
+  await trigger.click();
+  await expect(focusedHeading).toBeVisible();
+  await page.setViewportSize({ width: 1540, height: 1020 });
+  await returnButton.click();
+  await expect(trigger).toBeFocused();
+  await expect(library.getByTestId("library-filter-documents")).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+
+  // Hold a real Guardian response across dismissal. It may never reopen the retired root.
+  let resume;
+  const held = new Promise((resolve) => {
+    resume = resolve;
+  });
+  let delivered;
+  const finished = new Promise((resolve) => {
+    delivered = resolve;
+  });
+  let received;
+  const pending = new Promise((resolve) => {
+    received = resolve;
+  });
+  await page.route(
+    "**/documents/*/structured?offset=0",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      received();
+      await held;
+      await route.fulfill({ response });
+      delivered();
+    },
+    { times: 1 }
+  );
+  await trigger.click();
+  await pending;
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  resume();
+  await finished;
+  await expect(trigger).toBeFocused();
+  await expect(article).toHaveCount(0);
+
   await root.waitFor();
   await shot("library");
   await root.click();
@@ -134,6 +252,16 @@ try {
   await page.getByLabel("ordinary.txt", { exact: true }).first().click();
   await expect(page.getByTestId("workspace-document-text")).toHaveText("Hello");
   await shot("ordinary");
+  await page.goto(server.resolvedUrls.local[0] + "library");
+  await root.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open in Spaces" }).click();
+  await expect(focusedHeading).toBeVisible();
+  await page.evaluate(async () => {
+    const auth = await import("/lib/authState.ts");
+    auth.markAuthUnauthenticatedFrom401();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Expedition journal", { exact: true })).toHaveCount(0);
   expect(external.filter((host) => host.endsWith(".invalid") || host.includes("notion"))).toEqual(
     []
   );

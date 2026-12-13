@@ -379,7 +379,15 @@ function openDocument(target: Target) {
     targetView: "documents",
   });
 }
-export default function StructuredDocument({ id }: { id: string }) {
+export default function StructuredDocument({
+  id,
+  onNavigate,
+  verifyOrigin,
+}: {
+  id: string;
+  onNavigate?: (target: Target) => void;
+  verifyOrigin?: (signal: AbortSignal) => Promise<boolean>;
+}) {
   // Keep orientation only for links followed in this Inspector. A fresh
   // Shelf selection starts a new trail and always loads from Guardian.
   const [navigation, setNavigation] = useState<{ id: string; parents: Target[] }>({
@@ -395,7 +403,12 @@ export default function StructuredDocument({ id }: { id: string }) {
   const view = active?.view;
   useEffect(() => {
     const controller = new AbortController();
-    loadView(id, offset, controller.signal)
+    async function read() {
+      if (verifyOrigin && !(await verifyOrigin(controller.signal))) return null;
+      if (controller.signal.aborted) return null;
+      return loadView(id, offset, controller.signal);
+    }
+    read()
       .then((data) => {
         if (!controller.signal.aborted) setResult({ id, offset, view: data });
       })
@@ -403,11 +416,11 @@ export default function StructuredDocument({ id }: { id: string }) {
         if (!controller.signal.aborted) setResult({ id, offset, view: null });
       });
     return () => controller.abort();
-  }, [id, offset]);
+  }, [id, offset, verifyOrigin]);
   useEffect(() => {
     if (view) heading.current?.focus();
   }, [view]);
-  const previous = trail[trail.length - 1];
+  const previous = !onNavigate && trail[trail.length - 1];
   const back = previous && (
     <button
       type="button"
@@ -429,6 +442,7 @@ export default function StructuredDocument({ id }: { id: string }) {
     );
   function navigate(target: Target) {
     if (!view || target.id === view.id) return;
+    if (onNavigate) return onNavigate(target);
     setNavigation({
       id: target.id,
       parents: [...trail.slice(-24), { id: view.id, title: view.title }],
@@ -438,7 +452,11 @@ export default function StructuredDocument({ id }: { id: string }) {
   }
   return (
     <Navigate.Provider value={navigate}>
-      <article className="structured-document" key={id + ":" + offset}>
+      <article
+        className="structured-document"
+        key={id + ":" + offset}
+        style={onNavigate && view.kind === "database" ? { maxWidth: "80rem" } : undefined}
+      >
         {back}
         <h1 ref={heading} tabIndex={-1}>
           {view.title}

@@ -4,6 +4,7 @@ import { afterEach, it, expect, vi } from "vitest";
 import { WORKSPACE_OPEN_EVENT } from "../state/useWorkspaceState";
 import { STRUCTURED_MIME } from "../structuredDocument";
 
+import StructuredDocument from "./StructuredDocument";
 import WorkspaceInspectorPanel from "./WorkspaceInspectorPanel";
 
 const run = (text: string) => ({ text, marks: [] });
@@ -122,4 +123,33 @@ it("never tries to retrieve missing custody", async () => {
   expect(await screen.findByText("Original caption")).toBeVisible();
   expect(screen.getByText(/Unavailable \(failed\)/)).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("lets the focused host contain child activation without changing workspace selection", async () => {
+  const target = { id: "child", title: "Linked page" };
+  const listener = vi.fn();
+  const onNavigate = vi.fn();
+  window.addEventListener(WORKSPACE_OPEN_EVENT, listener);
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          id: "root",
+          title: "Root",
+          provider: "Archive",
+          kind: "page",
+          tables: [],
+          blocks: [{ ...block("child_document", ""), target }],
+        })
+      )
+    );
+    render(<StructuredDocument id="root" onNavigate={onNavigate} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Linked page" }));
+    expect(onNavigate).toHaveBeenCalledWith(target);
+    expect(listener).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading")).toHaveTextContent("Root");
+  } finally {
+    window.removeEventListener(WORKSPACE_OPEN_EVENT, listener);
+  }
 });

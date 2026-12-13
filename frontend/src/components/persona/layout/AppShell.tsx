@@ -46,7 +46,9 @@ import { usePeopleMessagingState } from "@/features/contacts/usePeopleMessagingS
 import FlowBuilderPage from "@/features/flowBuilder/FlowBuilderPage";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import DocumentsView from "@/components/documents/DocumentsView";
-import LibraryView from "@/components/library/LibraryView";
+import FocusedDocumentView from "@/features/workspace/components/FocusedDocumentView";
+import { getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
+import LibraryView, { type LibraryOrigin } from "@/components/library/LibraryView";
 import SidebarRoot from "@/components/sidebar/SidebarRoot";
 import GuardianChatWithSidebar from "@/components/persona/layout/GuardianChatWithSidebar";
 import MobileAppSidebarDrawer from "@/components/persona/layout/MobileAppSidebarDrawer";
@@ -1554,6 +1556,40 @@ export default function AppShell({
   const [documentsScope, setDocumentsScope] = useState<DocumentsScope>(() =>
     selectDocumentsProject(null)
   );
+  const runtimeVersion = React.useSyncExternalStore(subscribeRuntimeConfigState, getRuntimeConfigVersion);
+  // Keep the Library mounted. A focus request belongs only to this discovery
+  // session, even if another endpoint or account reuses the same document id.
+  const librarySession = useMemo(
+    () => ({ auth, runtimeVersion, documentsScope, view, activeRoomId, startupLocked }),
+    [auth, runtimeVersion, documentsScope, view, activeRoomId, startupLocked]
+  );
+  const [focusRequest, setFocusRequest] = useState<{
+    session: typeof librarySession;
+    origin: LibraryOrigin;
+    returning: boolean;
+    sequence: number;
+  } | null>(null);
+  const focusSequence = useRef(0);
+  const focused = focusRequest?.session === librarySession ? focusRequest : null;
+  React.useLayoutEffect(() => {
+    if (focusRequest && !focused) setFocusRequest(null);
+  }, [focusRequest, focused]);
+
+  const openInSpaces = (origin: LibraryOrigin) => {
+    if (getAuthState() !== auth || getRuntimeConfigVersion() !== runtimeVersion) return;
+    // Back dismisses this layer. No document, account or scope goes into history.
+    if (!focused) window.history.pushState({ spacesFocus: true }, "");
+    setFocusRequest({ session: librarySession, origin, returning: false, sequence: ++focusSequence.current });
+  };
+  const dismissFocus = useCallback(() => {
+    setFocusRequest((current) => current && { ...current, returning: true });
+  }, []);
+  useEffect(() => {
+    if (!focused) return;
+    window.addEventListener("popstate", dismissFocus);
+    return () => window.removeEventListener("popstate", dismissFocus);
+  }, [focused, dismissFocus]);
+
   const documentsEntrySeededRef = useRef(false);
   const [documentsScopeReady, setDocumentsScopeReady] = useState(false);
   const guardianProjectFallbackId = useMemo<number | null>(
@@ -4225,13 +4261,21 @@ export default function AppShell({
                     >
                       {phonePrimaryFrameHeader}
                       <div className="min-h-0 flex-1 overflow-hidden">
-                        <LibraryView
-                          scope={documentsScope}
-                          extColors={extColors}
-                          onOpenInThread={openDocInThread}
-                          onDeleteDocument={deleteDocument}
-                          onImageSelect={openChatWithPrompt}
-                        />
+                        {auth.ready && auth.status === "authenticated" ? (
+                          <LibraryView
+                            key={runtimeVersion}
+                            focusOrigin={focused?.origin}
+                            onFocusReturned={focused?.returning ? () => setFocusRequest(null) : undefined}
+                            onOpenInSpaces={openInSpaces}
+                            scope={documentsScope}
+                            extColors={extColors}
+                            onOpenInThread={openDocInThread}
+                            onDeleteDocument={deleteDocument}
+                            onImageSelect={openChatWithPrompt}
+                          />
+                        ) : (
+                          <p role="status">Library unavailable</p>
+                        )}
                       </div>
                     </FrameCard>
                   </div>
@@ -4701,6 +4745,19 @@ export default function AppShell({
       )}
     </div>
     </UnifiedDesktopCompositor>
+    {focused && !focused.returning && (
+      <div style={styleVars as React.CSSProperties}>
+        <FocusedDocumentView
+          key={focused.sequence}
+          id={focused.origin.id}
+          scope={documentsScope}
+          onReturn={() => {
+            dismissFocus();
+            if (window.history.state?.spacesFocus) window.history.back();
+          }}
+        />
+      </div>
+    )}
     </OnboardingProvider>
   );
 }

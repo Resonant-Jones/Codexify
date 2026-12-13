@@ -23,6 +23,7 @@ import {
   type WorkspaceLayoutMode,
 } from "@/features/workspace/state/useWorkspaceLayoutMode";
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import api from "@/lib/api";
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
 import { resetAccountAppearanceFixture, setAccountAppearanceFixture, wallpaperSelections } from "@/test/accountPresentationHarness";
@@ -756,6 +757,54 @@ describe("AppShell logo wordmark color contract", () => {
       expect(localStorage.getItem("cfy.defaultProjectId")).toBe("7");
       expect(localStorage.getItem("cfy.generalProjectIdTrusted")).toBe("1");
     });
+  });
+
+  it.each(["account", "endpoint", "project", "thread"])("retires an open Library root on %s change", async (change) => {
+    setRoutePath("/library");
+    const original = mockApi.get.getMockImplementation();
+    const dialog = HTMLDialogElement.prototype;
+    dialog.showModal = function () { this.open = true; };
+    dialog.close = function () { this.open = false; };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.includes("/structured?") ? Response.json({
+        id: "root", title: "Private root", provider: "Archive", kind: "page", blocks: [], tables: [],
+      }) : Response.json({})
+    ));
+    mockApi.get.mockImplementation(async (path: string, options) => {
+      if (path === "/api/projects") return { data: [{ id: 7, name: "General" }] };
+      const documents = options?.params?.project_id === 7
+        ? [{ id: "root", artifact_type: "uploaded", mime_type: STRUCTURED_MIME, title: "Journal" }]
+        : [];
+      return { data: { count: documents.length, documents } };
+    });
+    try {
+      const { rerender } = render(<AppShell />);
+      fireEvent.click(await screen.findByRole("button", { name: "Open in Spaces" }));
+      await screen.findByRole("heading", { name: "Private root" });
+      if (change === "account") {
+        authTestState.auth = { ready: true, status: "authenticated", token: "account-b" };
+        rerender(<AppShell />);
+      } else if (change === "project" || change === "thread") {
+        fireEvent.click(screen.getByTestId(change === "project"
+          ? "documents-sidebar-select-project-2" : "documents-sidebar-select-thread-21"));
+      } else {
+        const { initRuntimeConfig, getRuntimeConfigSync } = await import("@/lib/runtimeConfig");
+        vi.stubEnv("VITE_API_BASE_URL", "/other/api");
+        await act(async () => { await initRuntimeConfig({ force: true }); });
+        expect(getRuntimeConfigSync().apiBaseUrl).toBe("/other/api");
+      }
+      await act(async () => {});
+      expect(screen.queryByText("Private root")).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Spaces document" })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      if (change === "endpoint") {
+        vi.unstubAllEnvs();
+        const { initRuntimeConfig } = await import("@/lib/runtimeConfig");
+        await act(async () => { await initRuntimeConfig({ force: true }); });
+      }
+      if (original) mockApi.get.mockImplementation(original);
+    }
   });
 
   it("revalidates the default project and fences uploads when the account changes", async () => {
