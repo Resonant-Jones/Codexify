@@ -1,7 +1,9 @@
 """Derived v1 passages for uploaded documents. Only SQL + verified bodies grant reads."""
 
 import json
+import re
 from dataclasses import dataclass
+from itertools import islice
 
 from guardian.core.storage import create_storage_from_env
 from guardian.db.models import (
@@ -434,3 +436,96 @@ def revalidate(session, records, *, owner, project_id, thread_id):
         if fresh == record:
             current.append(fresh)
     return current
+
+
+class SelectionError(ValueError):
+    """A bounded, public failure reason for a single selected request."""
+
+
+UNAVAILABLE = "Selected structured document unavailable or ineligible."
+EXCLUDED = "Selected structured document excluded by current policy."
+INSUFFICIENT = "Insufficient relevant selected evidence within the document budget."
+LOST = "Selected structured evidence lost during final revalidation."
+
+
+def require_policy(provider, source_mode):
+    # No new remote disclosure grant is implied by local document selection.
+    from guardian.context.retrieval_router_policy import (
+        SOURCE_MODE_PROJECT,
+        SOURCE_MODE_WORKSPACE,
+    )
+    from guardian.core.provider_registry import LOCAL_ONLY_PROVIDERS
+
+    if provider not in LOCAL_ONLY_PROVIDERS or source_mode not in (
+        SOURCE_MODE_PROJECT,
+        SOURCE_MODE_WORKSPACE,
+    ):
+        raise SelectionError(EXCLUDED)
+
+
+def eligible_snapshot(session, owner, project_id, thread_id, document_id):
+    """Check the current native binding, authorization, ready state and body."""
+    if not project_id or not _thread(session, owner, project_id, thread_id):
+        raise SelectionError(UNAVAILABLE)
+    try:
+        body, _ = Scope(session, owner, project_id).read(document_id)
+    except (OSError, ValueError) as exc:
+        raise SelectionError(UNAVAILABLE) from exc
+    return body["snapshot_id"]
+
+
+def selected_record(session, selection, *, owner, project_id, thread_id, query, budget):
+    """Reserve one Project slot. Bound passage inspection independently of top K."""
+    if selection.project_id != project_id or not _thread(
+        session, owner, project_id, thread_id
+    ):
+        raise SelectionError(UNAVAILABLE)
+    try:
+        scope = Scope(session, owner, project_id)
+        scope.read(selection.document_id, selection.snapshot_id)
+        projection = scope.project(selection.document_id)
+    except (OSError, ValueError) as exc:
+        raise SelectionError(UNAVAILABLE) from exc
+
+    def words(value):
+        return set(re.findall(r"\w+", value.casefold()))
+
+    terms = words(query) - {
+        "a",
+        "about",
+        "an",
+        "and",
+        "are",
+        "for",
+        "in",
+        "is",
+        "of",
+        "on",
+        "the",
+        "this",
+        "what",
+    }
+    best = None
+    best_score = (0, 0)
+    for path, part in islice(projection.passages.items(), 128):
+        # Match canonical labels and values, never vector payloads or JSON field
+        # names. Prefer a named field over a coincidental match in a value.
+        if path == "title":
+            continue
+        content = " ".join(
+            _json(value)
+            for field, value in part.items()
+            if field not in {"database", "database_id", "parent", "parent_id"}
+        )
+        label = (
+            part.get("property") or part.get("property_key") or part.get("column") or ""
+        )
+        score = (len(terms & words(content)), len(terms & words(label)))
+        if score <= best_score:
+            continue
+        record = _record(projection, path, project_id, owner, budget)
+        if record and "omitted" not in json.loads(record["excerpt"])["passage"]:
+            best, best_score = record, score
+    if not best:
+        raise SelectionError(INSUFFICIENT)
+    return best

@@ -247,7 +247,13 @@ can display the [explicit Project control](./structured-content-contract.md#q5b-
 when Guardian advertises it. Reading, opening links, downloading and returning
 leave permission unchanged. Only deliberate selection changes durable access.
 Neither a visit nor that permission selects a source for a particular completion.
-Focused Ask Guardian remains unimplemented.
+S3-C adds the [request-bound backend selection](./document-recall-contract.md#one-selected-structured-document--s3-c)
+for an eligible, ready document in the internal qualification profile.
+Focused Ask Guardian remains unimplemented. A future S3-D handoff must
+review the current canonical document and send its ID with the authored
+receipt through the existing conversation. Navigation, visited pages,
+attachment occurrences and imported snapshots confer no selection.
+Draft and conversation ownership remain unchanged.
 
 ## Space contract
 

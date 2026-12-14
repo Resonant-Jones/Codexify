@@ -255,6 +255,56 @@ A specific document's inclusion in one completion still requires a governed
 invocation. Single-turn access to unindexed material remains deferred.
 No public profile, live provider, packaged runtime or release is qualified here.
 
+### Request-bound consideration
+
+S3-C adds one [completion selector](./document-recall-contract.md#one-selected-structured-document--s3-c)
+under the internal Structured Content profile. It reuses Q5B eligibility.
+Neither the API nor the worker enables a link or queues indexing. Ordinary
+requests can independently retrieve the same document later under current
+policy.
+
+Within the broker's Project allowance, Guardian reserves one document slot
+and uses the existing verified projection. It examines up to the first 128
+passage entries in canonical order, skipping the title entry. It chooses the
+fitting passage with the greatest positive overlap of distinct, case-folded
+question terms and passage values, excluding common question words and
+parent identifiers and labels. Ties favor matching property or column names,
+then preserve canonical order. The normal excerpt
+budget applies, including the existing shorter form without capture time.
+A typed value or relationship must fit intact. No match within these limits
+ends the attempt as insufficient. A paraphrase or a later passage can be
+missed. This is bounded consideration, with no exhaustive or semantic match
+guarantee.
+
+The selected passage precedes independent ranked results. The broker removes
+duplicates and respects its existing document limit. Related pages, records
+and ancestors require independent eligibility. Occurrence metadata makes
+no claim of inspecting bytes. Only a constant instruction identifies the
+first excerpt. Imported data stays in the untrusted user evidence block.
+Guardian rechecks canonical evidence at assembly and again before each
+completion dispatch, including rescue and tool follow-up. A changed binding,
+loss of eligibility or altered evidence stops reuse. Withdrawal is prospective.
+
+### S3-C internal proof · 2026-12-14
+
+The authenticated deployment tests used the existing qualification profile,
+scripted import and Q5B indexing with separate Guardian and worker processes,
+PostgreSQL, Redis and single-owner Chroma. With Notion disconnected, the
+HTTP test submitted the same question through the existing conversation.
+The first excerpt at the controlled local transport was South under ordinary
+ranking, North with North selected, then South on a later ordinary turn.
+North contributed numeric zero, boolean false and instruction-like text in
+separate requests. Imported instructions appeared only in user evidence.
+Insufficient evidence, withdrawal while queued with retained vectors and
+withdrawal after broker assembly all ended without another model call.
+
+The separate PostgreSQL portability test rebuilt derived indexes and checked
+the original and independent v12 restore against their own canonical IDs,
+passage locations and snapshot provenance. Its controlled queue and FAISS
+fixture did not establish deployed restoration. Embeddings and model outputs
+were controlled. These runs qualify neither model reasoning nor live Notion,
+post-conversation portability, the S3-D interface or release.
+
 ### G5 Project document recall
 
 The internal `request_index` service in

@@ -3,8 +3,10 @@
 import asyncio
 import json
 import re
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 
+import fakeredis
 import numpy as np
 import pytest
 from sqlalchemy import text
@@ -20,8 +22,9 @@ from guardian.db.models import (
     StructuredDocumentMapping,
     UploadedDocument,
 )
+from guardian.queue import redis_queue
 from guardian.services import structured_content_retrieval as retrieval
-from guardian.tasks.types import ChatCompletionTask
+from guardian.tasks.types import ChatCompletionTask, StructuredDocumentSelection
 from guardian.vector.store import VectorStore
 from guardian.workers.document_embed_worker import process_document_embed_task
 from tests.command_bus.test_structured_import_dispatch import (
@@ -377,6 +380,13 @@ def exercise(patch, db, engine, request):
             value=value,
         )
 
+    # Reuse the very same restored canonical identity, admitted separately
+    # on each installation. No copied vector state or imported grant.
+    with patch.context() as selected_patch:
+        _exercise_selection(
+            selected_patch, pg, engine, north, pages[north], captured, linked, change
+        )
+
     # Disabling after ranking invalidates a retained result at final assembly.
     prior = recall("instructions")
     assemble = completion._assemble_context_bundle
@@ -493,3 +503,182 @@ def test_nested_headings_reset_at_sibling_boundaries():
         ((0, 0), ((1, "First"), (2, "Nested"))),
         ((1,), ((1, "Next"),)),
     ]
+
+
+def _exercise_selection(patch, pg, engine, north, page, captured, linked, change):
+    import os
+
+    cache = fakeredis.FakeRedis()
+    patch.setattr(redis_queue, "_CLIENT", cache)
+    patch.setattr(redis_queue, "_QUEUE_CLIENT", cache)
+    owner = completion.dependencies.RequestUserScope(
+        user_id="a", account_id="a", multi_user_enabled=True
+    )
+    tid = pg.create_chat_thread("a", "Selected", project_id=1)["id"]
+    question = "What is South count?"
+    mid = pg.create_native_user_message(tid, "user", question, user_id="a")
+    request_id = "req_" + uuid4().hex
+    selection = StructuredDocumentSelection(
+        document_id=north,
+        snapshot_id=page.snapshot_id,
+        project_id=1,
+        message_id=mid,
+        request_id=request_id,
+    )
+    task = ChatCompletionTask(
+        thread_id=tid,
+        user_id="a",
+        latest_turn_message_id=mid,
+        provider="local",
+        model="mock-model",
+        request_id=request_id,
+        structured_document=selection,
+        origin="api:chat.complete|source_mode=project",
+        requested_source_mode="project",
+    )
+    completion.enqueue_chat_completion(
+        task,
+        thread_id=tid,
+        turn_id=str(uuid4()),
+        request_id=request_id,
+        account_acceptance_scope=owner,
+        authored_turn_has_receipt=True,
+    )
+    payload = redis_queue.dequeue(completion.CHAT_COMPLETION_QUEUE_NAME, block=False)
+    assert payload and "PRIVATE_PROBE" not in str(payload)
+    with pytest.raises(ValueError):
+        ChatCompletionTask.from_dict({**payload, "request_id": "another"})
+    with pytest.raises(ValueError):
+        ChatCompletionTask.from_dict({**payload, "latest_turn_message_id": mid + 1})
+
+    def send():
+        captured.clear()
+        restored = ChatCompletionTask.from_dict(json.loads(json.dumps(payload)))
+        assert restored.structured_document == selection
+        return completion.run_chat_completion_task(
+            restored, persist_assistant_message=False
+        )
+
+    for _ in range(2):
+        result = send()
+        assert len(captured) == 1 and "FORGED_VECTOR" not in str(captured)
+        assert captured[0][-1]["content"] == question
+        evidence = next(
+            json.loads(m["content"])[0]
+            for m in captured[0]
+            if m["role"] == "user" and m["content"].startswith("[{")
+        )
+        assert evidence["document_id"] == north and evidence["passage"]["value"] == 0
+        assert result["retrieval_provenance"]["structured_document"] == {
+            "document_id": north,
+            "snapshot_id": page.snapshot_id,
+            "location": "values/Count",
+            "chunk_id": page.chunk_id("values/Count"),
+        }
+
+    def denied(reason):
+        with pytest.raises(retrieval.SelectionError, match=reason):
+            send()
+        assert not captured
+
+    with engine.connect() as conn:
+        path = Path(os.environ["STORAGE_BASE_PATH"]) / conn.scalar(
+            text("SELECT src_url FROM uploaded_documents WHERE id=:key"), {"key": north}
+        )
+    raw = path.read_bytes()
+    try:
+        path.unlink()
+        denied("unavailable")
+        path.write_bytes(raw[:-1] + b"!")
+        denied("unavailable")
+    finally:
+        path.write_bytes(raw)
+
+    for table, field, bad, good, where in (
+        ("uploaded_documents", "embedding_status", "'pending'", "'ready'", "id=:key"),
+        ("uploaded_documents", "deleted_at", "now()", "NULL", "id=:key"),
+        ("projects", "archived_at", "now()", "NULL", "id=1"),
+    ):
+        sql = f"UPDATE {table} SET {field}={{}} WHERE {where}"
+        change(sql.format(bad), key=north)
+        denied("unavailable")
+        change(sql.format(good), key=north)
+    linked(north, False)
+    denied("unavailable")
+    linked(north, True)
+    with patch.context() as moment:
+        # The broker's selected candidate exists, but the independent ranked
+        # lane has not returned yet. No cached body can satisfy revalidation.
+        ranked = retrieval.ranked
+
+        def during_selection(*args, **kwargs):
+            linked(north, False)
+            return ranked(*args, **kwargs)
+
+        moment.setattr(retrieval, "ranked", during_selection)
+        denied("lost during final")
+    linked(north, True)
+    with pg._sa_session() as session:
+        visited = retrieval.selected_record(
+            session,
+            selection,
+            owner="a",
+            project_id=1,
+            thread_id=tid,
+            query="What is North visited?",
+            budget=420,
+        )
+        assert visited["provenance"]["location"] == "values/Visited"
+        assert json.loads(visited["excerpt"])["passage"]["value"] is False
+        for user, project, thread_id in (
+            ("b", 1, tid),
+            ("a", 2, tid),
+            ("a", 1, tid + 1000),
+        ):
+            with pytest.raises(retrieval.SelectionError, match="unavailable"):
+                retrieval.eligible_snapshot(session, user, project, thread_id, north)
+        with pytest.raises(retrieval.SelectionError, match="Insufficient"):
+            retrieval.selected_record(
+                session,
+                selection,
+                owner="a",
+                project_id=1,
+                thread_id=tid,
+                query="Count",
+                budget=10,
+            )
+    dispatch = completion._dispatch_completion_attempt
+
+    def restrict_at_dispatch(**kwargs):
+        change(
+            "UPDATE chat_threads SET thread_config=CAST(:config AS jsonb) WHERE id=:tid",
+            config=json.dumps(
+                {"retrievalSource": "obsidian_only", "provider": "local"}
+            ),
+            tid=tid,
+        )
+        return dispatch(**kwargs)
+
+    with patch.context() as moment:
+        moment.setattr(completion, "_dispatch_completion_attempt", restrict_at_dispatch)
+        denied("excluded by current policy")
+    change("UPDATE chat_threads SET thread_config=NULL WHERE id=:tid", tid=tid)
+
+    def withdraw_at_dispatch(**kwargs):
+        linked(north, False)
+        return dispatch(**kwargs)
+
+    with patch.context() as moment:
+        moment.setattr(completion, "_dispatch_completion_attempt", withdraw_at_dispatch)
+        denied("lost during final")
+    linked(north, True)
+    redis_queue.cancel(task.task_id)
+    with pytest.raises(completion.ChatTaskCancelled):
+        send()
+    assert not captured
+    redis_queue.clear_cancelled(task.task_id)
+    change(
+        "UPDATE chat_completion_attempts SET terminal_event_type='task.failed' WHERE request_id=:key",
+        key=request_id,
+    )
+    denied("unavailable")

@@ -609,3 +609,62 @@ def test_pinned_history_preserves_baseline_image_inputs(
             "Follow-up question",
         ]
     )
+
+
+def test_structured_selection_requires_current_receipt_and_exact_schema(ordinary_chat):
+    client, db, thread = ordinary_chat
+    previous = post_message(client, thread, "Old question")
+    current = post_message(client, thread, "New question")
+    key = str(uuid.uuid4())
+    target = {"document_id": key}
+
+    def select(mid, resource=target, **fields):
+        return complete(
+            client, thread, mid, effort=None, structured_document=resource, **fields
+        )
+
+    assert select(None, with_receipt=False).status_code == 409
+    assert select(previous).status_code == 409
+    assert select(current + 1000).status_code == 409
+    for invalid in (
+        [],
+        [target],
+        {"document_id": True},
+        {"document_id": " "},
+        {**target, "body": "override"},
+        {**target, "enabled": True},
+        {**target, "user_id": OTHER},
+    ):
+        assert select(current, invalid).status_code == 422
+    from guardian.core.supported_profile import (
+        STRUCTURED_QUALIFICATION_PROFILE,
+        load_supported_profile,
+    )
+
+    for name in (
+        "v1-local-core-web-mcp",
+        "v1-whooshd-deepseek-web",
+        "v1-friends-family-web",
+    ):
+        client.app.state.supported_profile_manifest = load_supported_profile(name)
+        assert select(current, provider="local", model="mock-model").status_code == 403
+    client.app.state.supported_profile_manifest = load_supported_profile(
+        STRUCTURED_QUALIFICATION_PROFILE
+    )
+    assert select(current).status_code == 403  # No external disclosure grant.
+    for mode in ("conversation", "obsidian_only", "personal_knowledge", "unknown"):
+        assert (
+            select(
+                current, provider="local", model="mock-model", source_mode=mode
+            ).status_code
+            == 403
+        )
+    assert select(current, provider="local", model="mock-model").status_code == 404
+    assert redis_queue.dequeue(service.CHAT_COMPLETION_QUEUE_NAME, block=False) is None
+    assert get_turn_lock(thread) is None
+    assert (
+        db.resolve_authored_chat_turn(thread, user_id=ACCOUNT, message_id=current)[
+            "content"
+        ]
+        == "New question"
+    )

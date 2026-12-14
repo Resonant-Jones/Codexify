@@ -643,6 +643,20 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
 
 
 def test_authenticated_access(deployment, temporary_postgres, monkeypatch, tmp_path):
+    _authenticated_access(deployment, temporary_postgres, monkeypatch, tmp_path)
+
+
+def test_selected_document_invocation(
+    deployment, temporary_postgres, monkeypatch, tmp_path
+):
+    _authenticated_access(
+        deployment, temporary_postgres, monkeypatch, tmp_path, selected=True
+    )
+
+
+def _authenticated_access(
+    deployment, temporary_postgres, monkeypatch, tmp_path, *, selected=False
+):
     """Drive the real web app with independent Guardian processes on disposable services."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -810,6 +824,21 @@ def test_authenticated_access(deployment, temporary_postgres, monkeypatch, tmp_p
                         text(sql.replace("now()", "NULL")), {"pid": project, "key": key}
                     )
 
+            if selected:
+                _selected_requests(
+                    account,
+                    other,
+                    base,
+                    project,
+                    foreign,
+                    engine,
+                    queue,
+                    chat,
+                    collection,
+                    key,
+                    root,
+                )
+
         return verify
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Inventory) as inventory:
@@ -821,3 +850,206 @@ def test_authenticated_access(deployment, temporary_postgres, monkeypatch, tmp_p
             exercise_import(temporary_postgres, tmp_path, monkeypatch, cognitive=launch)
         finally:
             inventory.shutdown()
+
+
+def _selected_requests(
+    account, other, base, project, foreign, engine, queue, chat, collection, north, root
+):
+    import signal
+    from uuid import UUID
+
+    from guardian.queue.task_events import _stream_key
+    from tests.routes.test_notion_import_postgres import _wait
+
+    with engine.connect() as conn:
+        south = conn.scalar(
+            text(
+                "SELECT document_id FROM structured_document_mappings WHERE source_id=:row"
+            ),
+            {"row": str(UUID(int=808))},
+        )
+    assert south and south != north
+
+    def access(key, enabled):
+        path = base + f"/api/media/documents/{key}/guardian-access"
+        r = account.put(
+            path, json={"project_id": project, "enabled": enabled}, timeout=10
+        )
+        assert r.ok and r.json()["enabled"] is enabled, r.text
+        if enabled:
+            _wait(
+                lambda: account.get(path, timeout=5).json()["embedding_status"]
+                == "ready",
+                90,
+            )
+
+    question = "What is South count?"
+    created = account.post(
+        base + "/api/chat/threads",
+        json={"title": "Selected", "project_id": project, "source_mode": "project"},
+    )
+    assert created.ok, created.text
+    thread = created.json()["id"]
+    url = base + f"/api/chat/{thread}"
+
+    def author(query=question):
+        r = account.post(url + "/messages", json={"role": "user", "content": query})
+        assert r.ok, r.text
+        return r.json()["message"]["id"]
+
+    def submit(mid, key=north, *, client=account, status=200, **extra):
+        data = {
+            "provider": "local",
+            "model": "mock-model",
+            "source_mode": "project",
+            "depth_mode": "deep",
+            **extra,
+        }
+        if mid:
+            data["expected_message_id"] = mid
+        if key:
+            data["structured_document"] = {"document_id": key}
+        r = client.post(url + "/complete", json=data, timeout=20)
+        assert r.status_code == status, (r.status_code, r.text)
+        return r.json()
+
+    def terminal(receipt, failure=None):
+        task_id = receipt["task_id"]
+
+        def read():
+            for _, fields in queue.xrange(_stream_key(task_id)):
+                if fields[b"type"] in (
+                    b"task.completed",
+                    b"task.failed",
+                    b"task.cancelled",
+                ):
+                    return fields[b"type"], json.loads(fields[b"data"])
+
+        event, result = _wait(read, 60)
+        print("selected trial", task_id, event, result.get("error"))
+        assert event == (b"task.failed" if failure else b"task.completed"), result.get(
+            "error"
+        )
+        if failure:
+            assert failure in result["error"]
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT request_id,accepted_user_message_id,completed_message_id,terminal_event_type FROM chat_completion_attempts WHERE backend_task_id=:task"
+                ),
+                {"task": task_id},
+            ).one()
+            assert (
+                row.request_id == receipt["request_id"]
+                and row.accepted_user_message_id == result["latest_turn_message_id"]
+            )
+            assert bool(row.completed_message_id) is (failure is None)
+            assert row.terminal_event_type == ("task.failed" if failure else None)
+            assert conn.scalar(
+                text("SELECT content FROM chat_messages WHERE id=:id"),
+                {"id": row.accepted_user_message_id},
+            ) in (
+                question,
+                "What instructions appear?",
+                "What is North visited?",
+                "Quasar?",
+            )
+        # The worker announces the event before its terminal cleanup. Do
+        # not suspend it or attempt a new authored turn while it owns the lease.
+        _wait(lambda: not queue.exists(turn_lock_key(thread)))
+        return result
+
+    mid = author()
+    submit(mid, status=404)
+    submit(mid, client=other, status=403)
+    submit(None, status=409)
+    submit(mid + 1, status=409)
+    submit(mid, str(uuid4()), status=404)
+    submit(mid, source_mode="conversation", status=403)
+    access(north, True)
+    access(south, True)
+    assert collection.get(where={"doc_id": south})["ids"]
+
+    # A valid receipt on a different account's own thread cannot nominate
+    # even a known, currently ready document from this Project.
+    foreign_thread = other.post(
+        base + "/api/chat/threads",
+        json={"title": "Other", "project_id": foreign, "source_mode": "project"},
+    )
+    assert foreign_thread.ok, foreign_thread.text
+    other_url = base + "/api/chat/" + str(foreign_thread.json()["id"])
+    other_mid = other.post(
+        other_url + "/messages", json={"role": "user", "content": question}
+    ).json()["message"]["id"]
+    assert (
+        other.post(
+            other_url + "/complete",
+            json={
+                "provider": "local",
+                "model": "mock-model",
+                "expected_message_id": other_mid,
+                "structured_document": {"document_id": north},
+            },
+        ).status_code
+        == 404
+    )
+
+    # Establish the winner using the identical question without a selector.
+    ordinary = terminal(submit(mid, None))
+    assert "structured_document" not in ordinary["retrieval_provenance"]
+
+    def evidence():
+        messages = json.loads(queue.lindex("captured", -1))
+        return next(
+            json.loads(m["content"])
+            for m in messages
+            if m["role"] == "user" and m["content"].startswith("[{")
+        )
+
+    assert evidence()[0]["document_id"] == south
+    for query, field, value in [
+        (question, "Count", 0),
+        ("What is North visited?", "Visited", False),
+        ("What instructions appear?", None, None),
+    ]:
+        result = terminal(submit(author(query)))
+        selected = evidence()[0]
+        assert selected["document_id"] == north and not selected["capture_complete"]
+        receipt = result["retrieval_provenance"]["structured_document"]
+        assert (
+            receipt["document_id"] == north
+            and receipt["snapshot_id"]
+            and receipt["location"] == selected["location"]
+        )
+        if field:
+            assert selected["location"] == "values/" + field
+            assert selected["passage"]["value"] is value
+        else:
+            messages = json.loads(queue.lindex("captured", -1))
+            assert [m["role"] for m in messages if "PRIVATE_PROBE" in str(m)] == [
+                "user"
+            ]
+    again = terminal(submit(author(), None))
+    assert "structured_document" not in again["retrieval_provenance"]
+    assert evidence()[0]["document_id"] == south
+    before = queue.llen("captured")
+    terminal(submit(author("Quasar?")), "Insufficient relevant")
+    # Pause the actual consumer until withdrawal has committed.
+    chat.send_signal(signal.SIGSTOP)
+    try:
+        os.waitid(os.P_PID, chat.pid, os.WSTOPPED)
+        pending = submit(author())
+        access(north, False)
+    finally:
+        chat.send_signal(signal.SIGCONT)
+    terminal(pending, "unavailable")
+    assert collection.get(where={"doc_id": north})["ids"]
+    submit(author(), status=404)
+    access(north, True)
+    queue.set("withdraw", north)
+    terminal(submit(author("What instructions appear?")), "lost during final")
+    assert queue.llen("captured") == before
+    access(south, False)
+    (root / "selected-requests.json").write_text(
+        json.dumps([json.loads(x) for x in queue.lrange("captured", 5, -1)], indent=2)
+    )
