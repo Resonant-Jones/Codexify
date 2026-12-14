@@ -4,7 +4,7 @@ This file is the canonical short-form source of truth for Codexify's current ope
 
 ## Last updated
 
-2026-12-12
+2026-12-14
 
 ## Interpretation rule
 
@@ -16,6 +16,7 @@ Operational and release claims are tied to independently verified mainline or de
 
 `main` is in local-first Beta hardening with a separately gated Private Preview lane. The release gate remains `HOLD`.
 
+- **[Spaces S5](./structured-content-contract.md#spaces-integrated-qualification--s5--2026-12-14) closed the private WebUI campaign with explicit limitations.** On `e20c4691c`, authenticated users on the internal qualification profile could read a record, explicitly grant cognitive access, ask about that record and return through the same visit. The profile excluded the Stop POST (HTTP 404). Controlled worker cancellation passed separately. Live providers, packaged execution, GD-04 and production release remain unqualified.
 - **[Structured Content Q5B](./structured-content-contract.md#q5b-explicit-guardian-access) remains internal.** On the isolated candidate based on `282c22458`, the [authenticated browser trial](../../tests/services/test_structured_content_deployed_runtime.py) exercised version 2 of the qualification profile. The controlled model received evidence from one selected record after Notion disconnection. The same question excluded it before selection and after withdrawal with vectors retained. Human reading remained available. This source trial used controlled providers and deterministic embeddings. The shipped profiles, protected native-origin restore restriction and release hold remain unchanged.
 - **[Structured Content Q5A](./config-and-ops.md#structured-content-qualification) is internal only.** On the isolated candidate based on `375fb151e`, the [authenticated browser proof](../../tests/routes/test_notion_import_postgres.py) exercised version 1 of `v1-structured-content-qualification-web` with PostgreSQL, Redis, a separate import worker and controlled Notion HTTP. Selection, cancellation, publication with warnings and disconnected native readback passed. Import left cognitive access disabled. Shipped profiles remain unchanged. Live-provider access, production attachment origins, packaging and release remain unqualified.
 - **Q4 integration evidence applies to `4f354dc41ffb3911c8a3d3ff0b7d4b5cf35e4ad4` only.** Its merge includes main at `757d7a4d0` and the Structured Content Campaign at `7b9b91bb7`. [PostgreSQL and browser checks](../../tests/routes/test_structured_document_view_postgres.py) exercised the same Library and Inspector on the original snapshot and a clean, disconnected v12 restore. [Mixed-account replay](../../tests/services/test_account_export_restore_mixed_v12_postgres.py) retained memory purge suppression and refused protected native-origin claims. The browser used a development entry and a test principal. Opening a document confers no [cognitive selection](./structured-content-contract.md#g5-project-document-recall).

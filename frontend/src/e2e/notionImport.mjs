@@ -150,6 +150,10 @@ async function journey() {
       return key;
     }
     const north = await visit();
+    // Repeat the same authenticated journey with the reader, composer,
+    // results and final Library return all at the narrow breakpoint.
+    const narrow = continuity && process.env.S5_NARROW === "1";
+    if (narrow) await page.setViewportSize({ width: 390, height: 844 });
     const mark = (name) => writeFile(output + "/" + name, "");
     const gate = (name) =>
       expect
@@ -247,9 +251,13 @@ async function journey() {
       await returnToDocument("reselect");
       await handoff();
     }
-    await page.setViewportSize({ width: 1500, height: 1050 });
-    // Allow the desktop conversation and its thread history to remount.
-    await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+    if (narrow) {
+      await expect(tile).toContainText("Fieldwork");
+    } else {
+      await page.setViewportSize({ width: 1500, height: 1050 });
+      // Allow the desktop conversation and its thread history to remount.
+      await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+    }
     await expect(
       page.getByText("This thread is ready. Start the conversation below.")
     ).toBeVisible();
@@ -334,6 +342,12 @@ async function journey() {
       timeout: 30000,
     });
     await shot("evidence");
+    if (narrow) {
+      // The receipt can arrive while the thread is still hydrating.
+      await expect(page.getByTestId("chat-loading")).toHaveCount(0);
+      await expect(page.getByText("Captured", { exact: true })).toHaveCount(1);
+      await shot("settled-evidence");
+    }
     if (continuity) {
       await returnToDocument("completed");
       await toChat();

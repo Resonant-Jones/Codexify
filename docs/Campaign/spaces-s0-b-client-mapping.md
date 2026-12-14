@@ -121,3 +121,21 @@ draft. Returning never enables indexing or requests another completion.
 S5 remains the integrated qualification gate. Persistent Spaces, cross-device
 resumption, an alongside chat panel, unindexed access and document authoring
 remain deferred. GD-04 and production release remain on hold.
+
+## WebUI closure · S5 · 2026-12-14
+
+The [integrated qualification](../architecture/structured-content-contract.md#spaces-integrated-qualification--s5--2026-12-14)
+closes the private WebUI foundation with explicit limitations. Earlier gate
+statuses above describe their respective revisions. The qualifying profile
+did not admit the browser Stop request. A controlled cancellation terminal
+verified observation only.
+
+The foundation remains one existing document, one in-memory reading activity
+and one compatible Guardian conversation. Authoring, an alongside panel,
+unindexed or multi-document selection, retrieval improvements beyond the
+first 128 passages, exhaustive long-document review, persistent resumption
+and cross-device continuity remain deferred. Obsidian, Scout, hosted Rooms
+and federation remain separate. Live Notion, live model behavior, production
+attachment origins and import interruption recovery, packaging and protected
+post-conversation portability remain unqualified. GD-04 and production
+release remain on hold.

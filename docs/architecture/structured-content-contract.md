@@ -456,3 +456,108 @@ a fixture callback. Each browser resolved the local record, read it again
 and returned through the saved table position and focused links to the
 root with its draft intact. The archive preserved the record ID. Neither
 the visit nor the draft was transferred between installations.
+
+### Spaces integrated qualification · S5 · 2026-12-14
+
+**B. Campaign complete with explicit limitations.** The candidate tested was
+`e20c4691cf679ece50634c8ccff190ec50617af1` on
+`integration/spaces-cognitive-access`. This result covers a private WebUI activity
+with one existing Project conversation, under version 2 of the internal
+`v1-structured-content-qualification-web` profile. GD-04, mainline integration
+and production release have no approval from this result.
+
+| Capability | Disposition | Evidence boundary |
+| --- | --- | --- |
+| Structured acquisition | Qualified with limits | Authenticated browser import of selected Notion roots through the existing worker. The source was scripted and partial results were visible. |
+| Canonical persistence and attachment custody | Qualified with limits | PostgreSQL publication, interruption recovery, shared verified originals, separate occurrences, unavailable files and denied reads. Production download origins remain closed. |
+| Export and independent restoration | Qualified with limits | Account-export.v12, clean storage, restored mappings and bytes, mixed memory histories and replay suppression. Protected native-origin refusal remains in force. |
+| Library, Inspector and private focused reading | Qualified | Original and restored desktop and narrow presentation, ordinary document controls, keyboard and attachment interaction. |
+| Nested pages, tables and canonical records | Qualified | Actual links reach the native record page. Typed controls cover zero, false, empty, null and unavailable values. Unresolved references stay visible. |
+| Current resource authority | Qualified | Account, active Project, thread, occurrence, deletion, canonical bytes and saved relationship checks govern each use. A retained location or ranked vector grants nothing. |
+| Durable authorization and readiness | Qualified | Reading leaves access disabled. Explicit enablement, Redis delivery, indexing and withdrawal were distinct observable steps. Retained vectors could not override withdrawal. |
+| Ask Guardian and request-bound consideration | Qualified with limits | One currently eligible record and its authored message receipt, Project conversation, controlled local model and bounded passage search. |
+| Provenance and failure presentation | Qualified | The selected North ridge record supplied numeric zero at `values/Count` ahead of South. An ordinary next turn ranked South first with a null value. Insufficient evidence stopped generation. |
+| Reading continuity, Library origin and draft isolation | Qualified with limits | The same thread and draft survived handoff. Returning restored the record, visit trail and Library focus without reselecting it. The lifetime ends with the workspace activity. |
+| User-initiated completion cancellation | Implemented but unqualified on this profile | Stop returned HTTP 404 before dispatch. The separate worker cancellation result below does not prove user initiation. |
+
+The [authenticated tests](../../tests/services/test_structured_content_deployed_runtime.py)
+ran separate Guardian and worker processes with PostgreSQL, Redis,
+canonical media and single-owner Chroma HTTP. The Python client and image
+tag remained 1.0.15. The live version endpoint returned 1.0.0. Source
+retrieval survived restarts of the chat and indexing workers and Chroma
+in a separate test with Guardian running inside pytest. The destination
+rebuilt from local content with independent Redis state and a clean index.
+
+The controlled model received typed properties including false and zero.
+Imported instructions stayed in untrusted evidence. The terminal receipt identified document, snapshot,
+location and chunk. Selection supplied only the document ID and left permission
+unchanged. Eight vectors remained after withdrawal in the access trial.
+They were insufficient to deliver the withdrawn record. The subsequent
+ordinary turn in the focused trial contained no explicit selector.
+
+The [original and restored development browsers](../../frontend/src/e2e/structuredDocument.mjs)
+used local identities, separate sessions and a return callback. Their
+selection proof uses a rebuilt development index. The authenticated
+conversation tests ran against the source deployment. A separate production
+build check mounted the sign-in screen and verified the active Workbox
+precache. These checks leave packaged execution and post-conversation
+portability open.
+
+On the narrow layout, the browser briefly showed the same assistant
+reply twice while loading the thread. A repeat captured the loading view,
+then verified one visible reply after loading cleared. The selected turn
+had one model call, one attempt and one saved reply. This transient
+display issue remains open.
+
+#### Why Stop remains limited
+
+The [client](../../frontend/src/features/chat/hooks/useInferenceRequestState.ts)
+posts the active backend task ID to `/api/tasks/{task_id}/cancel`.
+[Guardian](../../guardian/guardian_api.py) registers that method, then
+filters the internal profile's mounted routes. The filter retains the
+task event GET and omits the cancellation POST. The manifest's route groups
+and version alone cannot add a method to this list. The 404 occurs before
+[account and attempt authorization](../../guardian/core/task_event_access.py)
+or a Redis cancellation request. On an admitted route, Guardian resolves
+the PostgreSQL attempt and checks current thread ownership before marking
+the task in [Redis](../../guardian/queue/redis_queue.py). The [chat worker](../../guardian/workers/chat_worker.py)
+checks that ID in the queue and during generation. The Stop request used
+the current task ID. Import cancellation uses a different route.
+
+The browser reported an unconfirmed stop. A separate controlled model
+terminal reached the chat worker and produced `task.cancelled` without a
+saved assistant reply. The continuity trial bound four authored turns to
+four distinct attempts. Two completed, one failed before inference, and
+one ended in controlled cancellation. Three model calls were observed.
+Returning while admission was pending, queued or streaming caused no
+additional attempt or model call.
+
+This limits the user's ability to interrupt work. It leaves the foundational
+reading, deliberate selection and return behavior intact. Qualifying Stop
+requires a separately authorized change to the profile-specific method
+allowlist in Guardian, a matching manifest revision and a browser proof
+of account-owned cancellation through Redis to the exact active worker
+attempt. No cancellation or provider interruption guarantee follows here.
+
+#### Final integrated evidence
+
+The S5 run passed **1,606 distinct tests** (1,156 pytest and 450 Vitest)
+with zero final failures and zero skips. The 17 frontend suites include
+the 78 task-stream cases once. The supplemental 390 × 844 continuity run
+repeated the same test from the record through readiness, review, removal,
+submission, evidence, failure, withdrawal and Library return. The default
+run also exercised 1500 × 1050. The [admission trial](../../tests/routes/test_notion_import_postgres.py)
+and four authenticated deployment tests cover the journey across fresh
+installations. The [portability trial](../../tests/services/test_account_export_restore_mixed_v12_postgres.py)
+and the deployed index rebuild used independent destination storage.
+A first restart test setup failed on a local port collision. Its isolated
+rerun passed. No earlier gate counts or repeated trials contribute to the
+total.
+
+Alembic retained one head, `28f81267de53`. The production bundle mounted
+with 21 precached entries under the existing 2 MiB policy. Typecheck still
+exits 2 with the same 115 diagnostics. Scoped ESLint reported the same 150
+warnings including the AppShell exclusion. The same four files fail
+Prettier. No application, profile, ADR or release boundary changed.
+S5 leaves the first 128 passages as the selected search limit. Exhaustive
+review, unindexed access and persistent activity recovery remain deferred.
