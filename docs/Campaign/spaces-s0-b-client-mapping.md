@@ -64,3 +64,32 @@ Inspected test sources, without executing them:
 - Scout · [Library](../../mobile/scout-ios/Tests/ScoutTests/ScoutLibraryTests.swift), [reader](../../mobile/scout-ios/Tests/ScoutTests/ScoutDocumentReaderTests.swift) and freeze-only `mobile/scout-ios/Tests/ScoutTests/ScoutDockNavigationTests.swift`. Inspect freeze-only paths with `git show 15e3732dd17ed7009744575249e0cc386a6132f7:<path>`.
 
 These tests cover existing components and policies only. The proposed focused journey, integrated renderer, active-session continuity and absence of cognitive side effects still need proof.
+
+## WebUI convergence evidence · 2026-12-14
+
+The HOLD statements above record the original S0 inspection. The Spaces
+and Structured Content branches share Q4 (`375fb151e`). S3-B reconciles
+the S2 tip (`708e81327`) with the Q5B tip (`7aa1082f4`).
+
+- **S1 and S2.** The [browser regression](../../frontend/src/e2e/structuredDocument.mjs)
+  exercised the Library, Inspector and private focused activity with original
+  and independently restored v12 content. Desktop and narrow visits preserved
+  canonical nested and record identities, keyboard return and the Library
+  filter. The registered session retained its unsent draft. Retired reads
+  and downloads did not take over subsequent visits. The browser verified
+  the PDF bytes and occurrence name and kept an excluded file unavailable.
+- **Proof scope.** This development fixture used real Guardian media and
+  Project routes with a development credential and an in-memory SessionSpine.
+  The focused interaction issued only reads. It did not exercise authenticated
+  chat or durable draft recovery.
+- **Q5A and Q5B.** A separate [authenticated trial](../../tests/services/test_structured_content_deployed_runtime.py)
+  used the internal qualification profile, controlled Notion and model
+  transports, real workers, PostgreSQL, Redis and Chroma. The Inspector
+  changed one document's durable Project permission. Ordinary Project chat
+  included bounded evidence after indexing and source disconnection, then
+  excluded it after withdrawal. The focused renderer shares that control.
+  Its record-specific selection is covered by a component test.
+
+A focused visit does not bind a document to a completion. Request-bound
+invocation is still missing. Access to unindexed content for a single turn
+is deferred. No Scout, GD-04, public deployment or release approval follows.

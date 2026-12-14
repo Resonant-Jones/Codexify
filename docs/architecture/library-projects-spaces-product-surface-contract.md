@@ -2,7 +2,7 @@
 
 > Classification: architecture contract / product-surface ontology  
 > Status: user-approved product direction; runtime implementation remains unproven  
-> Last updated: 2026-12-12 — Private focused interaction within Spaces
+> Last updated: 2026-12-14 — Focused structured reading and explicit Guardian access
 
 ## Purpose
 
@@ -226,6 +226,28 @@ Opening a resource privately creates no Space record, Room, participant relation
 Guardian may appear alongside the resource through existing governed interaction mechanisms. Viewing the resource does not authorize indexing, retrieval, or inclusion in model context. Cognitive use requires separate, explicit selection and Guardian authorization. Guardian retains authority over the conversation, retrieval, and execution. Spaces adds no separate conversation runtime, assistant state, retrieval policy, or execution authority.
 
 Native document and database presentation is the initial design target. Displaying a database does not create Space Data. Other content and interaction types remain future possibilities without implementation commitments. This contract makes no claim of runtime or release support.
+
+### WebUI evidence · 2026-12-14
+
+S1 (`80fc4bbe7`) opens an eligible structured Library document in a private
+focused activity. The Library stays mounted. Returning restores the originating
+filter and keyboard focus. A change of account, endpoint or discovery scope
+invalidates the activity. Browser history carries a presentation marker only.
+
+S2 (`708e81327`) keeps page, database and record visits in that activity.
+Back restores the activating link and its position. A record opens its existing
+native page. Guardian resolves relationships within the verified snapshot.
+The client rechecks the scoped Library origin and, for a thread, requires the
+current page and attachment owner to remain listed there. An unavailable
+occurrence stays unavailable. Retired reads cannot replace the active view or
+start a late download.
+
+The [shared renderer](../../frontend/src/features/workspace/components/StructuredDocument.tsx)
+can display the [explicit Project control](./structured-content-contract.md#q5b-explicit-guardian-access)
+when Guardian advertises it. Reading, opening links, downloading and returning
+leave permission unchanged. Only deliberate selection changes durable access.
+Neither a visit nor that permission selects a source for a particular completion.
+Focused Ask Guardian remains unimplemented.
 
 ## Space contract
 

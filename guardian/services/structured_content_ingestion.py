@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from guardian.connections.notion import (
     credentials,
     normalization,
 )
+from guardian.connections.notion.service import NotionClient
 from guardian.core.storage import (
     StorageError,
     create_import_staging_storage_from_env,
@@ -113,11 +115,115 @@ def _selection_payload(selection: NotionSelection) -> dict[str, Any]:
     }
 
 
+def notion_import_available(request):
+    """Profile posture only. The accepting request still checks current authority."""
+    try:
+        _require_operation(request)
+    except PermissionError:
+        return False
+    return True
+
+
+def _source_namespace(connection):
+    # Stable across routine refresh. Do not disclose the internal grant witness.
+    return (
+        "notion:"
+        + hashlib.sha256(
+            ("import:" + connection.continuity_fingerprint()).encode()
+        ).hexdigest()
+    )
+
+
+def discover_import_roots(request, db, query, cursor, limit):
+    _require_operation(request)
+    owner = store.authenticated_owner(request)
+    connection = credentials.AcquisitionConnection(db, owner)
+    result = NotionClient(connection.token()).search(
+        query=query, cursor=cursor, limit=min(limit, 25), for_import=True
+    )
+    with db.get_session() as session:
+        connection.require_current(session)
+    return {**result, "source": _source_namespace(connection)}
+
+
+@dataclass(frozen=True)
+class DiscoveryPage:
+    query: str
+    cursor: str | None
+
+
+def notion_import_status(request, db, job_id=None):
+    """Bounded owner readback, including after disconnect. Never return staging."""
+    from guardian.services.structured_content_view import title
+
+    owner = store.authenticated_owner(request)
+    with db.get_session() as session:
+        jobs = session.query(db_models.OpenAIAccountImportJob).filter_by(
+            user_id=owner, source_system="notion"
+        )
+        if job_id is not None:
+            jobs = jobs.filter_by(id=job_id)
+        job = jobs.order_by(db_models.OpenAIAccountImportJob.created_at.desc()).first()
+        if job is None:
+            if job_id is None:
+                return None
+            raise PermissionError("Import unavailable")
+        intent = job.checkpoint["structured_content"]
+        selection = intent["selection"]
+        project_id = selection["project_id"]
+        result = {
+            "job_id": job.id,
+            "status": job.status,
+            "project_id": project_id,
+            "cancel_requested": intent.get("cancel_requested") is True,
+            "documents": [],
+        }
+        publication = intent.get("publication")
+        if not publication:
+            return result
+        result.update(
+            {
+                key: publication[key]
+                for key in (
+                    "document_count",
+                    "traversal_complete",
+                    "normalization_complete",
+                    "custody_complete",
+                    "attachment_counts",
+                )
+            }
+        )
+        mapping = db_models.StructuredDocumentMapping
+        roots = [root["object_id"] for root in selection["roots"]][:25]
+        ids = dict(
+            session.query(mapping.source_id, mapping.document_id)
+            .filter_by(
+                user_id=owner,
+                project_id=project_id,
+                snapshot_id=publication["snapshot_id"],
+            )
+            .filter(mapping.source_id.in_(roots))
+            .all()
+        )
+
+    for source in roots:
+        if source not in ids:
+            continue
+        try:
+            body = store.read_document(request, db, ids[source])
+        except (PermissionError, ValueError, OSError, StorageError):
+            continue
+        result["documents"].append({"id": ids[source], "title": title(body)})
+    return result
+
+
 def admit_notion_structured_import(
     request: Request,
     db: Any,
     selection: NotionSelection,
     admission_key: str,
+    *,
+    discovery: DiscoveryPage | None = None,
 ) -> dict[str, Any]:
     """Persist one explicit selection on the existing durable import job."""
     store.validate_admission_key(admission_key)
@@ -125,6 +231,30 @@ def admit_notion_structured_import(
     connection = credentials.AcquisitionConnection(db, owner)
     connection.token()
     connection_fingerprint = connection.continuity_fingerprint()
+    known = None
+    if discovery is not None:
+        if selection.namespace != _source_namespace(connection):
+            raise PermissionError("Connection changed since discovery")
+        # Replay is a local identity check. Only a new submission needs
+        # a fresh bounded discovery page. Hold no SQL locks over HTTP.
+        with db.get_session() as session:
+            known = (
+                session.query(db_models.OpenAIAccountImportJob.id)
+                .filter_by(user_id=owner, structured_admission_key=admission_key)
+                .first()
+            )
+        if not known:
+            page = NotionClient(connection.token()).search(
+                query=discovery.query,
+                cursor=discovery.cursor,
+                limit=25,
+                for_import=True,
+            )
+            allowed = {(item["kind"], item["object_id"]) for item in page["results"]}
+            if any(
+                (root.kind, root.object_id) not in allowed for root in selection.roots
+            ):
+                raise PermissionError("Selection unavailable")
     selection_payload = _selection_payload(selection)
     checkpoint = {
         "structured_content": {
@@ -135,6 +265,7 @@ def admit_notion_structured_import(
         }
     }
     with db.get_session() as session:
+        connection.require_current(session)
         existing = (
             session.query(db_models.OpenAIAccountImportJob)
             .filter_by(user_id=owner, structured_admission_key=admission_key)
@@ -148,6 +279,8 @@ def admit_notion_structured_import(
             ):
                 raise ValueError("Structured import admission key conflict")
             return {"job_id": existing.id, "status": existing.status, "replayed": True}
+        if known is not None:
+            raise PermissionError("Previous admission is no longer available")
         store.require_project(session, owner, selection.project_id, lock=True)
         job_id = str(uuid4())
         job = db_models.OpenAIAccountImportJob(
@@ -157,6 +290,7 @@ def admit_notion_structured_import(
             structured_admission_key=admission_key,
             status=AccountImportStatus.QUEUED.value,
             staging_locator=f"structured-imports/{job_id}",
+            queued_at=datetime.now(timezone.utc),
             total_file_count=0,
             total_byte_count=0,
             staged_manifest=[],

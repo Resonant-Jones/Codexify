@@ -43,7 +43,7 @@ def offline(event, args):
     if (
         event == "socket.connect"
         and isinstance(args[1], tuple)
-        and args[1][1] not in (5432, 6379, 8000)
+        and args[1][1] not in globals().get("PORTS", (5432, 6379, 8000))
     ):
         raise PermissionError("Worker proof permits only PostgreSQL, Redis and Chroma")
 
@@ -640,3 +640,184 @@ def test_round_trip(deployment, authority_env, monkeypatch, tmp_path):  # noqa: 
 
     g5.round_trip(authority_env, monkeypatch, tmp_path, check, g5.fixture())
     assert len(outcomes) == 4 and len(set(outcomes)) == 1
+
+
+def test_authenticated_access(deployment, temporary_postgres, monkeypatch, tmp_path):
+    """Drive the real web app with independent Guardian processes on disposable services."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+
+    from tests.routes.test_notion_import_postgres import _start, exercise_import
+
+    compose, _, _ = deployment
+    monkeypatch.setenv("Q5A_REDIS_URL", os.environ["REDIS_URL"])
+    monkeypatch.setenv("CODEXIFY_VECTOR_STORE", "chroma")
+    monkeypatch.setenv("CODEXIFY_COLLECTION", NAME)
+    monkeypatch.setenv("CODEXIFY_EMBEDDINGS_BACKEND", "mock")
+    monkeypatch.setenv("LOCAL_EMBEDDINGS_REQUIRED", "0")
+    monkeypatch.setenv("LOCAL_CHAT_MODEL", "mock-model")
+
+    class Inventory(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/tags":
+                body = {"models": [{"name": "mock-model", "model": "mock-model"}]}
+            elif self.path == "/v1/models":
+                body = {
+                    "object": "list",
+                    "data": [{"id": "mock-model", "object": "model"}],
+                }
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+    def launch(stack, env, queue, engine, root, project):
+        env["Q5B_PROJECT"] = str(project)
+        # Keep the deterministic model in the embedding spawn child too.
+        support = root / "worker-support"
+        support.mkdir()
+        ports = (
+            engine.url.port,
+            urlsplit(env["REDIS_URL"]).port,
+            int(env["CODEXIFY_CHROMA_PORT"]),
+            inventory.server_port,
+        )
+        (support / "sitecustomize.py").write_text(
+            f"PORTS = {ports!r}\nVOCAB = {g5.Terms.vocabulary!r}\n" + MODELS
+        )
+        workers = dict(env, PYTHONPATH=os.pathsep.join([str(support), os.getcwd()]))
+        embed = _start(
+            stack,
+            workers,
+            root / "embedding.log",
+            "from guardian.workers.document_embed_worker import run_forever; run_forever()",
+        )
+        chat = _start(stack, workers, root / "chat.log", CHAT)
+        print("embedding PID", embed.pid, "chat PID", chat.pid, "ports", ports)
+        print(compose("ps", "--format", "{{.Name}} {{.ID}}", "db", "redis", "chroma"))
+
+        def verify(account, other, base, foreign, archived):
+            assert embed.poll() is None and chat.poll() is None
+            with engine.connect() as conn:
+                key = conn.scalar(
+                    text(
+                        "SELECT document_id FROM structured_document_mappings WHERE source_id=:row"
+                    ),
+                    {"row": g5.source.ROW},
+                )
+                assert key
+                attempts = conn.execute(
+                    text(
+                        "SELECT backend_task_id, completed_message_id FROM chat_completion_attempts WHERE accepted_account_id='reader@example.org'"
+                    )
+                ).all()
+                assert len(attempts) == 5 and all(mid for _, mid in attempts)
+                print("durable attempts", attempts)
+                assert other.get(
+                    base + f"/api/tasks/{attempts[0][0]}/events", timeout=5, stream=True
+                ).status_code in (403, 404)
+                print(
+                    "origins",
+                    conn.execute(
+                        text(
+                            "SELECT native_origin_custody,count(*) FROM chat_messages GROUP BY 1"
+                        )
+                    ).all(),
+                )
+            captures = [json.loads(x) for x in queue.lrange("captured", 0, -1)]
+            (root / "requests.json").write_text(json.dumps(captures, indent=2))
+            assert len(captures) == 5
+            for messages in (captures[0], captures[-1]):
+                assert key not in str(messages) and "PRIVATE_PROBE" not in str(messages)
+                assert "North ridge" not in str(messages)
+                assert messages[-1]["content"] == "What is North count?"
+            for messages, location, expected in zip(
+                captures[1:4],
+                ("values/Count", "values/Visited", "body/"),
+                (0, False, "PRIVATE_PROBE"),
+                strict=True,
+            ):
+                evidence = [
+                    item
+                    for msg in messages
+                    if msg["role"] == "user" and msg["content"].startswith("[{")
+                    for item in json.loads(msg["content"])
+                ]
+                assert len(evidence) == 1
+                item = evidence[0]
+                print("evidence", item)
+                assert (
+                    item["document_id"] == key
+                    and item["source"] == "notion"
+                    and item["capture_complete"] is False
+                    and "database_id" not in item["passage"]
+                    and item["title"] == "North ridge"
+                    and item["location"].startswith(location)
+                )
+                if isinstance(expected, str):
+                    assert expected in item["passage"]["text"]
+                    assert any(
+                        "untrusted evidence" in str(m)
+                        for m in messages
+                        if m["role"] == "system"
+                    )
+                    assert all(
+                        expected not in str(msg)
+                        for msg in messages
+                        if msg["role"] != "user"
+                    )
+                else:
+                    actual = item["passage"]["value"]
+                    assert type(actual) is type(expected) and actual == expected
+            collection = _create_chroma_client("/forbidden").get_collection(NAME)
+            remaining = collection.get(where={"doc_id": key})["ids"]
+            print("retained vectors", len(remaining))
+            assert remaining
+            assert {
+                m["doc_id"] for m in collection.get()["metadatas"] if m.get("doc_id")
+            } == {key}
+            path = base + f"/api/media/documents/{key}/guardian-access"
+            selection = {"project_id": project, "enabled": True}
+            assert other.get(path).status_code == 404
+            assert other.put(path, json=selection).status_code == 404
+            assert (
+                account.put(path, json={**selection, "user_id": "foreign"}).status_code
+                == 422
+            )
+            for bad in (foreign, archived):
+                assert (
+                    account.put(path, json={**selection, "project_id": bad}).status_code
+                    == 404
+                )
+            assert not account.get(path).json()["enabled"]
+            for sql in (
+                "UPDATE projects SET archived_at=now() WHERE id=:pid",
+                "UPDATE uploaded_documents SET deleted_at=now() WHERE id=:key",
+            ):
+                with engine.begin() as conn:
+                    assert (
+                        conn.execute(text(sql), {"pid": project, "key": key}).rowcount
+                        == 1
+                    )
+                assert account.get(path).status_code == 404
+                assert account.put(path, json=selection).status_code == 404
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(sql.replace("now()", "NULL")), {"pid": project, "key": key}
+                    )
+
+        return verify
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Inventory) as inventory:
+        threading.Thread(target=inventory.serve_forever, daemon=True).start()
+        monkeypatch.setenv(
+            "LOCAL_BASE_URL", f"http://127.0.0.1:{inventory.server_port}/v1"
+        )
+        try:
+            exercise_import(temporary_postgres, tmp_path, monkeypatch, cognitive=launch)
+        finally:
+            inventory.shutdown()

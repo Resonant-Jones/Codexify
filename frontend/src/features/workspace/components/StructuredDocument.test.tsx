@@ -9,7 +9,7 @@ import WorkspaceInspectorPanel from "./WorkspaceInspectorPanel";
 
 const run = (text: string) => ({ text, marks: [] });
 const block = (kind: string, text: string) => ({ kind, runs: [run(text)], children: [] });
-function inspect(extra: object) {
+function inspect(extra: object, access?: (init: RequestInit) => Response) {
   const view = {
     id: "root",
     title: "Journal",
@@ -21,7 +21,12 @@ function inspect(extra: object) {
     page_size: 25,
     ...extra,
   };
-  const fetch = vi.fn(async () => new Response(JSON.stringify(view)));
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (access && url.endsWith("/guardian-access")) return access(init);
+    return new Response(JSON.stringify(view), {
+      headers: access ? { "X-Guardian-Document-Access": "available" } : {},
+    });
+  });
   vi.stubGlobal("fetch", fetch);
   render(
     <WorkspaceInspectorPanel
@@ -156,4 +161,97 @@ it("lets the focused host contain child activation without changing workspace se
   } finally {
     window.removeEventListener(WORKSPACE_OPEN_EVENT, listener);
   }
+});
+
+it("keeps reading, explicit Project access and index state distinct", async () => {
+  const writes: object[] = [];
+  function response(enabled: boolean, embedding_status: string) {
+    return Response.json({
+      document_id: "root",
+      project_name: "Fieldwork",
+      project_id: 7,
+      enabled,
+      embedding_status,
+    });
+  }
+  inspect({}, (init) => {
+    if (init.method !== "PUT") return response(false, "ready");
+    writes.push(JSON.parse(String(init.body)));
+    if (writes.length === 1) return response(true, "failed");
+    return response(writes.length === 2, "ready");
+  });
+  const toggle = await screen.findByRole("checkbox", {
+    name: "Available to Guardian in Fieldwork",
+  });
+  expect(toggle).not.toBeChecked();
+  expect(screen.queryByText("Index ready")).toBeNull();
+  expect(writes).toHaveLength(0);
+  fireEvent.click(toggle);
+  expect(await screen.findByText("Indexing failed")).toBeVisible();
+  expect(toggle).toBeChecked();
+  fireEvent.click(screen.getByText("Retry indexing"));
+  expect(await screen.findByText("Index ready")).toBeVisible();
+  fireEvent.click(toggle);
+  expect(await screen.findByText(/Reading only/)).toBeVisible();
+  expect(toggle).not.toBeChecked();
+  expect(writes).toEqual([true, true, false].map((enabled) => ({ project_id: 7, enabled })));
+});
+
+it("does not claim withdrawal or readiness when the server cannot confirm access", async () => {
+  inspect({}, () => new Response(null, { status: 503 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm Guardian access");
+  expect(screen.getByRole("heading", { name: "Journal" })).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("keeps focused navigation read-only and limits explicit access to the displayed record", async () => {
+  const page = { id: "record", title: "North" };
+  const writes: object[] = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const id = url.includes("/record/") ? page.id : "database";
+    if (url.endsWith("/guardian-access")) {
+      const selection = init.method === "PUT" && JSON.parse(String(init.body));
+      if (selection) writes.push({ id, ...selection });
+      return Response.json({
+        document_id: id,
+        project_id: 7,
+        project_name: "Fieldwork",
+        enabled: Boolean(selection && selection.enabled),
+        embedding_status: "pending",
+      });
+    }
+    const database = id === "database";
+    return Response.json(
+      {
+        id,
+        title: database ? "Survey" : page.title,
+        provider: "Archive",
+        kind: database ? "database" : "page",
+        blocks: [],
+        tables: database ? [{ columns: [], records: [{ page, cells: [] }], total: 1 }] : [],
+        page_size: 25,
+      },
+      { headers: { "X-Guardian-Document-Access": "available" } }
+    );
+  });
+  vi.stubGlobal("fetch", fetch);
+  const onNavigate = vi.fn();
+  const verifyOrigin = vi.fn(async () => true);
+  const host = { onNavigate, verifyOrigin };
+  const { rerender } = render(<StructuredDocument id="database" {...host} />);
+  expect(await screen.findByText(/Reading only/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: page.title }));
+  expect(onNavigate).toHaveBeenCalledWith(page, 0, expect.any(HTMLButtonElement));
+  rerender(<StructuredDocument id={page.id} {...host} />);
+  expect(await screen.findByRole("heading", { name: page.title })).toBeVisible();
+  expect(await screen.findByText(/Reading only/)).toBeVisible();
+  expect(screen.queryByText("Indexing pending")).toBeNull();
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(await screen.findByText("Indexing pending")).toBeVisible();
+  expect(writes).toEqual([{ id: page.id, project_id: 7, enabled: true }]);
+  rerender(<StructuredDocument id="database" {...host} />);
+  expect(await screen.findByText(/Reading only/)).toBeVisible();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(writes).toHaveLength(1);
 });

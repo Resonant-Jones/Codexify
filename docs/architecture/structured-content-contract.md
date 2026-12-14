@@ -66,6 +66,52 @@ A source may expose a formula expression but withhold the computed value. That y
 
 ## Import lifecycle and proof of completion
 
+### Q5A authenticated snapshot admission
+
+On the [internal qualification profile](./config-and-ops.md#structured-content-qualification),
+the signed-in user opens Settings → Connectors → Notion, selects pages or
+entire databases, and chooses an active destination Project. The action includes containment
+descendants, record pages and eligible files. Links do not extend traversal.
+The existing `GET /api/knowledge/notion/search` requires `for_import=true`
+on this profile and offers up to 25 roots on one search page. Other profiles
+retain their existing search posture and cannot use import discovery. A data
+source identifies its database only through an explicit parent ID. Moving
+to another search page requires clearing the current selection.
+
+`POST /api/imports/notion` takes the selected kinds and IDs, Project ID,
+discovery query and cursor, opaque logical source and a UUID admission key.
+Guardian resolves the owner from the request, checks the mounted knowledge
+operation, current Connection and Project, and verifies a new selection
+against a fresh bounded search. Search text and cursor stay out of durable
+intent. Reusing a key for the same selection returns its job. Conflicting
+reuse fails. A queued job can be redelivered through the existing account
+import queue. HTTP 202 acknowledges admission only. These account actions
+are excluded from the OpenAPI tool surface. Trusted worker dispatch stays
+internal under ADR-112.
+
+`GET /api/imports/notion` supplies eligible Projects and the latest owner job.
+With `job_id` it reads that owner's specific job. Published root links require
+current document access. The Inspector and Library read the same native IDs,
+including after disconnect. Status keeps traversal, normalization and custody
+evidence separate. `POST /api/imports/notion/{job_id}/cancel` records a request
+on a queued or running job. The UI shows cancellation pending until terminal
+failure with the cancellation flag, displayed as Cancelled. No new lifecycle
+token, staging access, sync or cognitive selection follows from admission.
+
+The [Q5A browser test](../../tests/routes/test_notion_import_postgres.py)
+originally used version 1 of `v1-structured-content-qualification-web` in Guardian and
+the account-import worker. Chromium used the login form with an account
+whose Connection was configured through the authenticated setup API.
+Controlled Notion HTTP, PostgreSQL 15.19 and Redis 7.4.12 exercised a
+cancelled job and a separate page and database import. The worker published
+five documents with capture and custody warnings. All five Project cognitive
+links remained disabled. Inspector and Library read the same native page ID
+before and after disconnection without subsequent provider requests.
+
+This supersedes the disposable-manifest demonstration for Q5A only.
+ADR-069 keeps the shipped profiles unchanged. No production origin, live
+provider, packaging, later qualification gate or release approval follows.
+
 ### G2.4a governed acquisition boundary
 
 The existing account-import worker dispatches an explicitly admitted Notion acquisition through the internal Command Bus operation `internal::guardian.structured_import.acquire`. It is visible only in the trusted worker manifest and requires an ephemeral in-process worker context; it is not exposed by an HTTP route or as general Connection access. Durable intent contains the authenticated owner, destination Project, logical source, exact selected resource IDs, operation posture, Connection continuity binding, cancellation flag and fenced attempt generation. The Command Bus request carries only the durable job ID and current attempt generation. Guardian reloads and validates that binding, current Project and Connection state, exact selection and execution fence before dispatch and before each remote request. Routine authorized credential refresh preserves Connection continuity. Current durable authorization, not the queue payload or historical receipt, governs resumed work.
@@ -147,6 +193,67 @@ uses the governed scripted import and a clean v12 restore. Set
 `frontend/src/e2e/structuredDocument.mjs` against both instances. The Vite
 test entry mounts AppShell with the local media and Project routers. This
 proof scope excludes production login, live providers and public import.
+
+### Q5B explicit Guardian access
+
+The [internal qualification profile](./config-and-ops.md#structured-content-qualification)
+exposes **Available to Guardian** in the native structured document Inspector.
+The existing read response advertises the control with
+`X-Guardian-Document-Access: available`. Only the authenticated access endpoint
+can report or change permission. Import and reading leave the link unchanged.
+
+- `GET /api/media/documents/{document_id}/guardian-access` returns the current
+  document ID, Project ID and name, link `enabled` flag and `embedding_status`.
+- `PUT` on that path accepts only `project_id` and a boolean `enabled`.
+  Guardian resolves the account from the current session and requires the
+  matching live uploaded document, structured mapping, active owned Project
+  and existing typed link. Selection calls the existing `request_index` for
+  that one ID. No parent, child, reference or sibling gains access.
+- Pending, processing and failed documents remain ineligible. The Inspector
+  shows the recorded index status separately and permits explicit retry for
+  pending or failed work. A queue error can follow a committed selection.
+  Recheck the state before retrying. Ready describes the derived index and
+  cannot guarantee service availability or inclusion in a particular answer.
+- Withdrawal disables that Project link without deleting the document,
+  changing historical evidence or depending on vector deletion. Current
+  scope and body checks still apply at ranking and completion assembly.
+  Previously delivered messages are outside this prospective control.
+
+The [authenticated browser trial](../../tests/services/test_structured_content_deployed_runtime.py)
+used five fresh Project threads. Only the selected record was indexed. After
+Notion disconnection, the controlled model received its canonical document ID,
+source, incomplete capture flag, numeric zero and boolean false in the relevant
+requests. Instruction-like text appeared only as untrusted user evidence.
+The same question excluded the record before selection and after withdrawal
+with eight vectors still present. The Library still opened the record.
+Five native user messages and five assistant results carried protected origin
+evidence. This trial does not qualify restoration after a conversation or
+live model behavior.
+
+### Spaces and durable access · 2026-12-14
+
+The Inspector and [private focused activity](./library-projects-spaces-product-surface-contract.md#private-focused-interaction-within-spaces)
+use the same structured renderer. With the internal qualification profile's
+access header, the control reads the current document's permission. Its state
+belongs to that document. Following a record link does not carry the database's
+permission into the record. A disabled link can already have a pending index
+status. Present that combination as reading only. Even an enabled pending link
+does not establish that a worker has started.
+
+S3-B combined S2 with Q5A-R1 (`282c22458`) and Q5B (`7aa1082f4`). In the
+[authenticated deployment test](../../tests/services/test_structured_content_deployed_runtime.py),
+version 2 of `v1-structured-content-qualification-web` admitted a scripted
+Notion import. The Inspector enabled one record. Independent import, embedding
+and chat workers used Redis, PostgreSQL, canonical media and a single Chroma
+server. Five controlled model requests reproduced the Q5B checks above,
+including exclusion after withdrawal with eight retained vectors. The trial
+used ordinary Project chat. It did not exercise a focused request selector.
+
+The [renderer test](../../frontend/src/features/workspace/components/StructuredDocument.test.tsx)
+checks the control across a focused record visit with fixture responses.
+A specific document's inclusion in one completion still requires a governed
+invocation. Single-turn access to unindexed material remains deferred.
+No public profile, live provider, packaged runtime or release is qualified here.
 
 ### G5 Project document recall
 

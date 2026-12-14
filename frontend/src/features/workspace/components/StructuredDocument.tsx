@@ -5,6 +5,8 @@ import { openExternalUrl } from "@/lib/runtimeConfig";
 import { requestWorkspaceOpen } from "../state/useWorkspaceState";
 import {
   loadView,
+  documentAccess,
+  type DocumentAccess,
   loadAttachment,
   STRUCTURED_MIME,
   type Target,
@@ -401,6 +403,89 @@ function openDocument(target: Target) {
     targetView: "documents",
   });
 }
+function GuardianAccess({ id }: { id: string }) {
+  const [state, setState] = useState<DocumentAccess>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const current = useRef<AbortController | undefined>(undefined);
+  const update = React.useCallback(
+    async (selection?: Pick<DocumentAccess, "project_id" | "enabled">) => {
+      current.current?.abort();
+      const controller = new AbortController();
+      current.current = controller;
+      setBusy(Boolean(selection));
+      setFailed(false);
+      try {
+        const next = await documentAccess(id, controller.signal, selection);
+        if (!controller.signal.aborted) setState(next);
+      } catch {
+        if (!controller.signal.aborted) {
+          setState(undefined);
+          setFailed(true);
+        }
+      } finally {
+        if (!controller.signal.aborted) setBusy(false);
+      }
+    },
+    [id]
+  );
+  useEffect(() => {
+    void update();
+    return () => current.current?.abort();
+  }, [update, refresh]);
+  const waiting = state?.enabled && ["pending", "processing"].includes(state.embedding_status);
+  useEffect(() => {
+    if (!waiting || busy) return;
+    const timer = setTimeout(() => setRefresh((n) => n + 1), 3000);
+    return () => clearTimeout(timer);
+  }, [waiting, busy, state]);
+  if (!state)
+    return failed ? (
+      <p role="alert">
+        Could not confirm Guardian access.{" "}
+        <button onClick={() => setRefresh((n) => n + 1)}>Check again</button>
+      </p>
+    ) : (
+      <p role="status">Checking Guardian access…</p>
+    );
+  const change = (enabled: boolean) => void update({ enabled, project_id: state.project_id });
+  const status = {
+    pending: "Indexing pending",
+    processing: "Indexing in progress",
+    ready: "Index ready",
+    failed: "Indexing failed",
+  };
+  return (
+    <aside aria-label="Guardian access">
+      <label>
+        <input
+          type="checkbox"
+          checked={state.enabled}
+          disabled={busy}
+          onChange={(e) => change(e.currentTarget.checked)}
+        />{" "}
+        Available to Guardian in <strong>{state.project_name}</strong>
+      </label>
+      <div role="status">
+        {busy
+          ? "Saving…"
+          : !state.enabled
+            ? "Reading only. Guardian cannot recall this document."
+            : status[state.embedding_status]}
+      </div>
+      <small>Applies only to this document. You can still read it when access is off.</small>
+      {state.enabled && ["pending", "failed"].includes(state.embedding_status) && (
+        <div>
+          <button disabled={busy} onClick={() => change(true)}>
+            Retry indexing
+          </button>
+        </div>
+      )}
+    </aside>
+  );
+}
+
 export default function StructuredDocument({
   id,
   onNavigate,
@@ -493,6 +578,7 @@ export default function StructuredDocument({
           <h1 ref={heading} tabIndex={-1}>
             {view.title}
           </h1>
+          {view.accessControl && <GuardianAccess key={id} id={id} />}
           <details className="sd-note">
             <summary>
               Imported from {view.provider.charAt(0).toUpperCase() + view.provider.slice(1)}
