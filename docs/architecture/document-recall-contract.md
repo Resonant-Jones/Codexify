@@ -102,6 +102,32 @@ No failed selection substitutes an ordinary answer. Prior delivered content
 cannot be recalled. This behavior adds no full coverage receipt, Project
 memory ceiling activation or unindexed access grant.
 
+### Focused handoff · S3-D
+
+The focused action stages intent in memory for the invoking account, runtime
+configuration, Project, thread, session tab and visit. Leaving the conversation,
+changing ownership or removing the choice retires it. AppShell hands the
+owning SessionSpine back to the existing conversation. Neither the tab draft
+nor the authored text carries a serialized document. The action rechecks
+access on review, window focus and send. Guardian independently enforces
+admission and final eligibility.
+
+Use a plain question in Project mode with the local provider. Other modes,
+commands and uploads require clearing the choice or changing the incompatible
+setting explicitly. The composer posts the authored turn once and passes its
+positive message receipt with the sole selected UUID, even without thinking
+effort. An unconfirmed receipt cannot trigger a completion. The choice is
+consumed for this submission. A rejected or cancelled attempt never falls
+back to an ordinary answer. Check the saved conversation before a new send.
+
+A matching authenticated task receipt can identify the admitted location
+for the selected document. A saved reply alone cannot establish evidence
+use. The client allows a brief interval for provenance after transcript
+completion and retires the listener on replacement. Attribution is transient,
+not a new persisted citation. Admission failure, disclosure restrictions,
+insufficient overlap within budget and loss during revalidation are distinct
+from successful use. A disconnected stream may leave attribution unconfirmed.
+
 ## Bounded execution
 
 Each request begins from the effective policy resolved by the existing backend control plane. Widening remains inside authorization and is visible through existing posture mechanisms. Depth may select a larger or smaller budget envelope; graph use follows the existing allowance. Per-request limits may bound retrieval rounds, candidate passages, semantic hits, document reads, graph expansions, rerank work, context/evidence tokens, wall-clock time, and provider cost or expenditure. These limits bound execution, not Project membership. This contract sets no universal numeric defaults; later measurement must justify them.

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -121,7 +122,7 @@ def test_g5_round_trip(authority_env, monkeypatch, tmp_path):  # noqa: F811
 
     def check(mp, db, storage, engine, label):
         with mp.context() as patch:
-            compared.append(exercise(patch, db, engine, request))
+            compared.append(exercise(patch, db, engine, request, storage, label))
 
     # Observe the real, verified private stage immediately before publication.
     publish = retrieval.store.publish_staged_worker_import
@@ -148,7 +149,7 @@ def test_g5_round_trip(authority_env, monkeypatch, tmp_path):  # noqa: F811
     assert len(compared) == 2 and compared[0] == compared[1]
 
 
-def exercise(patch, db, engine, request):
+def exercise(patch, db, engine, request, storage, label):
     pg = PgDB(engine.url.render_as_string(hide_password=False))
     thread = pg.create_chat_thread("a", "Reading", project_id=1)["id"]
     with db.get_session() as session:
@@ -379,6 +380,31 @@ def exercise(patch, db, engine, request):
             key=key,
             value=value,
         )
+
+    if output := os.environ.get("G4_BROWSER_OUTPUT"):
+        from fastapi import FastAPI
+
+        from guardian.routes import media, projects
+        from tests.routes.test_structured_document_view_postgres import browser
+
+        # A separate development browser per installation. The browser
+        # resolves the target from the local Library and verified page links.
+        with patch.context() as ui:
+            app = FastAPI()
+            app.state.structured_access = True
+            app.include_router(media.router, prefix="/api/media")
+            app.include_router(media.access_router, prefix="/api/media")
+            app.include_router(projects.api_router)
+            app.include_router(projects.router)
+            ui.setattr(projects, "chatlog_db", pg)
+            ui.setattr(media, "_get_db", lambda: db)
+            ui.setattr(media, "storage", storage)
+            ui.setenv("S3D_PROJECTION", "1")
+            folder = Path(output) / ("selection-" + label)
+            browser(app, folder)
+            chosen = json.loads((folder / "selection.json").read_text())
+            assert chosen["id"] == north and chosen["projectId"] == 1
+            north = chosen["id"]
 
     # Reuse the very same restored canonical identity, admitted separately
     # on each installation. No copied vector state or imported grant.

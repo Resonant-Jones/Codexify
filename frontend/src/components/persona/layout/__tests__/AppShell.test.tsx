@@ -213,6 +213,7 @@ vi.mock("@/api/codex", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  fetchChatThread: vi.fn(),
   buildChatThreadsPath: () => "/api/chat/threads",
   buildAuthenticatedFetchInit: (init: RequestInit = {}) => init,
   default: {
@@ -816,6 +817,114 @@ describe("AppShell logo wordmark color contract", () => {
       if (original) mockApi.get.mockImplementation(original);
     }
   });
+
+  it.each(["account", "logout", "endpoint", "dismiss"])(
+    "ignores a late handoff on %s",
+    async (change) => {
+      setAuthenticatedAuthState();
+      setRoutePath("/chat/42");
+      const original = mockApi.get.getMockImplementation();
+      const { fetchChatThread } = await import("@/lib/api");
+      let finish!: () => void;
+      vi.mocked(fetchChatThread).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({ thread: { id: 42, project_id: 7 } } as Awaited<
+                ReturnType<typeof fetchChatThread>
+              >);
+          })
+      );
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          url.endsWith("/guardian-access")
+            ? Response.json({
+                document_id: "root",
+                project_id: 7,
+                project_name: "General",
+                enabled: true,
+                embedding_status: "ready",
+              })
+            : Response.json(
+                {
+                  id: "root",
+                  title: "Journal",
+                  kind: "page",
+                  blocks: [],
+                  tables: [],
+                  provider: "Archive",
+                },
+                { headers: { "X-Guardian-Document-Access": "available" } }
+              )
+        )
+      );
+      mockApi.get.mockImplementation(async (path: string) => {
+        if (path === "/api/projects") return { data: [{ id: 7, name: "General" }] };
+        return {
+          data: {
+            count: 1,
+            documents: [
+              {
+                id: "root",
+                artifact_type: "uploaded",
+                mime_type: STRUCTURED_MIME,
+                title: "Journal",
+              },
+            ],
+          },
+        };
+      });
+      try {
+        const { rerender } = render(<AppShell />);
+        await screen.findByTestId("guardian-chat-with-sidebar-mock");
+        const shell = guardianShellPropsSpy.mock.calls.at(-1)?.[0];
+        shell.conversationOrigin.current = {
+          spine: { getActiveTabId: () => "one", getActiveTab: () => ({ threadId: "42" }) },
+          threadId: 42,
+          tabId: "one",
+          projectId: 7,
+          title: "Fieldwork",
+        };
+        act(() => shell.onNavigateApplicationView("library"));
+        fireEvent.click(await screen.findByRole("button", { name: "Open in Spaces" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Ask Guardian" }));
+        await waitFor(() => expect(finish).toBeDefined());
+        if (change === "endpoint") {
+          const { initRuntimeConfig } = await import("@/lib/runtimeConfig");
+          vi.stubEnv("VITE_API_BASE_URL", "/other/api");
+          await act(async () => {
+            await initRuntimeConfig({ force: true });
+          });
+        } else if (change === "dismiss") {
+          fireEvent.click(screen.getByRole("button", { name: "Back to Library" }));
+        } else {
+          if (change === "logout") setUnauthenticatedAuthState();
+          else authTestState.auth = { ready: true, status: "authenticated", token: "different" };
+          rerender(<AppShell />);
+        }
+        await act(async () => finish());
+        expect(window.location.pathname).not.toBe("/chat/42");
+        expect(guardianShellPropsSpy.mock.calls.some(([props]) => props.question)).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+        if (change === "endpoint") {
+          vi.unstubAllEnvs();
+          const { initRuntimeConfig } = await import("@/lib/runtimeConfig");
+          await act(async () => {
+            await initRuntimeConfig({ force: true });
+          });
+        }
+        if (original) mockApi.get.mockImplementation(original);
+      }
+    }
+  );
 
   it("revalidates the default project and fences uploads when the account changes", async () => {
     setRoutePath("/gallery");

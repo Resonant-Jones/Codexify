@@ -8,7 +8,7 @@ import OnboardingProvider from "@/features/onboarding/OnboardingProvider";
  * AppShell projects responsive layout and active material colors.
  * Static desktop geometry is injected by the canonical theme registry.
  */
-import api, { buildChatThreadsPath } from "@/lib/api";
+import api, { buildChatThreadsPath, fetchChatThread } from "@/lib/api";
 import { ChevronRight, PanelsTopLeft, Settings2 } from "lucide-react";
 import React, { PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -50,7 +50,8 @@ import FocusedDocumentView from "@/features/workspace/components/FocusedDocument
 import { getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
 import LibraryView, { type LibraryOrigin } from "@/components/library/LibraryView";
 import SidebarRoot from "@/components/sidebar/SidebarRoot";
-import GuardianChatWithSidebar from "@/components/persona/layout/GuardianChatWithSidebar";
+import { documentAccess, type QuestionSelection } from "@/features/workspace/structuredDocument";
+import GuardianChatWithSidebar, { type ConversationOrigin } from "@/components/persona/layout/GuardianChatWithSidebar";
 import MobileAppSidebarDrawer from "@/components/persona/layout/MobileAppSidebarDrawer";
 import SystemStatusIndicator, {
   type SystemStatusIssue,
@@ -1569,6 +1570,20 @@ export default function AppShell({
     returning: boolean;
     sequence: number;
   } | null>(null);
+  const conversationOrigin = useMemo(
+    () => ({ current: null as ConversationOrigin | null }),
+    [auth, runtimeVersion, activeRoomId, startupLocked]
+  );
+  const [handoff, setHandoff] = useState<{
+    owner: typeof conversationOrigin;
+    origin: ConversationOrigin;
+    question?: QuestionSelection;
+  }>();
+  const returned =
+    handoff?.owner === conversationOrigin && view === "guardian" ? handoff : undefined;
+  React.useLayoutEffect(() => {
+    if (handoff && !returned) setHandoff(undefined);
+  }, [handoff, returned]);
   const focusSequence = useRef(0);
   const focusedBack = useRef<(() => void) | null>(null);
   const focused = focusRequest?.session === librarySession ? focusRequest : null;
@@ -4425,6 +4440,9 @@ export default function AppShell({
                           userProfession={role}
                           prefill={prefill}
                           onPrefillConsumed={() => setPrefill(undefined)}
+                          conversationOrigin={conversationOrigin}
+                          returnSpine={returned?.origin.spine}
+                          question={returned?.question}
                           pendingDocumentTiles={pendingComposerDocumentTiles}
                           onPendingDocumentTilesConsumed={() =>
                             setPendingComposerDocumentTiles([])
@@ -4761,6 +4779,56 @@ export default function AppShell({
         <FocusedDocumentView
           key={focused.sequence}
           backRef={focusedBack}
+          ask={{
+            projectId: conversationOrigin.current?.projectId ?? null,
+            threadTitle: conversationOrigin.current?.title,
+            async open(target, signal) {
+              const origin = conversationOrigin.current;
+              if (!origin || origin.projectId !== target.projectId) return false;
+              const { spine, threadId, tabId } = origin;
+              const invocation = focused.sequence;
+              const current = () =>
+                getAuthState() === auth &&
+                auth.status === "authenticated" &&
+                getRuntimeConfigVersion() === runtimeVersion &&
+                focusSequence.current === invocation &&
+                spine.getActiveTabId() === tabId &&
+                spine.getActiveTab()?.threadId === String(threadId);
+              if (!current()) return false;
+              const [{ thread }, access] = await Promise.all([
+                fetchChatThread(threadId),
+                documentAccess(target.id, signal),
+              ]);
+              if (
+                signal.aborted ||
+                !current() ||
+                conversationOrigin.current !== origin ||
+                !thread ||
+                Number(thread.id) !== threadId ||
+                thread.archived_at ||
+                thread.project_id !== target.projectId ||
+                access.project_id !== target.projectId ||
+                !access.enabled ||
+                access.embedding_status !== "ready"
+              )
+                return false;
+              const clear = () =>
+                setHandoff((prev) =>
+                  prev?.question?.invocation === invocation
+                    ? { ...prev, question: undefined }
+                    : prev
+                );
+              setHandoff({
+                owner: conversationOrigin,
+                origin,
+                question: { ...target, tabId, threadId, invocation, current, clear },
+              });
+              setFocusRequest(null);
+              window.history.replaceState({}, "", resolvePathForView("guardian", threadId));
+              window.dispatchEvent(new PopStateEvent("popstate"));
+              return true;
+            },
+          }}
           id={focused.origin.id}
           scope={documentsScope}
           onReturn={() => {

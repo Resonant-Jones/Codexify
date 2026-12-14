@@ -354,3 +354,65 @@ it("does not treat a database's thread membership as permission to download a re
   expect(get).toHaveBeenCalledTimes(2);
   expect(fetchView).toHaveBeenCalledOnce();
 });
+
+function eligibleView() {
+  fetchView
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          id: "root",
+          title: "Field notes",
+          kind: "page",
+          blocks: [],
+          provider: "Archive",
+          tables: [],
+        },
+        { headers: { "X-Guardian-Document-Access": "available" } }
+      )
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        document_id: "root",
+        project_id: 7,
+        project_name: "Survey",
+        enabled: true,
+        embedding_status: "ready",
+      })
+    );
+}
+
+it.each([null, 42])("keeps focus when the conversation Project is %s", async (projectId) => {
+  eligibleView();
+  const open = vi.fn();
+  render(
+    <FocusedDocumentView id="root" scope={scope} onReturn={vi.fn()} ask={{ projectId, open }} />
+  );
+  const ask = await screen.findByRole("button", { name: "Ask Guardian" });
+  expect(ask).toBeDisabled();
+  expect(screen.getByText(/Open a conversation in Survey/)).toBeVisible();
+  fireEvent.click(ask);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("invalidates a pending handoff on dismissal without submitting or granting access", async () => {
+  eligibleView();
+  const open = vi.fn((_target: unknown, _signal: AbortSignal) => new Promise<boolean>(() => {}));
+  const { unmount } = render(
+    <FocusedDocumentView id="root" scope={scope} onReturn={vi.fn()} ask={{ projectId: 7, open }} />
+  );
+  const ask = await screen.findByRole("button", { name: "Ask Guardian" });
+  fireEvent.click(ask);
+  fireEvent.click(ask);
+  await waitFor(() =>
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      { id: "root", title: "Field notes", projectId: 7, projectName: "Survey" },
+      expect.any(AbortSignal)
+    )
+  );
+  const signal = open.mock.calls[0][1];
+  unmount();
+  expect(signal.aborted).toBe(true);
+  expect(fetchView.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(
+    true
+  );
+});

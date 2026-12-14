@@ -654,8 +654,20 @@ def test_selected_document_invocation(
     )
 
 
+def test_focused_ask_guardian(deployment, temporary_postgres, monkeypatch, tmp_path):
+    _authenticated_access(
+        deployment, temporary_postgres, monkeypatch, tmp_path, focused=True
+    )
+
+
 def _authenticated_access(
-    deployment, temporary_postgres, monkeypatch, tmp_path, *, selected=False
+    deployment,
+    temporary_postgres,
+    monkeypatch,
+    tmp_path,
+    *,
+    selected=False,
+    focused=False,
 ):
     """Drive the real web app with independent Guardian processes on disposable services."""
     import threading
@@ -704,17 +716,30 @@ def _authenticated_access(
             f"PORTS = {ports!r}\nVOCAB = {g5.Terms.vocabulary!r}\n" + MODELS
         )
         workers = dict(env, PYTHONPATH=os.pathsep.join([str(support), os.getcwd()]))
+        gate = ""
+        if focused:
+            env["S3D"] = "1"
+            gate = f"""import time
+from pathlib import Path
+while not Path({str(root/'browser/start-indexing')!r}).exists():
+    time.sleep(.1)
+"""
         embed = _start(
             stack,
             workers,
             root / "embedding.log",
-            "from guardian.workers.document_embed_worker import run_forever; run_forever()",
+            gate
+            + "from guardian.workers.document_embed_worker import run_forever; run_forever()",
         )
         chat = _start(stack, workers, root / "chat.log", CHAT)
         print("embedding PID", embed.pid, "chat PID", chat.pid, "ports", ports)
         print(compose("ps", "--format", "{{.Name}} {{.ID}}", "db", "redis", "chroma"))
 
         def verify(account, other, base, foreign, archived):
+            if focused:
+                assert embed.poll() is None and chat.poll() is None
+                _focused_proof(root, engine, queue)
+                return
             assert embed.poll() is None and chat.poll() is None
             with engine.connect() as conn:
                 key = conn.scalar(
@@ -1053,3 +1078,73 @@ def _selected_requests(
     (root / "selected-requests.json").write_text(
         json.dumps([json.loads(x) for x in queue.lrange("captured", 5, -1)], indent=2)
     )
+
+
+def _focused_proof(root, engine, queue):
+    from guardian.queue.task_events import _stream_key
+
+    proof = json.loads((root / "browser/receipts.json").read_text())
+    key = proof["north"]
+    receipts = proof["receipts"]
+    assert len(receipts) == 3
+    captures = [json.loads(item) for item in queue.lrange("captured", 0, -1)]
+    assert len(captures) == 2
+    first = [
+        next(
+            json.loads(msg["content"])[0]
+            for msg in messages
+            if msg["role"] == "user" and msg["content"].startswith("[{")
+        )
+        for messages in captures
+    ]
+    assert first[0]["document_id"] == key
+    assert first[0]["passage"]["value"] == 0
+    assert first[0]["location"] == "values/Count"
+    assert first[1]["title"] == "South ridge" and first[1]["document_id"] != key
+    collection = _create_chroma_client("/forbidden").get_collection(NAME)
+    assert collection.get(where={"doc_id": key})["ids"]
+    with engine.connect() as conn:
+        for i, receipt in enumerate(receipts):
+            task = receipt["task_id"]
+            row = conn.execute(
+                text(
+                    "SELECT a.request_id,a.accepted_user_message_id,a.thread_id,a.completed_message_id,m.content "
+                    "FROM chat_completion_attempts a JOIN chat_messages m ON m.id=a.accepted_user_message_id "
+                    "WHERE a.backend_task_id=:task"
+                ),
+                {"task": task},
+            ).one()
+            assert row.request_id == receipt["request_id"]
+            assert (
+                row.accepted_user_message_id == receipt["mid"]
+                and row.thread_id == proof["id"]
+            )
+            assert row.content == ("Quasar?" if i == 2 else "What is South count?")
+            (event,) = [
+                fields
+                for _, fields in queue.xrange(_stream_key(task))
+                if fields[b"type"] in (b"task.completed", b"task.failed")
+            ]
+            data = json.loads(event[b"data"])
+            if i == 2:
+                assert (
+                    event[b"type"] == b"task.failed"
+                    and "Insufficient relevant" in data["error"]
+                )
+                assert row.completed_message_id is None
+                continue
+            assert (
+                row.completed_message_id and captures[i][-1]["content"] == row.content
+            )
+            selected = data["retrieval_provenance"].get("structured_document")
+            if i == 0:
+                assert (
+                    selected["document_id"] == key
+                    and selected["location"] == first[i]["location"]
+                )
+                assert selected["snapshot_id"] and selected["chunk_id"]
+                proof["admitted"] = selected
+            else:
+                assert selected is None
+    proof["first_evidence"] = first
+    (root / "focused.json").write_text(json.dumps(proof, indent=2))

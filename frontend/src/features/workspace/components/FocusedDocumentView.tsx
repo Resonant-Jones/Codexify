@@ -5,7 +5,7 @@ import type { DocumentsScope } from "@/components/documents/documentScopeProject
 import { buildLibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 import type { DocumentLike } from "@/types/documents";
 
-import { STRUCTURED_MIME, type Target } from "../structuredDocument";
+import { STRUCTURED_MIME, type AskAction, type Target } from "../structuredDocument";
 
 import StructuredDocument from "./StructuredDocument";
 
@@ -59,6 +59,7 @@ type Props = {
   id: string;
   scope: DocumentsScope;
   onReturn: () => void;
+  ask?: AskAction;
   backRef?: React.MutableRefObject<(() => void) | null>;
 };
 
@@ -86,7 +87,7 @@ export default function FocusedDocumentView(props: Props) {
   );
 }
 
-function Activity({ id, scope, onReturn, backRef }: Props) {
+function Activity({ id, scope, onReturn, backRef, ask }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [visits, setVisits] = useState<Visit[]>([{ id }]);
@@ -214,6 +215,16 @@ function Activity({ id, scope, onReturn, backRef }: Props) {
         >
           <StructuredDocument
             id={current.id}
+            ask={
+              ask && {
+                ...ask,
+                async open(target, signal) {
+                  if (target.id !== current.id || !(await verifyOrigin(signal)) || signal.aborted)
+                    return false;
+                  return ask.open(target, signal);
+                },
+              }
+            }
             initialOffset={current.position?.offset}
             onPresented={restorePosition}
             verifyOrigin={verifyOrigin}

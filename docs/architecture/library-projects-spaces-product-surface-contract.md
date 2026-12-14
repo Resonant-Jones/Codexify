@@ -249,11 +249,27 @@ leave permission unchanged. Only deliberate selection changes durable access.
 Neither a visit nor that permission selects a source for a particular completion.
 S3-C adds the [request-bound backend selection](./document-recall-contract.md#one-selected-structured-document--s3-c)
 for an eligible, ready document in the internal qualification profile.
-Focused Ask Guardian remains unimplemented. A future S3-D handoff must
-review the current canonical document and send its ID with the authored
-receipt through the existing conversation. Navigation, visited pages,
-attachment occurrences and imported snapshots confer no selection.
-Draft and conversation ownership remain unchanged.
+At the S3-C boundary there was no focused control.
+
+### Ask Guardian from a private document · S3-D · 2026-12-14
+
+In the internal Structured Content profile, the focused reader offers
+**Ask Guardian** for the page, database or record currently displayed.
+Opening a link changes the displayed target. It does not select any evidence.
+A visit never includes the navigation stack, snapshot, attachments or related
+records by implication.
+
+First open a conversation in the document's Project in Guardian. With no
+compatible conversation, the reader stays open and explains the prerequisite.
+The action checks the Library scope, thread and document access again. It
+returns to the existing session tab and its draft without creating a thread,
+changing provider or starting a completion.
+
+The composer shows one title and Project for this question. **Remove** clears
+only this choice. Other authorized context can still contribute. The
+[recall contract](./document-recall-contract.md#focused-handoff--s3-d)
+governs submission and attribution. Return-to-reader refinements and
+cross-session continuity remain outside this interaction.
 
 ## Space contract
 

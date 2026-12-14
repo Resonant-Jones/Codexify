@@ -26,6 +26,7 @@ page.on("response", (r) => {
   const path = new URL(r.url()).pathname;
   if (
     r.status() >= 400 ||
+    path.endsWith("/events") ||
     /\/api\/chat|guardian-access|imports|connections|notion|structured|auth\/login/.test(path)
   )
     console.log(r.status(), path);
@@ -36,7 +37,7 @@ await page.route("**/*", (route) => {
     ? route.abort()
     : route.continue();
 });
-try {
+async function journey() {
   await page.goto(origin + "login");
   await page.locator("#login-username").fill("reader@example.org");
   await page.locator("#login-password").fill("fixture-password");
@@ -86,6 +87,201 @@ try {
       })
     ).status()
   ).toBe(409);
+  if (process.env.S3D) {
+    // Seed only an empty, existing Project conversation. All turns, document
+    // choices, permission changes and completion requests go through the UI.
+    const created = await page.request.post(origin + "api/chat/threads", {
+      headers,
+      data: {
+        title: "Ridge survey",
+        project_id: Number(process.env.Q5B_PROJECT),
+        source_mode: "project",
+      },
+    });
+    expect(created.ok()).toBe(true);
+    const { id } = await created.json();
+    await page.goto(origin + "chat/" + id);
+    const composer = page.getByTestId("composer-textarea");
+    await expect(page.getByText("This thread is ready. Start the conversation below.")).toBeVisible(
+      { timeout: 20000 }
+    );
+    await page.getByTestId("sidebar-projects-tab").click();
+    await page.getByText("Fieldwork", { exact: true }).first().click();
+    await expect(page.getByText("Ridge survey", { exact: true }).first()).toBeVisible();
+    const question = "What is South count?";
+    await composer.fill(question);
+    const dlg = page.getByRole("dialog", { name: "Spaces document" });
+    const askButton = dlg.getByRole("button", { name: "Ask Guardian" });
+    const permitted = dlg.getByRole("checkbox", { name: "Available to Guardian in Fieldwork" });
+    const tile = page.getByRole("region", { name: "Selected for this question" });
+    const sent = [];
+    const changes = [];
+    page.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (r.method() === "POST" && path === "/api/chat/" + id + "/complete")
+        sent.push(r.postDataJSON());
+      if (r.method() === "PUT" && path.endsWith("guardian-access"))
+        changes.push(r.postDataJSON().enabled);
+    });
+    async function visit() {
+      await page
+        .getByRole("button", { name: "Library", exact: true })
+        .first()
+        .click({ timeout: 8000 });
+      const shelf = page.getByTestId("library-primary-frame");
+      await page.getByTestId("sidebar-projects-tab").click();
+      await page.getByText("Fieldwork", { exact: true }).first().click();
+      await shelf.getByTestId("library-filter-documents").click();
+      await shelf
+        .locator("[data-spaces-root]")
+        .filter({
+          has: page.getByRole("button", { name: /^(Open )?Expedition journal( in Workspace)?$/ }),
+        })
+        .getByRole("button", { name: "Open in Spaces" })
+        .click({ timeout: 10000 });
+      await dlg.getByRole("button", { name: "Work", exact: true }).click();
+      const link = dlg.getByRole("button", { name: "North ridge", exact: true });
+      await link.waitFor();
+      const key = await link.getAttribute("data-document-target");
+      await link.click();
+      await expect(dlg).toContainText("PRIVATE_PROBE");
+      return key;
+    }
+    const north = await visit();
+    expect(north).toBeTruthy();
+    await expect(permitted).not.toBeChecked();
+    await expect(askButton).toBeDisabled();
+    expect(changes).toEqual([]);
+    await shot("reading");
+    await permitted.click();
+    await expect(dlg).toContainText("Indexing pending");
+    await expect(askButton).toBeDisabled();
+    await shot("pending");
+    await writeFile(output + "/start-indexing", "");
+    await expect(dlg).toContainText("Index ready", { timeout: 60000 });
+    await expect(askButton).toBeEnabled();
+    await dlg.getByRole("button", { name: "Back", exact: true }).click();
+    await dlg.getByRole("button", { name: "South ridge", exact: true }).click();
+    await expect(permitted).not.toBeChecked();
+    await permitted.click();
+    await expect(dlg).toContainText("Index ready", { timeout: 60000 });
+    await dlg.getByRole("button", { name: "Back", exact: true }).click();
+    await dlg.getByRole("button", { name: "North ridge", exact: true }).click();
+    const disconnected = await page.request.post(origin + "api/connect/notion/disconnect", {
+      headers,
+    });
+    expect(disconnected.ok()).toBe(true);
+    await writeFile(output + "/disconnected", "");
+    async function handoff() {
+      await expect(askButton).toBeEnabled();
+      await shot("ready");
+      await askButton.click();
+      await expect(tile).toContainText("North ridge", { timeout: 10000 });
+      await expect(tile).toContainText("Fieldwork");
+      await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+      await expect(composer).toHaveValue(question);
+    }
+    await handoff();
+    await shot("review");
+    await button("Remove selected document").click();
+    await expect(tile).toHaveCount(0);
+    await expect(composer).toHaveValue(question);
+    expect(changes).toEqual([true, true]);
+    expect(sent).toEqual([]);
+    expect(await visit()).toBe(north);
+    await handoff();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(tile).toBeVisible();
+    await shot("narrow-review");
+    await page.setViewportSize({ width: 1500, height: 1050 });
+    // Allow the desktop conversation and its thread history to remount.
+    await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+    await expect(
+      page.getByText("This thread is ready. Start the conversation below.")
+    ).toBeVisible();
+    await expect(tile).toContainText("North ridge");
+    const receipts = [];
+    async function send(text, selected) {
+      await expect(button("Send")).toBeEnabled({ timeout: 15000 });
+      await expect(composer).toHaveValue(text);
+      const posted = (suffix) =>
+        page.waitForResponse(
+          (r) =>
+            new URL(r.url()).pathname === "/api/chat/" + id + suffix &&
+            r.request().method() === "POST",
+          { timeout: 20000 }
+        );
+      const [turn, response] = await Promise.all([
+        posted("/messages"),
+        posted("/complete"),
+        button("Send").click(),
+      ]);
+      expect(turn.ok(), "authored message " + turn.status()).toBe(true);
+      expect(turn.request().postDataJSON().content).toBe(text);
+      const mid = (await turn.json()).message.id;
+      expect(response.ok(), await response.text()).toBe(true);
+      const requested = response.request().postDataJSON();
+      if (selected) {
+        expect(requested.structured_document).toEqual({ document_id: north });
+        expect(requested.expected_message_id).toBe(mid);
+      } else expect(requested.structured_document).toBeUndefined();
+      const { task_id, request_id } = await response.json();
+      const receipt = { mid, task_id, request_id, requested };
+      receipts.push(receipt);
+      console.log("Browser receipt", JSON.stringify(receipt));
+      await expect(tile).toHaveCount(0);
+      await expect(composer).toHaveValue("");
+    }
+    await send(question, true);
+    await expect(page.getByText(/Evidence used · North ridge · values\/Count/)).toBeVisible({
+      timeout: 30000,
+    });
+    await shot("evidence");
+    await composer.fill(question);
+    await send(question, false);
+    // A blank composer does not prove completion. Await both saved replies
+    // before leaving the tab and attempting another authored turn.
+    await expect
+      .poll(
+        async () => {
+          const history = await page.request.get(origin + "api/chat/" + id + "/messages", {
+            headers,
+          });
+          return (await history.json()).messages?.filter(
+            (m) => m.role === "assistant" && m.content === "Captured"
+          ).length;
+        },
+        { timeout: 45000 }
+      )
+      .toBe(2);
+    await composer.fill(question);
+    await expect(button("Send")).toBeEnabled({ timeout: 30000 });
+    expect(await visit()).toBe(north);
+    await handoff();
+    await composer.fill("Quasar?");
+    await send("Quasar?", true);
+    await expect(page.getByText(/No relevant passage fit/).first()).toBeVisible({ timeout: 25000 });
+    await expect(page.getByText(/Provider error: try again/i)).toHaveCount(0);
+    await shot("insufficient");
+    expect(sent).toHaveLength(3);
+    await writeFile(output + "/receipts.json", JSON.stringify({ north, id, receipts }, null, 2));
+    await composer.fill(question);
+    await expect(button("Send")).toBeEnabled({ timeout: 15000 });
+    expect(await visit()).toBe(north);
+    await expect(permitted).toBeChecked();
+    await permitted.click();
+    await expect(dlg).toContainText("Reading only");
+    await expect(askButton).toBeDisabled();
+    await expect(dlg).toContainText("PRIVATE_PROBE");
+    await shot("withdrawn");
+    await dlg.getByRole("button", { name: "Back", exact: true }).click();
+    await dlg.getByRole("button", { name: "South ridge", exact: true }).click();
+    await expect(permitted).toBeChecked();
+    await permitted.click();
+    await expect(dlg).toContainText("Reading only");
+    expect(changes).toEqual([true, true, false, false]);
+    return;
+  }
   const localRead = () =>
     page.waitForResponse(
       (r) => r.ok() && /\/api\/media\/documents\/[^/]+\/structured$/.test(new URL(r.url()).pathname)
@@ -208,6 +404,10 @@ try {
     await expect(article).toContainText("PRIVATE_PROBE");
     await expect(article).toContainText("Reading only");
   }
+}
+
+try {
+  await journey();
 } catch (error) {
   await shot("failure");
   console.log((await page.locator("body").innerText()).slice(-1000));

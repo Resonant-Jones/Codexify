@@ -87,6 +87,20 @@ export async function loadAttachment(file: Attachment, signal?: AbortSignal) {
   return URL.createObjectURL(blob);
 }
 
+export type QuestionTarget = Target & { projectId: number; projectName: string };
+export type AskAction = {
+  projectId: number | null;
+  threadTitle?: string;
+  open: (target: QuestionTarget, signal: AbortSignal) => Promise<boolean>;
+};
+export type QuestionSelection = QuestionTarget & {
+  threadId: number;
+  tabId: string;
+  invocation: number;
+  current: () => boolean;
+  clear: () => void;
+};
+
 export type DocumentAccess = {
   document_id: string;
   project_id: number;

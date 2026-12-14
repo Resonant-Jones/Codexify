@@ -93,3 +93,19 @@ the S2 tip (`708e81327`) with the Q5B tip (`7aa1082f4`).
 A focused visit does not bind a document to a completion. Request-bound
 invocation is still missing. Access to unindexed content for a single turn
 is deferred. No Scout, GD-04, public deployment or release approval follows.
+
+## WebUI follow-through · S3-D · 2026-12-14
+
+The S3-B finding above records the earlier boundary. S3-C added governed
+[request-bound consideration](../architecture/document-recall-contract.md#one-selected-structured-document--s3-c).
+S3-D exposes it from the current focused document through the existing
+Guardian session and composer. A reader can review and remove the target
+before submitting one plain Project question. Opening a document, enabling
+durable access and selecting evidence remain three separate actions.
+
+The [internal browser proof](../architecture/structured-content-contract.md#focused-document-consideration--s3-d--2026-12-14)
+covers a nested record, draft preservation, readiness, removal, reselection,
+selected and ordinary turns, insufficient evidence and withdrawal. The
+Inspector retains its reading and durable access controls. S4 continuity
+and S5 integrated qualification remain gated. No Scout, GD-04 or release
+approval follows.

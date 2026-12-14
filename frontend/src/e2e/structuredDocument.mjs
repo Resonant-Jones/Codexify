@@ -5,7 +5,7 @@ import { URL } from "node:url";
 // development boot entry. AppShell, routing, Library and media reads are real.
 import { chromium, expect } from "@playwright/test";
 import { createServer } from "vite";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 const output = process.argv[2];
 await mkdir(output, { recursive: true });
@@ -30,6 +30,17 @@ const server = await createServer({
  import {injectCssVars} from "/theme/index.ts"
  import {resolveAuthStateOnBoot} from "/lib/authState.ts"
  import AppShell from "/components/persona/layout/AppShell.tsx"
+ import Focused from "/features/workspace/components/FocusedDocumentView.tsx"
+ window.presentSelection = (id) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      createRoot(host).render(React.createElement(Focused, {
+        id, scope: {kind:"project", projectId:1, threadId:null}, onReturn: () => {},
+        ask: {projectId:1, async open(target) {
+          host.dataset.s3d = JSON.stringify(target);
+          return true;
+        }},
+      }));
+ }
  injectCssVars()
  resolveAuthStateOnBoot()
  createRoot(document.getElementById("root")).render(React.createElement(AppShell))
@@ -71,7 +82,7 @@ await page.route("**/*", async (route) => {
   }
   return route.continue();
 });
-try {
+async function journey() {
   await page.goto(server.resolvedUrls.local[0] + "library");
   const library = page.getByTestId("library-primary-frame");
   const root = library.getByLabel("Expedition journal", { exact: true }).first();
@@ -135,6 +146,23 @@ try {
     return view;
   };
 
+  if (process.env.S3D_PROJECTION) {
+    // Exercise the production focus and eligibility controls against the
+    // development media fixture. No chat endpoints run in this fixture.
+    await trigger.waitFor();
+    const key = await trigger.locator("..").getAttribute("data-spaces-root");
+    await page.evaluate((id) => globalThis.presentSelection(id), key);
+    await presented("Expedition journal");
+    await openLink("Work", "Survey log");
+    const record = await openLink("North ridge", "North ridge");
+    await link("Ask Guardian").click();
+    const selected = JSON.parse(await page.locator("[data-s3d]").last().getAttribute("data-s3d"));
+    expect(selected.id).toBe(record.id);
+    expect(selected.title).toBe(record.title);
+    await writeFile(output + "/selection.json", JSON.stringify(selected));
+    await shot("selected-record");
+    return;
+  }
   for (const size of ["desktop", "narrow"]) {
     const desktop = size === "desktop";
     if (!desktop) {
@@ -402,6 +430,10 @@ try {
     []
   );
   expect(errors).toEqual([]);
+}
+
+try {
+  await journey();
 } catch (e) {
   console.error(
     errors,

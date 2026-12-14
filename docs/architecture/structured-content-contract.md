@@ -396,3 +396,31 @@ Preflight archive version, integrity, owner binding, Project closure, identity u
 The fixture should include two sibling pages with the same title and different IDs, a nested checklist and formatted link, an inline table, and a database with a record body, zero/false/null/missing cells, a formula definition and result, and an unknown block next to a file occurrence. Supply fixed acquisition metadata. Assert stable ordered native output and source keys across repeated runs and different pagination boundaries for the same ordered input. Compare exact text, type, reference and preservation paths. Assert an explicit gap for a withheld target or value and no invented bytes, IDs or evaluated behavior. The future slice can run `python -m pytest -q tests/connections/test_notion_structured_normalization.py tests/connections/test_notion_read_bounds.py`. Passing would prove only fixture normalization and bounded-read compatibility.
 
 G2.4a adds admission and attempt-binding fields to the existing account-import job entity. G2.4b uses that job and the existing structured snapshot, document, asset, and custody models for private staging and atomic publication. G2.4c proves worker restart and interruption recovery within the existing account-import lifecycle. G3 owns archive version allocation and binary write-back; adapter traversal and client/readback proofs remain later work. Full Notion parity, pixel-identical styling, formula and rollup execution, board/timeline/calendar renderers, real-time collaboration, bidirectional synchronization, Notion automations, new identity/memory mechanisms, unrelated connector refactoring and release activation are outside this campaign contract.
+
+### Focused document consideration · S3-D · 2026-12-14
+
+In `v1-structured-content-qualification-web`, [Ask Guardian](./library-projects-spaces-product-surface-contract.md#ask-guardian-from-a-private-document--s3-d--2026-12-14)
+uses the existing Project link and requires both enabled access and a ready
+index. Pending can mean waiting for work. Only processing indicates active
+indexing. Failed indexing, missing access or a withdrawn grant cannot select
+a document. Enabling and retrying are separate Q5B actions. Removal from the
+composer leaves durable access unchanged.
+
+The [authenticated browser proof](../../tests/services/test_structured_content_deployed_runtime.py)
+uses an existing Project conversation, the normal login and import UI,
+PostgreSQL, Redis, separate import, embedding and chat workers and Chroma
+HTTP. With the scripted source disconnected, the browser selected North
+ridge from the Work database. Guardian admitted the record's numeric zero
+at `values/Count` ahead of South ridge. With identical question text and no
+selection, South ranked first. A selected question with no relevant passage
+failed without a third model call. Withdrawal disabled the action while
+leaving the record readable and the derived entries present.
+
+The [independent restore fixture](../../tests/services/test_structured_content_retrieval_postgres.py)
+used a fresh development browser on each installation. Each resolved its
+own record through local reads and passed that identity to the controlled
+completion test after local authorization and index rebuild. This fixture
+uses FAISS and a development credential. Only the separate deployment test
+qualifies the authenticated composer path. The model transport and embeddings
+were controlled. The passage limit, live provider, packaging, post-conversation
+portability and release restrictions remain unchanged.

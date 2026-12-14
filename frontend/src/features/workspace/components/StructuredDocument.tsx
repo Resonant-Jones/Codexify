@@ -6,6 +6,7 @@ import { requestWorkspaceOpen } from "../state/useWorkspaceState";
 import {
   loadView,
   documentAccess,
+  type AskAction,
   type DocumentAccess,
   loadAttachment,
   STRUCTURED_MIME,
@@ -403,7 +404,12 @@ function openDocument(target: Target) {
     targetView: "documents",
   });
 }
-function GuardianAccess({ id }: { id: string }) {
+function GuardianAccess({ id, title, ask }: { id: string; title: string; ask?: AskAction }) {
+  const handoff = useRef<AbortController | undefined>(undefined);
+  const [opening, setOpening] = useState(false);
+  const [rejected, setRejected] = useState(false);
+  React.useLayoutEffect(() => () => handoff.current?.abort(), []);
+
   const [state, setState] = useState<DocumentAccess>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -449,6 +455,29 @@ function GuardianAccess({ id }: { id: string }) {
     ) : (
       <p role="status">Checking Guardian access…</p>
     );
+  const compatible = ask?.projectId === state.project_id;
+  const ready = state.enabled && state.embedding_status === "ready";
+  async function invoke() {
+    if (!ask || !state || !ready || !compatible || busy || handoff.current) return;
+    const controller = new AbortController();
+    handoff.current = controller;
+    setOpening(true);
+    setRejected(false);
+    try {
+      const opened = await ask.open(
+        { id, title, projectId: state.project_id, projectName: state.project_name },
+        controller.signal
+      );
+      if (!opened && !controller.signal.aborted) setRejected(true);
+    } catch {
+      if (!controller.signal.aborted) setRejected(true);
+    } finally {
+      if (!controller.signal.aborted) {
+        handoff.current = undefined;
+        setOpening(false);
+      }
+    }
+  }
   const change = (enabled: boolean) => void update({ enabled, project_id: state.project_id });
   const status = {
     pending: "Indexing pending",
@@ -462,7 +491,7 @@ function GuardianAccess({ id }: { id: string }) {
         <input
           type="checkbox"
           checked={state.enabled}
-          disabled={busy}
+          disabled={busy || opening}
           onChange={(e) => change(e.currentTarget.checked)}
         />{" "}
         Available to Guardian in <strong>{state.project_name}</strong>
@@ -474,6 +503,31 @@ function GuardianAccess({ id }: { id: string }) {
             ? "Reading only. Guardian cannot recall this document."
             : status[state.embedding_status]}
       </div>
+      {ask && (
+        <div className="flex flex-wrap items-center gap-2 py-2">
+          <button
+            type="button"
+            className="min-h-10 rounded-full border border-[var(--panel-border)] px-4 text-sm font-semibold hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:opacity-50"
+            disabled={!ready || !compatible || busy || opening}
+            onClick={invoke}
+          >
+            {opening ? "Checking access…" : "Ask Guardian"}
+          </button>
+          <small role="status">
+            {rejected
+              ? "Access or conversation changed. Check access and reopen this document."
+              : !ready
+                ? "Requires explicit access and a ready index."
+                : !compatible
+                  ? "Open a conversation in " +
+                    state.project_name +
+                    " in Guardian first, then return here."
+                  : "Review in " +
+                    (ask.threadTitle || "your current conversation") +
+                    " before sending."}
+          </small>
+        </div>
+      )}
       <small>Applies only to this document. You can still read it when access is off.</small>
       {state.enabled && ["pending", "failed"].includes(state.embedding_status) && (
         <div>
@@ -490,12 +544,14 @@ export default function StructuredDocument({
   id,
   onNavigate,
   verifyOrigin,
+  ask,
   initialOffset = 0,
   onPresented,
 }: {
   id: string;
   onNavigate?: (target: Target, offset: number, trigger: HTMLButtonElement) => void;
   verifyOrigin?: VerifyOrigin;
+  ask?: AskAction;
   initialOffset?: number;
   onPresented?: () => void;
 }) {
@@ -578,7 +634,7 @@ export default function StructuredDocument({
           <h1 ref={heading} tabIndex={-1}>
             {view.title}
           </h1>
-          {view.accessControl && <GuardianAccess key={id} id={id} />}
+          {view.accessControl && <GuardianAccess key={id} id={id} title={view.title} ask={ask} />}
           <details className="sd-note">
             <summary>
               Imported from {view.provider.charAt(0).toUpperCase() + view.provider.slice(1)}

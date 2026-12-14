@@ -16,6 +16,7 @@ import GuardianChat from "@/features/chat/GuardianChat";
 import SidebarRoot from "@/components/sidebar/SidebarRoot";
 import { useProjectsCache } from "@/components/sidebar/useProjectsCache";
 import { cleanSidebarProjectTitle } from "@/components/sidebar/sidebarPresentation";
+import type { QuestionSelection } from "@/features/workspace/structuredDocument";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 import { Thread, Message, type ThreadConfig } from "@/types/ui";
 import { DocumentLike } from "@/types/documents";
@@ -330,12 +331,23 @@ function getOrCreateDeviceId(): string {
   return generated;
 }
 
+export type ConversationOrigin = {
+  spine: SessionSpine;
+  tabId: string;
+  threadId: number;
+  projectId: number;
+  title: string;
+};
+
 type GuardianChatWithSidebarProps = {
   guardianName: string;
   userName: string;
   userProfession?: string;
   prefill?: string;
   onPrefillConsumed?: () => void;
+  conversationOrigin?: React.MutableRefObject<ConversationOrigin | null>;
+  returnSpine?: SessionSpine;
+  question?: QuestionSelection;
   pendingDocumentTiles?: DocumentContextTile[];
   onPendingDocumentTilesConsumed?: () => void;
   onWorkspaceToggle?: () => void;
@@ -373,6 +385,7 @@ export default function GuardianChatWithSidebar({
   userProfession = "",
   prefill,
   onPrefillConsumed,
+  conversationOrigin, returnSpine, question,
   pendingDocumentTiles,
   onPendingDocumentTilesConsumed,
   onWorkspaceToggle,
@@ -707,6 +720,11 @@ export default function GuardianChatWithSidebar({
       return;
     }
     if (typeof window === "undefined") return;
+    if (returnSpine?.isHydrated()) {
+      sessionHydratedRef.current = true;
+      setSessionSpine(returnSpine);
+      return;
+    }
     const store =
       uiSessionCapability === "unavailable"
         ? new InMemorySessionStateStore()
@@ -725,7 +743,7 @@ export default function GuardianChatWithSidebar({
 
     setSessionSpine(spine);
     sessionHydratedRef.current = false;
-  }, [routeCapabilitiesReady, uiSessionCapability, userName]);
+  }, [routeCapabilitiesReady, uiSessionCapability, userName, returnSpine]);
 
   React.useEffect(() => {
     if (!sessionSpine) return;
@@ -1584,6 +1602,38 @@ export default function GuardianChatWithSidebar({
   }, [threads, activeId, activeSessionTab?.threadId, activeSessionTab?.title,
     userName, guardianName, selectedProjectId, selectedProjectName]);
 
+  // AppShell unmounts this surface during Library visits. Keep the exact
+  // owning spine for an explicit return, never a copy of the tab draft.
+  React.useLayoutEffect(() => {
+    if (!conversationOrigin) return;
+    const projectId = sidebarSnapshot.activeThreadProjectId;
+    const threadId = sidebarSnapshot.activeThreadId;
+    conversationOrigin.current =
+      sessionReady &&
+      sessionSpine &&
+      activeSessionTabId &&
+      threadId &&
+      projectId &&
+      activeSessionTab?.threadId === String(threadId) &&
+      (!selectedProjectId || Number(selectedProjectId) === projectId)
+        ? {
+            spine: sessionSpine,
+            tabId: activeSessionTabId,
+            threadId,
+            projectId,
+            title: activeThread.title,
+          }
+        : null;
+  }, [
+    conversationOrigin,
+    sessionReady,
+    sessionSpine,
+    activeSessionTabId,
+    activeSessionTab?.threadId,
+    sidebarSnapshot,
+    selectedProjectId,
+    activeThread.title,
+  ]);
   const effectiveThreadIdForMenu = React.useMemo(() => {
     if (!activeThread || activeThread.id === "temp") return null;
     const n = Number(activeThread.id);
@@ -1677,7 +1727,9 @@ export default function GuardianChatWithSidebar({
         )
       );
 
-      const refreshed = await fetchChatThread(numericThreadId);
+      // A failed sidebar refresh cannot undo a persisted authored turn.
+      const refresh = fetchChatThread(numericThreadId);
+      const refreshed = question ? await refresh.catch(() => null) : await refresh;
       const authoritativeThread = refreshed?.thread;
       if (authoritativeThread) {
         const mapped = mapThreadRecord(authoritativeThread);
@@ -2409,6 +2461,7 @@ export default function GuardianChatWithSidebar({
                   userProfession={userProfession}
                   prefill={prefill}
                   onPrefillConsumed={onPrefillConsumed}
+                  question={question}
                   pendingDocumentTiles={pendingDocumentTiles}
                   onPendingDocumentTilesConsumed={onPendingDocumentTilesConsumed}
                   onWorkspaceToggle={onWorkspaceToggle}
