@@ -271,6 +271,32 @@ only this choice. Other authorized context can still contribute. The
 governs submission and attribution. Return-to-reader refinements and
 cross-session continuity remain outside this interaction.
 
+### Return to the focused document · S4 · 2026-12-14
+
+AppShell retains the Library origin and the focused visit trail during an
+explicit **Ask Guardian** handoff. The reader supplies canonical IDs, table
+offsets, scroll positions and the links actually followed. The destination
+comes from that visit, never a model response, ranked result or attachment.
+The active account, runtime configuration, Project, thread and session tab
+bound the handoff. A changed owner or a newer activity retires the old return.
+
+**Return to document** opens the existing reader over the owning conversation.
+It clears an unsent selection and keeps the draft. A send already in progress
+continues through its existing receipt and attempt lifecycle. The same mounted
+Guardian chat observes that attempt. No completion event changes the view.
+**Back to Guardian** resumes that conversation. Only a fresh **Ask Guardian**
+can select a document again. **Back to Library** restores the originating
+scope and category, then returns keyboard focus and scroll to the originating
+tile when still available.
+
+Restoration checks the current Library query, Project membership and the
+resolved relationships on the saved pages before showing the destination.
+A failed read steps back to a surviving ancestor. If the root is unavailable
+the reader explains the failure and offers Library return. The return retains
+no document body, permission, draft copy or new persisted session data. It
+ends with the workspace activity. Reload, crash and cross-device recovery
+remain outside this contract.
+
 ## Space contract
 
 A **Space** is primarily outward-facing: a user-controlled shared environment that selected people can enter and experience.

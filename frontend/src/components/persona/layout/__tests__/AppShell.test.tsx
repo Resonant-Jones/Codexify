@@ -818,8 +818,8 @@ describe("AppShell logo wordmark color contract", () => {
     }
   });
 
-  it.each(["account", "logout", "endpoint", "dismiss"])(
-    "ignores a late handoff on %s",
+  it.each(["account", "logout", "endpoint", "dismiss", "return-account", "return-logout", "return-endpoint", "superseded"])(
+    "retires pending handoffs and document return destinations on %s",
     async (change) => {
       setAuthenticatedAuthState();
       setRoutePath("/chat/42");
@@ -896,7 +896,20 @@ describe("AppShell logo wordmark color contract", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Open in Spaces" }));
         fireEvent.click(await screen.findByRole("button", { name: "Ask Guardian" }));
         await waitFor(() => expect(finish).toBeDefined());
-        if (change === "endpoint") {
+        const returning = change.startsWith("return-") || change === "superseded";
+        let bookmark: { open: () => void; retire: () => void } | undefined;
+        if (returning) {
+          await act(async () => finish());
+          await waitFor(() => expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0].documentReturn).toBeDefined());
+          const chat = guardianShellPropsSpy.mock.calls.at(-1)?.[0];
+          bookmark = chat.documentReturn;
+          expect(chat.question.id).toBe("root");
+          act(() => chat.question.clear());
+          expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0].documentReturn).toBeDefined();
+        }
+        if (change === "superseded") {
+          act(() => bookmark?.retire());
+        } else if (change.endsWith("endpoint")) {
           const { initRuntimeConfig } = await import("@/lib/runtimeConfig");
           vi.stubEnv("VITE_API_BASE_URL", "/other/api");
           await act(async () => {
@@ -905,16 +918,22 @@ describe("AppShell logo wordmark color contract", () => {
         } else if (change === "dismiss") {
           fireEvent.click(screen.getByRole("button", { name: "Back to Library" }));
         } else {
-          if (change === "logout") setUnauthenticatedAuthState();
+          if (change.endsWith("logout")) setUnauthenticatedAuthState();
           else authTestState.auth = { ready: true, status: "authenticated", token: "different" };
           rerender(<AppShell />);
+        }
+        if (returning) {
+          expect(guardianShellPropsSpy.mock.calls.at(-1)?.[0].documentReturn).toBeUndefined();
+          act(() => bookmark?.open());
+          expect(screen.queryByRole("dialog", { name: "Spaces document" })).toBeNull();
+          return;
         }
         await act(async () => finish());
         expect(window.location.pathname).not.toBe("/chat/42");
         expect(guardianShellPropsSpy.mock.calls.some(([props]) => props.question)).toBe(false);
       } finally {
         vi.unstubAllGlobals();
-        if (change === "endpoint") {
+        if (change.endsWith("endpoint")) {
           vi.unstubAllEnvs();
           const { initRuntimeConfig } = await import("@/lib/runtimeConfig");
           await act(async () => {

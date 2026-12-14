@@ -1,6 +1,6 @@
 import { chromium, expect } from "@playwright/test";
 import { createServer } from "vite";
-import { mkdir, writeFile } from "node:fs/promises";
+import { access as fileAccess, mkdir, writeFile } from "node:fs/promises";
 import process from "node:process";
 import console from "node:console";
 import { URL } from "node:url";
@@ -114,6 +114,8 @@ async function journey() {
     const askButton = dlg.getByRole("button", { name: "Ask Guardian" });
     const permitted = dlg.getByRole("checkbox", { name: "Available to Guardian in Fieldwork" });
     const tile = page.getByRole("region", { name: "Selected for this question" });
+    const continuity = Boolean(process.env.S4);
+    const steps = [];
     const sent = [];
     const changes = [];
     page.on("request", (r) => {
@@ -148,6 +150,40 @@ async function journey() {
       return key;
     }
     const north = await visit();
+    const mark = (name) => writeFile(output + "/" + name, "");
+    const gate = (name) =>
+      expect
+        .poll(
+          () =>
+            fileAccess(output + "/" + name).then(
+              () => true,
+              () => false
+            ),
+          { timeout: 45000 }
+        )
+        .toBe(true);
+    const back = dlg.getByRole("button", { name: "Back", exact: true });
+    const toChat = async () => {
+      await dlg.getByRole("button", { name: "Back to Guardian" }).click();
+      await expect(dlg).toHaveCount(0);
+      await expect(tile).toHaveCount(0);
+      expect(new URL(page.url()).pathname).toBe("/chat/" + id);
+    };
+    async function returnToDocument(phase) {
+      console.log("S4 step", phase);
+      const read = page.waitForResponse(
+        (r) =>
+          r.ok() && new URL(r.url()).pathname === "/api/media/documents/" + north + "/structured"
+      );
+      await page.getByRole("button", { name: /Return to document/ }).click();
+      expect((await (await read).json()).id).toBe(north);
+      await expect(dlg.getByRole("heading", { name: "North ridge" })).toBeVisible();
+      await expect(dlg).toContainText("PRIVATE_PROBE");
+      await expect(back).toBeVisible();
+      await expect(permitted).toBeVisible();
+      steps.push({ phase, id: north, width: page.viewportSize().width });
+      await shot("return-" + phase);
+    }
     expect(north).toBeTruthy();
     await expect(permitted).not.toBeChecked();
     await expect(askButton).toBeDisabled();
@@ -178,7 +214,9 @@ async function journey() {
       await askButton.click();
       await expect(tile).toContainText("North ridge", { timeout: 10000 });
       await expect(tile).toContainText("Fieldwork");
-      await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+      if (page.viewportSize().width > 600)
+        await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
+      expect(new URL(page.url()).pathname).toBe("/chat/" + id);
       await expect(composer).toHaveValue(question);
     }
     await handoff();
@@ -188,11 +226,27 @@ async function journey() {
     await expect(composer).toHaveValue(question);
     expect(changes).toEqual([true, true]);
     expect(sent).toEqual([]);
-    expect(await visit()).toBe(north);
+    if (continuity) {
+      await returnToDocument("removed");
+      await expect(permitted).toBeChecked();
+    } else expect(await visit()).toBe(north);
     await handoff();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(tile).toBeVisible();
+    await expect(page.getByRole("button", { name: /Return to document/ })).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(page.getByText("This thread is ready. Start the conversation below.")).toBeVisible(
+      { timeout: 15000 }
+    );
     await shot("narrow-review");
+    if (continuity) {
+      await returnToDocument("narrow");
+      await toChat();
+      await expect(composer).toHaveValue(question);
+      await returnToDocument("reselect");
+      await handoff();
+    }
     await page.setViewportSize({ width: 1500, height: 1050 });
     // Allow the desktop conversation and its thread history to remount.
     await expect(page.getByText("Fieldwork", { exact: true }).first()).toBeVisible();
@@ -232,11 +286,59 @@ async function journey() {
       await expect(tile).toHaveCount(0);
       await expect(composer).toHaveValue("");
     }
-    await send(question, true);
+    if (continuity) {
+      // Hold the real outbound POST. Forward it once without changing its body.
+      const pending = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      await page.route(
+        "**/api/chat/" + id + "/complete",
+        async (route) => {
+          pending.resolve();
+          await resume.promise;
+          await route.continue();
+        },
+        { times: 1 }
+      );
+      const sending = send(question, true);
+      await Promise.race([pending.promise, sending]);
+      await returnToDocument("admission");
+      await toChat();
+      resume.resolve();
+      await sending;
+      // The worker cannot consume this accepted task until the UI returns.
+      await returnToDocument("queued");
+      await back.click();
+      await expect(dlg.getByRole("button", { name: "North ridge", exact: true })).toBeFocused();
+      await expect(dlg.getByRole("heading", { name: "Survey log" })).toBeVisible();
+      await shot("restored-table");
+      await toChat();
+      await mark("start-chat");
+      await gate("streaming");
+      await returnToDocument("streaming");
+      await mark("finish-stream");
+      await expect
+        .poll(
+          async () =>
+            (
+              await (
+                await page.request.get(origin + "api/chat/" + id + "/messages", { headers })
+              ).json()
+            ).messages.some((m) => m.role === "assistant" && m.content === "Captured"),
+          { timeout: 30000 }
+        )
+        .toBe(true);
+      await expect(dlg).toBeVisible();
+      await toChat();
+    } else await send(question, true);
     await expect(page.getByText(/Evidence used · North ridge · values\/Count/)).toBeVisible({
       timeout: 30000,
     });
     await shot("evidence");
+    if (continuity) {
+      await returnToDocument("completed");
+      await toChat();
+      await expect(page.getByText(/Evidence used · North ridge · values/)).toBeVisible();
+    }
     await composer.fill(question);
     await send(question, false);
     // A blank composer does not prove completion. Await both saved replies
@@ -256,7 +358,8 @@ async function journey() {
       .toBe(2);
     await composer.fill(question);
     await expect(button("Send")).toBeEnabled({ timeout: 30000 });
-    expect(await visit()).toBe(north);
+    if (continuity) await returnToDocument("ordinary");
+    else expect(await visit()).toBe(north);
     await handoff();
     await composer.fill("Quasar?");
     await send("Quasar?", true);
@@ -264,22 +367,81 @@ async function journey() {
     await expect(page.getByText(/Provider error: try again/i)).toHaveCount(0);
     await shot("insufficient");
     expect(sent).toHaveLength(3);
-    await writeFile(output + "/receipts.json", JSON.stringify({ north, id, receipts }, null, 2));
+    let transcript;
     await composer.fill(question);
     await expect(button("Send")).toBeEnabled({ timeout: 15000 });
-    expect(await visit()).toBe(north);
+    if (continuity) {
+      await returnToDocument("failed");
+      await handoff();
+      await send(question, true);
+      await gate("cancelling");
+      const cancelled = page.waitForResponse((r) =>
+        r.url().endsWith("/api/tasks/" + receipts[3].task_id + "/cancel")
+      );
+      await button("Stop").click();
+      // The unmodified internal profile exposes task events, but no Stop POST.
+      // A refused Stop must leave the request active and observable.
+      expect((await cancelled).status()).toBe(404);
+      await expect(page.getByText(/stop request could not be confirmed/i)).toBeVisible();
+      await shot("stop-unconfirmed");
+      await mark("finish-cancel");
+      await expect(page.getByText("Question cancelled.", { exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+      await shot("transport-cancelled");
+      await returnToDocument("cancelled");
+      const history = await page.request.get(origin + "api/chat/" + id + "/messages", { headers });
+      transcript = (await history.json()).messages.map(({ id, role, content }) => ({
+        id,
+        role,
+        content,
+      }));
+      expect(transcript.filter((m) => m.role === "user").map((m) => m.id)).toEqual(
+        receipts.map((r) => r.mid)
+      );
+      expect(transcript.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual([
+        "Captured",
+        "Captured",
+      ]);
+    } else expect(await visit()).toBe(north);
+    await writeFile(
+      output + "/receipts.json",
+      JSON.stringify({ north, id, receipts, transcript, steps }, null, 2)
+    );
     await expect(permitted).toBeChecked();
     await permitted.click();
     await expect(dlg).toContainText("Reading only");
     await expect(askButton).toBeDisabled();
     await expect(dlg).toContainText("PRIVATE_PROBE");
     await shot("withdrawn");
+    if (continuity) {
+      await toChat();
+      await returnToDocument("withdrawn");
+      await expect(permitted).not.toBeChecked();
+      await expect(askButton).toBeDisabled();
+    }
     await dlg.getByRole("button", { name: "Back", exact: true }).click();
     await dlg.getByRole("button", { name: "South ridge", exact: true }).click();
     await expect(permitted).toBeChecked();
     await permitted.click();
     await expect(dlg).toContainText("Reading only");
     expect(changes).toEqual([true, true, false, false]);
+    if (continuity) {
+      await dlg.getByRole("button", { name: "Back to Library" }).click();
+      const shelf = page.getByTestId("library-primary-frame");
+      await expect(shelf.getByTestId("library-filter-documents")).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await expect(
+        shelf
+          .locator("[data-spaces-root]")
+          .filter({ hasText: "Expedition journal" })
+          .getByRole("button", { name: "Open in Spaces" })
+      ).toBeFocused();
+      await shot("returned-library");
+      expect(sent).toHaveLength(4);
+    }
     return;
   }
   const localRead = () =>

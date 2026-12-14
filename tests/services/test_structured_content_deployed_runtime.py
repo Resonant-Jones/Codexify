@@ -69,15 +69,51 @@ MockEmbeddingBackend.encode = encode
 
 CHAT = """
 import os, redis, json
+from pathlib import Path
 from guardian.workers import chat_worker
 from guardian.core import chat_completion_service as completion
 from guardian.core.completion_terminal import CompletionTerminalEvidence
 from guardian.protocol_tokens import CompletionTerminalStatus
 
 
+def gate(name):
+    import time
+    root = Path(os.environ["S4_GATE"])
+    deadline = time.monotonic() + (240 if name == "start-chat" else 80)
+    while not (root / name).exists():
+        assert time.monotonic() < deadline, name
+        time.sleep(.05)
+
+
+if os.environ.get("S4_GATE"):
+    gate("start-chat")
+
+
 class Response:
     def __iter__(self):
-        yield "Captured"
+        if os.environ.get("S4_GATE") and queue.llen("captured") == 1:
+            yield "Cap"
+            (Path(os.environ["S4_GATE"]) / "streaming").touch()
+            gate("finish-stream")
+            yield "tured"
+        elif os.environ.get("S4_GATE") and queue.llen("captured") == 3:
+            (Path(os.environ["S4_GATE"]) / "cancelling").touch()
+            gate("finish-cancel")
+            # The internal profile excludes the Stop POST. This separate
+            # transport terminal goes through the normal worker and broker.
+            return CompletionTerminalEvidence(
+                status=CompletionTerminalStatus.CANCELLED,
+                visible_output_emitted=False,
+                explicit_provider_terminal_observed=False,
+                finish_reason=None,
+                transport_ended_cleanly=False,
+                provider="local",
+                model="mock-model",
+                failure_kind="cancelled",
+                retry_permitted=False,
+            )
+        else:
+            yield "Captured"
         return CompletionTerminalEvidence(
             status=CompletionTerminalStatus.SUCCESS,
             visible_output_emitted=True,
@@ -660,6 +696,17 @@ def test_focused_ask_guardian(deployment, temporary_postgres, monkeypatch, tmp_p
     )
 
 
+def test_focused_guardian_return(deployment, temporary_postgres, monkeypatch, tmp_path):
+    _authenticated_access(
+        deployment,
+        temporary_postgres,
+        monkeypatch,
+        tmp_path,
+        focused=True,
+        continuity=True,
+    )
+
+
 def _authenticated_access(
     deployment,
     temporary_postgres,
@@ -668,6 +715,7 @@ def _authenticated_access(
     *,
     selected=False,
     focused=False,
+    continuity=False,
 ):
     """Drive the real web app with independent Guardian processes on disposable services."""
     import threading
@@ -731,6 +779,9 @@ while not Path({str(root/'browser/start-indexing')!r}).exists():
             gate
             + "from guardian.workers.document_embed_worker import run_forever; run_forever()",
         )
+        if continuity:
+            env["S4"] = "1"
+            workers["S4_GATE"] = str(root / "browser")
         chat = _start(stack, workers, root / "chat.log", CHAT)
         print("embedding PID", embed.pid, "chat PID", chat.pid, "ports", ports)
         print(compose("ps", "--format", "{{.Name}} {{.ID}}", "db", "redis", "chroma"))
@@ -738,7 +789,7 @@ while not Path({str(root/'browser/start-indexing')!r}).exists():
         def verify(account, other, base, foreign, archived):
             if focused:
                 assert embed.poll() is None and chat.poll() is None
-                _focused_proof(root, engine, queue)
+                _focused_proof(root, engine, queue, continuity=continuity)
                 return
             assert embed.poll() is None and chat.poll() is None
             with engine.connect() as conn:
@@ -1080,15 +1131,16 @@ def _selected_requests(
     )
 
 
-def _focused_proof(root, engine, queue):
+def _focused_proof(root, engine, queue, *, continuity=False):
     from guardian.queue.task_events import _stream_key
 
     proof = json.loads((root / "browser/receipts.json").read_text())
     key = proof["north"]
     receipts = proof["receipts"]
-    assert len(receipts) == 3
+    assert len(receipts) == (4 if continuity else 3)
     captures = [json.loads(item) for item in queue.lrange("captured", 0, -1)]
-    assert len(captures) == 2
+    assert len(captures) == (3 if continuity else 2)
+    proof["model_calls"] = len(captures)
     first = [
         next(
             json.loads(msg["content"])[0]
@@ -1104,6 +1156,19 @@ def _focused_proof(root, engine, queue):
     collection = _create_chroma_client("/forbidden").get_collection(NAME)
     assert collection.get(where={"doc_id": key})["ids"]
     with engine.connect() as conn:
+        if continuity:
+            assert (
+                conn.scalar(
+                    text(
+                        "SELECT count(*) FROM chat_completion_attempts WHERE thread_id=:id"
+                    ),
+                    {"id": proof["id"]},
+                )
+                == 4
+            )
+            assert len({item["task_id"] for item in receipts}) == 4
+            assert len({item["request_id"] for item in receipts}) == 4
+            assert len({item["mid"] for item in receipts}) == 4
         for i, receipt in enumerate(receipts):
             task = receipt["task_id"]
             row = conn.execute(
@@ -1123,9 +1188,18 @@ def _focused_proof(root, engine, queue):
             (event,) = [
                 fields
                 for _, fields in queue.xrange(_stream_key(task))
-                if fields[b"type"] in (b"task.completed", b"task.failed")
+                if fields[b"type"]
+                in (b"task.completed", b"task.failed", b"task.cancelled")
             ]
             data = json.loads(event[b"data"])
+            receipt["terminal"] = event[b"type"].decode()
+            receipt["assistant"] = row.completed_message_id
+            if i == 3:
+                assert (
+                    event[b"type"] == b"task.cancelled" and not row.completed_message_id
+                )
+                assert first[2]["document_id"] == key
+                continue
             if i == 2:
                 assert (
                     event[b"type"] == b"task.failed"

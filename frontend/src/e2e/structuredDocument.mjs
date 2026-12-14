@@ -33,13 +33,19 @@ const server = await createServer({
  import Focused from "/features/workspace/components/FocusedDocumentView.tsx"
  window.presentSelection = (id) => {
       const host = document.body.appendChild(document.createElement("div"));
-      createRoot(host).render(React.createElement(Focused, {
-        id, scope: {kind:"project", projectId:1, threadId:null}, onReturn: () => {},
-        ask: {projectId:1, async open(target) {
+      const root = createRoot(host);
+      const show = resume => root.render(React.createElement(Focused, {
+        id, scope: {kind:"project", projectId:1, threadId:null}, resume, onReturn: () => root.unmount(),
+        ask: {projectId:1, async open(target, _signal, visits) {
           host.dataset.s3d = JSON.stringify(target);
+          root.render(React.createElement("button", {
+            style: {position:"fixed",top:12,left:12,zIndex:10000},
+            onClick: () => show({projectId:target.projectId,visits})
+          },"Resume fixture"));
           return true;
         }},
       }));
+      show();
  }
  injectCssVars()
  resolveAuthStateOnBoot()
@@ -154,13 +160,40 @@ async function journey() {
     await page.evaluate((id) => globalThis.presentSelection(id), key);
     await presented("Expedition journal");
     await openLink("Work", "Survey log");
+    await page.setViewportSize({ width: 390, height: 812 });
+    const table = dialog.getByRole("region", { name: "Survey log records" });
+    await table.evaluate((node) => {
+      node.scrollLeft = 24;
+    });
+    expect(await table.evaluate((node) => node.scrollLeft)).toBe(24);
     const record = await openLink("North ridge", "North ridge");
+    await shot("selected-record");
     await link("Ask Guardian").click();
+    await expect(dialog).toHaveCount(0);
+    const resume = page.getByRole("button", { name: "Resume fixture" });
+    await expect(resume).toBeInViewport();
+    const [current] = await Promise.all([
+      page.waitForResponse((res) => new URL(res.url()).pathname === pathFor(record.id)),
+      resume.click(),
+    ]);
+    expect(current.ok()).toBe(true);
+    expect((await current.json()).id).toBe(record.id);
+    await presented("North ridge");
+    await shot("returned-record");
+    await link("Back").click();
+    await presented("Survey log");
+    await expect(link("North ridge")).toBeFocused();
+    expect(await table.evaluate((node) => node.scrollLeft)).toBe(24);
+    await shot("returned-position");
+    await link("Back").click();
+    await presented("Expedition journal");
+    await expect(link("Work")).toBeFocused();
+    expect((await session()).drafts[before.activeTabId]).toBe("Remember the ridge");
     const selected = JSON.parse(await page.locator("[data-s3d]").last().getAttribute("data-s3d"));
     expect(selected.id).toBe(record.id);
     expect(selected.title).toBe(record.title);
     await writeFile(output + "/selection.json", JSON.stringify(selected));
-    await shot("selected-record");
+    await shot("returned-root");
     return;
   }
   for (const size of ["desktop", "narrow"]) {

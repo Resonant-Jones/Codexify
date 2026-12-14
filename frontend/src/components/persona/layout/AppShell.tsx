@@ -46,7 +46,7 @@ import { usePeopleMessagingState } from "@/features/contacts/usePeopleMessagingS
 import FlowBuilderPage from "@/features/flowBuilder/FlowBuilderPage";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import DocumentsView from "@/components/documents/DocumentsView";
-import FocusedDocumentView from "@/features/workspace/components/FocusedDocumentView";
+import FocusedDocumentView, { type Visit } from "@/features/workspace/components/FocusedDocumentView";
 import { getRuntimeConfigVersion, subscribeRuntimeConfigState } from "@/lib/runtimeConfig";
 import LibraryView, { type LibraryOrigin } from "@/components/library/LibraryView";
 import SidebarRoot from "@/components/sidebar/SidebarRoot";
@@ -1558,15 +1558,16 @@ export default function AppShell({
     selectDocumentsProject(null)
   );
   const runtimeVersion = React.useSyncExternalStore(subscribeRuntimeConfigState, getRuntimeConfigVersion);
-  // Keep the Library mounted. A focus request belongs only to this discovery
+  // A focus request belongs only to this discovery
   // session, even if another endpoint or account reuses the same document id.
   const librarySession = useMemo(
-    () => ({ auth, runtimeVersion, documentsScope, view, activeRoomId, startupLocked }),
-    [auth, runtimeVersion, documentsScope, view, activeRoomId, startupLocked]
+    () => ({ auth, runtimeVersion, documentsScope, activeRoomId, startupLocked }),
+    [auth, runtimeVersion, documentsScope, activeRoomId, startupLocked]
   );
   const [focusRequest, setFocusRequest] = useState<{
     session: typeof librarySession;
     origin: LibraryOrigin;
+    resume?: { visits: Visit[]; projectId: number };
     returning: boolean;
     sequence: number;
   } | null>(null);
@@ -1577,6 +1578,7 @@ export default function AppShell({
   const [handoff, setHandoff] = useState<{
     owner: typeof conversationOrigin;
     origin: ConversationOrigin;
+    reader?: { session: typeof librarySession; origin: LibraryOrigin; visits: Visit[]; projectId: number; sequence: number };
     question?: QuestionSelection;
   }>();
   const returned =
@@ -1586,7 +1588,12 @@ export default function AppShell({
   }, [handoff, returned]);
   const focusSequence = useRef(0);
   const focusedBack = useRef<(() => void) | null>(null);
-  const focused = focusRequest?.session === librarySession ? focusRequest : null;
+  const reader = returned?.reader?.session === librarySession ? returned.reader : undefined;
+  const focused =
+    focusRequest?.session === librarySession &&
+    (view === "library" || (reader && focusRequest.resume && focusRequest.sequence === reader.sequence))
+      ? focusRequest
+      : null;
   React.useLayoutEffect(() => {
     if (focusRequest && !focused) setFocusRequest(null);
   }, [focusRequest, focused]);
@@ -1596,6 +1603,27 @@ export default function AppShell({
     // Back dismisses this layer. No document, account or scope goes into history.
     if (!focused) window.history.pushState({ spacesFocus: true }, "");
     setFocusRequest({ session: librarySession, origin, returning: false, sequence: ++focusSequence.current });
+  };
+  // A return overlays the existing conversation. Its task observer, composer
+  // and session tab stay mounted. Only a new Ask may stage another selector.
+  const returnToReader = () => {
+    if (!returned || !reader || focused || getAuthState() !== auth ||
+        getRuntimeConfigVersion() !== runtimeVersion || focusSequence.current !== reader.sequence) return;
+    const owner = conversationOrigin.current;
+    if (owner?.spine !== returned.origin.spine || owner.tabId !== returned.origin.tabId ||
+        owner.threadId !== returned.origin.threadId || owner.projectId !== reader.projectId) return;
+    window.history.pushState({ spacesFocus: true }, "");
+    setFocusRequest({
+      session: reader.session,
+      origin: reader.origin,
+      sequence: reader.sequence,
+      returning: false,
+      resume: reader,
+    });
+  };
+  const closeReader = () => {
+    setFocusRequest(null);
+    if (window.history.state?.spacesFocus) window.history.back();
   };
   const dismissFocus = useCallback(() => {
     setFocusRequest((current) => current && { ...current, returning: true });
@@ -1608,6 +1636,8 @@ export default function AppShell({
       if (event.isTrusted && window.location.href === origin && focusedBack.current) {
         window.history.pushState({ spacesFocus: true }, "");
         focusedBack.current();
+      } else if (focused?.resume) {
+        setFocusRequest(null);
       } else {
         dismissFocus();
       }
@@ -4443,6 +4473,17 @@ export default function AppShell({
                           conversationOrigin={conversationOrigin}
                           returnSpine={returned?.origin.spine}
                           question={returned?.question}
+                          documentReturn={reader && returned ? {
+                            origin: returned.origin,
+                            open: returnToReader,
+                            retire: () => {
+                              if (focusSequence.current !== reader.sequence) return;
+                              focusSequence.current++;
+                              setHandoff((prev) => prev?.reader === reader
+                                ? { ...prev, reader: undefined, question: undefined }
+                                : prev);
+                            },
+                          } : undefined}
                           pendingDocumentTiles={pendingComposerDocumentTiles}
                           onPendingDocumentTilesConsumed={() =>
                             setPendingComposerDocumentTiles([])
@@ -4779,14 +4820,16 @@ export default function AppShell({
         <FocusedDocumentView
           key={focused.sequence}
           backRef={focusedBack}
+          resume={focused.resume}
+          onConversation={focused.resume ? closeReader : undefined}
           ask={{
             projectId: conversationOrigin.current?.projectId ?? null,
             threadTitle: conversationOrigin.current?.title,
-            async open(target, signal) {
+            async open(target, signal, visits) {
               const origin = conversationOrigin.current;
               if (!origin || origin.projectId !== target.projectId) return false;
               const { spine, threadId, tabId } = origin;
-              const invocation = focused.sequence;
+              let invocation = focused.sequence;
               const current = () =>
                 getAuthState() === auth &&
                 auth.status === "authenticated" &&
@@ -4812,6 +4855,7 @@ export default function AppShell({
                 access.embedding_status !== "ready"
               )
                 return false;
+              if (focused.resume) invocation = ++focusSequence.current;
               const clear = () =>
                 setHandoff((prev) =>
                   prev?.question?.invocation === invocation
@@ -4821,6 +4865,13 @@ export default function AppShell({
               setHandoff({
                 owner: conversationOrigin,
                 origin,
+                reader: {
+                  session: librarySession,
+                  origin: focused.origin,
+                  visits,
+                  projectId: target.projectId,
+                  sequence: invocation,
+                },
                 question: { ...target, tabId, threadId, invocation, current, clear },
               });
               setFocusRequest(null);
@@ -4833,6 +4884,14 @@ export default function AppShell({
           scope={documentsScope}
           onReturn={() => {
             dismissFocus();
+            if (focused.resume) {
+              // Keep the exact Library query instead of seeding from chat.
+              documentsEntrySeededRef.current = true;
+              setDocumentsScopeReady(true);
+              window.history.replaceState({}, "", resolvePathForView("library", null));
+              setView("library");
+              return;
+            }
             if (window.history.state?.spacesFocus) window.history.back();
           }}
         />

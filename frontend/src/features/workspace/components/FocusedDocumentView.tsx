@@ -5,7 +5,16 @@ import type { DocumentsScope } from "@/components/documents/documentScopeProject
 import { buildLibraryResourceProjection } from "@/components/library/libraryResourceProjection";
 import type { DocumentLike } from "@/types/documents";
 
-import { STRUCTURED_MIME, type AskAction, type Target } from "../structuredDocument";
+import {
+  documentAccess,
+  loadView,
+  STRUCTURED_MIME,
+  type AskAction,
+  type Target,
+  type DocumentView,
+  type QuestionTarget,
+  type Run,
+} from "../structuredDocument";
 
 import StructuredDocument from "./StructuredDocument";
 
@@ -59,17 +68,21 @@ type Props = {
   id: string;
   scope: DocumentsScope;
   onReturn: () => void;
-  ask?: AskAction;
+  ask?: Omit<AskAction, "open"> & {
+    open: (target: QuestionTarget, signal: AbortSignal, visits: Visit[]) => Promise<boolean>;
+  };
+  resume?: { projectId: number; visits: Visit[] };
+  onConversation?: () => void;
   backRef?: React.MutableRefObject<(() => void) | null>;
 };
 
-type Visit = {
+export type Visit = {
   id: string;
   position?: {
     offset: number;
     top: number;
     left: number;
-    target: string;
+    target?: string;
     occurrence: number;
   };
 };
@@ -80,6 +93,38 @@ function linksTo(container: HTMLElement, id: string) {
   ).filter((link) => link.dataset.documentTarget === id);
 }
 
+// Only Guardian-resolved relationship fields can establish a saved edge.
+// Never follow a title, raw URL, attachment owner or client-supplied body.
+function linksToDocument(view: DocumentView, target: string) {
+  const matches = (link: Target | null) => link?.id === target;
+  const runs = (items: Run[]) => items.some((run) => matches(run.target));
+  function blocks(items: NonNullable<DocumentView["blocks"]>): boolean {
+    return items.some(
+      (b) =>
+        matches(b.target) ||
+        runs(b.runs) ||
+        b.cells?.some(runs) ||
+        (b.asset && runs(b.asset.caption)) ||
+        blocks(b.children)
+    );
+  }
+  return (
+    blocks(view.blocks ?? []) ||
+    view.tables.some((table) =>
+      table.records.some(
+        (row) =>
+          matches(row.page) ||
+          row.cells.some(
+            (cell) =>
+              cell.links?.some(matches) ||
+              (cell.runs && runs(cell.runs)) ||
+              cell.files?.some((file) => runs(file.caption))
+          )
+      )
+    )
+  );
+}
+
 export default function FocusedDocumentView(props: Props) {
   const { id, scope } = props;
   return (
@@ -87,10 +132,13 @@ export default function FocusedDocumentView(props: Props) {
   );
 }
 
-function Activity({ id, scope, onReturn, backRef, ask }: Props) {
+function Activity({ id, scope, onReturn, backRef, ask, resume, onConversation }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [visits, setVisits] = useState<Visit[]>([{ id }]);
+  const [visits, setVisits] = useState<Visit[]>(() => resume?.visits ?? [{ id }]);
+  const [notice, setNotice] = useState("");
+  const restoring = useRef(Boolean(resume));
+  const pageOffset = useRef(0);
   const current = visits[visits.length - 1];
   const nested = visits.length > 1;
   const back = useCallback(() => {
@@ -109,6 +157,7 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
   function open(target: Target, offset: number, trigger: HTMLButtonElement) {
     const host = content.current;
     if (!host) return;
+    setNotice("");
     const occurrence = linksTo(host, target.id).indexOf(trigger);
     if (occurrence < 0) return;
     const position = {
@@ -125,6 +174,12 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
     const host = content.current;
     const saved = current.position;
     if (!host || !saved) return;
+    if (!saved.target) {
+      host.scrollTop = saved.top;
+      const table = host.querySelector<HTMLElement>(".sd-scroll");
+      if (table) table.scrollLeft = saved.left;
+      return;
+    }
     const link = linksTo(host, saved.target)[saved.occurrence];
     if (!link) return;
     for (let node = link.parentElement; node && node !== host; node = node.parentElement) {
@@ -159,10 +214,35 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
             resource.sourceId === key &&
             resource.mimeType === STRUCTURED_MIME
         );
-      return listed(id) && (scope.kind !== "thread" || (listed(current.id) && listed(ownerId)));
+      if (!listed(id) || (scope.kind === "thread" && (!listed(current.id) || !listed(ownerId))))
+        return false;
+      if (resume && restoring.current) {
+        if (
+          visits[0]?.id !== id ||
+          (scope.projectId != null && scope.projectId !== resume.projectId)
+        )
+          return false;
+        // Recheck membership, independent of cognitive enablement. No cached
+        // body is rendered, including while resolving a lost intermediate hop.
+        const access = await documentAccess(current.id, signal);
+        if (signal.aborted || access.project_id !== resume.projectId) return false;
+        for (let i = 0; i < visits.length - 1; i++) {
+          const parent = visits[i];
+          if (signal.aborted || (scope.kind === "thread" && !listed(parent.id))) return false;
+          const fresh = await loadView(parent.id, parent.position?.offset ?? 0, signal);
+          if (!linksToDocument(fresh, visits[i + 1].id)) return false;
+        }
+      }
+      return true;
     },
-    [id, current.id, scope]
+    [id, current.id, scope, resume, visits]
   );
+
+  const fallback = useCallback(() => {
+    if (!restoring.current || !nested) return;
+    setNotice("The previous location is unavailable. Returning to the nearest available page.");
+    back();
+  }, [back, nested]);
 
   return (
     <dialog
@@ -170,7 +250,7 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
       aria-label="Spaces document"
       onCancel={(event) => {
         event.preventDefault();
-        onReturn();
+        (onConversation ?? onReturn)();
       }}
       className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden border-0 bg-[var(--panel-sheet)] p-0 text-[var(--text)]"
     >
@@ -183,10 +263,24 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
           >
             <ArrowLeft size={16} aria-hidden /> Back to Library
           </button>
-          <span className="flex items-center gap-2 text-sm font-semibold">
+          {onConversation && (
+            <button
+              type="button"
+              onClick={onConversation}
+              className="min-h-10 rounded-full border border-[var(--panel-border)] px-3 text-sm hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
+              Back to Guardian
+            </button>
+          )}
+          <span className="hidden items-center gap-2 text-sm font-semibold sm:flex">
             <PanelsTopLeft size={16} aria-hidden /> Spaces
           </span>
         </header>
+        {notice && (
+          <p role="status" className="px-4 py-1 text-sm">
+            {notice}
+          </p>
+        )}
         {nested && (
           <nav
             aria-label="Focused document navigation"
@@ -221,12 +315,30 @@ function Activity({ id, scope, onReturn, backRef, ask }: Props) {
                 async open(target, signal) {
                   if (target.id !== current.id || !(await verifyOrigin(signal)) || signal.aborted)
                     return false;
-                  return ask.open(target, signal);
+                  const host = content.current;
+                  if (!host) return false;
+                  const position = {
+                    offset: pageOffset.current,
+                    top: host.scrollTop,
+                    left: host.querySelector<HTMLElement>(".sd-scroll")?.scrollLeft ?? 0,
+                    occurrence: 0,
+                  };
+                  return ask.open(target, signal, [
+                    ...visits.slice(0, -1),
+                    { id: current.id, position },
+                  ]);
                 },
               }
             }
             initialOffset={current.position?.offset}
-            onPresented={restorePosition}
+            onPage={(offset) => {
+              pageOffset.current = offset;
+            }}
+            onUnavailable={fallback}
+            onPresented={() => {
+              restoring.current = false;
+              restorePosition();
+            }}
             verifyOrigin={verifyOrigin}
             onNavigate={open}
           />

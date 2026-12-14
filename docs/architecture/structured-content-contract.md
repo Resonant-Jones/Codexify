@@ -424,3 +424,35 @@ uses FAISS and a development credential. Only the separate deployment test
 qualifies the authenticated composer path. The model transport and embeddings
 were controlled. The passage limit, live provider, packaging, post-conversation
 portability and release restrictions remain unchanged.
+
+### Focused reading continuity · S4 · 2026-12-14
+
+[Return to document](./library-projects-spaces-product-surface-contract.md#return-to-the-focused-document--s4--2026-12-14)
+uses the visit retained by AppShell. Guardian checks the current Project,
+document and resolved links on fresh reads. A withdrawn cognitive grant
+still allows an otherwise authorized reader to return. Returning never
+writes a grant, starts indexing or supplies a selector for the next turn.
+
+The [authenticated continuity test](../../tests/services/test_structured_content_deployed_runtime.py)
+used the same internal profile as S3-D. The browser returned to North ridge
+before the admission response, while queued, during controlled streaming
+and after terminal outcomes. It reopened the same thread and restored the
+Library origin. Four authored messages produced four distinct attempts and
+three model calls. The selected and ordinary questions completed with
+different leading evidence. Insufficient evidence failed before generation.
+The fourth attempt ended in cancellation through the controlled transport.
+The profile refused the browser's Stop POST with HTTP 404. The UI reported
+that it could not confirm the stop. Successful user cancellation on this
+profile remains unqualified.
+
+The browser exercised desktop and narrow layouts. The deployment proof
+uses scripted Notion, controlled embeddings and a controlled model. It
+does not establish live provider behavior, durable activity recovery or
+post-conversation portability. S5 and release approval remain separate.
+
+The [development browser](../../frontend/src/e2e/structuredDocument.mjs)
+separately resumed the original and independently restored record through
+a fixture callback. Each browser resolved the local record, read it again
+and returned through the saved table position and focused links to the
+root with its draft intact. The archive preserved the record ID. Neither
+the visit nor the draft was transferred between installations.

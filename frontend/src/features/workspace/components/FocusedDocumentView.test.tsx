@@ -396,7 +396,9 @@ it.each([null, 42])("keeps focus when the conversation Project is %s", async (pr
 
 it("invalidates a pending handoff on dismissal without submitting or granting access", async () => {
   eligibleView();
-  const open = vi.fn((_target: unknown, _signal: AbortSignal) => new Promise<boolean>(() => {}));
+  const open = vi.fn(
+    (_target: unknown, _signal: AbortSignal, _visits: unknown) => new Promise<boolean>(() => {})
+  );
   const { unmount } = render(
     <FocusedDocumentView id="root" scope={scope} onReturn={vi.fn()} ask={{ projectId: 7, open }} />
   );
@@ -406,7 +408,8 @@ it("invalidates a pending handoff on dismissal without submitting or granting ac
   await waitFor(() =>
     expect(open).toHaveBeenCalledExactlyOnceWith(
       { id: "root", title: "Field notes", projectId: 7, projectName: "Survey" },
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      [{ id: "root", position: expect.objectContaining({ offset: 0 }) }]
     )
   );
   const signal = open.mock.calls[0][1];
@@ -415,4 +418,109 @@ it("invalidates a pending handoff on dismissal without submitting or granting ac
   expect(fetchView.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(
     true
   );
+});
+
+const resume = {
+  projectId: 7,
+  visits: [
+    { id: "root", position: { offset: 25, top: 83, left: 19, occurrence: 0, target: "child" } },
+    { id: "child", position: { offset: 0, top: 170, left: 0, occurrence: 0 } },
+  ],
+};
+
+function resumeView() {
+  return render(
+    <FocusedDocumentView
+      id="root"
+      scope={scope}
+      resume={resume}
+      onReturn={vi.fn()}
+      onConversation={vi.fn()}
+    />
+  );
+}
+
+const status = (document_id: string, project_id = 7) =>
+  Response.json({
+    document_id,
+    project_id,
+    enabled: false,
+    embedding_status: "ready",
+  });
+
+const database = () =>
+  Response.json({
+    id: "root",
+    kind: "database",
+    title: "Database",
+    provider: "Archive",
+    blocks: [],
+    page_size: 25,
+    tables: [{ columns: [], total: 26, records: [{ page: target("child"), cells: [] }] }],
+  });
+
+it("rechecks the saved table page before restoring a withdrawn but readable record", async () => {
+  fetchView
+    .mockResolvedValueOnce(status("child"))
+    .mockResolvedValueOnce(database())
+    .mockResolvedValueOnce(view("child"))
+    .mockResolvedValueOnce(database());
+  resumeView();
+  const heading = await screen.findByRole("heading");
+  expect(heading).toHaveFocus();
+  expect(heading).toHaveTextContent("Content child");
+  expect(screen.getByRole("article").parentElement!.scrollTop).toBe(170);
+  expect(fetchView.mock.calls[1][0]).toMatch(/root\/structured\?offset=25$/);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByText("Same label")).toHaveFocus();
+  expect(screen.getByRole("region").scrollLeft).toBe(19);
+  expect(screen.getByRole("article").parentElement!.scrollTop).toBe(83);
+  expect(fetchView.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(
+    true
+  );
+});
+
+it.each(["deleted", "missing link", "changed Project"])(
+  "falls back to a freshly authorized ancestor for %s",
+  async (denial) => {
+    fetchView.mockResolvedValueOnce(status("child", denial === "changed Project" ? 9 : 7));
+    if (denial !== "changed Project")
+      fetchView.mockResolvedValueOnce(denial === "deleted" ? database() : view("root"));
+    if (denial === "deleted") fetchView.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    fetchView.mockResolvedValueOnce(status("root")).mockResolvedValueOnce(view("root"));
+    resumeView();
+    expect(await screen.findByRole("heading")).toHaveTextContent("Content root");
+    expect(screen.getByText(/previous location is unavailable/)).toBeVisible();
+    expect(screen.queryByText("Content child")).toBeNull();
+    expect(
+      fetchView.mock.calls.filter(([url]) => String(url).includes("child/structured"))
+    ).toHaveLength(denial === "deleted" ? 1 : 0);
+  }
+);
+
+it("does not render either page when the original Project is unavailable", async () => {
+  get.mockResolvedValue({ data: { count: 0, documents: [] } });
+  resumeView();
+  await screen.findByText("Document unavailable");
+  expect(screen.getByRole("button", { name: "Back to Library" })).toBeVisible();
+  expect(screen.queryByRole("heading")).toBeNull();
+  expect(fetchView).not.toHaveBeenCalled();
+});
+
+it("cannot restore a retired visit from a late relationship read", async () => {
+  let finish!: (response: Response) => void;
+  fetchView.mockResolvedValueOnce(status("child")).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const { unmount } = resumeView();
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.queryByRole("heading")).toBeNull();
+  unmount();
+  await act(async () => finish(database()));
+  expect(fetchView.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  expect(fetchView).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

@@ -109,3 +109,15 @@ selected and ordinary turns, insufficient evidence and withdrawal. The
 Inspector retains its reading and durable access controls. S4 continuity
 and S5 integrated qualification remain gated. No Scout, GD-04 or release
 approval follows.
+
+## WebUI follow-through · S4 · 2026-12-14
+
+[Return to document](../architecture/library-projects-spaces-product-surface-contract.md#return-to-the-focused-document--s4--2026-12-14)
+resumes the focused visit from its owning Guardian conversation. AppShell
+holds the return destination in memory. The focused reader checks current
+access before restoring position. SessionSpine still owns the active tab and
+draft. Returning never enables indexing or requests another completion.
+
+S5 remains the integrated qualification gate. Persistent Spaces, cross-device
+resumption, an alongside chat panel, unindexed access and document authoring
+remain deferred. GD-04 and production release remain on hold.

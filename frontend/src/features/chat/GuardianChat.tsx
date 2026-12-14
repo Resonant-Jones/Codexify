@@ -981,6 +981,7 @@ export function GuardianChat({
   prefill,
   onPrefillConsumed,
   question,
+  onReturnToDocument,
   pendingDocumentTiles,
   onPendingDocumentTilesConsumed,
   onWorkspaceToggle: _onWorkspaceToggle,
@@ -1025,6 +1026,7 @@ export function GuardianChat({
   prefill?: string;
   onPrefillConsumed?: () => void;
   question?: QuestionSelection;
+  onReturnToDocument?: () => void;
   pendingDocumentTiles?: DocumentContextTile[];
   onPendingDocumentTilesConsumed?: () => void;
   onWorkspaceToggle?: () => void;
@@ -5071,6 +5073,20 @@ export function GuardianChat({
                 reloadSignal={chatReloadVersion}
                 threadId={effectiveThreadId ?? undefined}
               />
+              {onReturnToDocument && (
+                <button
+                  type="button"
+                  className="mx-2 min-h-10 rounded-full border border-[var(--panel-border)] px-3 text-sm hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                  onClick={() => {
+                    // An in-flight authored send owns its selection until
+                    // receipt. Otherwise leave only the independent tab draft.
+                    if (!submittingQuestion.current) selectedQuestion?.clear();
+                    onReturnToDocument();
+                  }}
+                >
+                  ← Return to document
+                </button>
+              )}
               {questionNotice && <p role="status" className="px-3 py-1 text-sm break-words">{questionNotice}</p>}
               <Composer
                 question={selectedQuestion}

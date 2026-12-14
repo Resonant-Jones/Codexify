@@ -347,6 +347,7 @@ type GuardianChatWithSidebarProps = {
   onPrefillConsumed?: () => void;
   conversationOrigin?: React.MutableRefObject<ConversationOrigin | null>;
   returnSpine?: SessionSpine;
+  documentReturn?: { origin: ConversationOrigin; open: () => void; retire: () => void };
   question?: QuestionSelection;
   pendingDocumentTiles?: DocumentContextTile[];
   onPendingDocumentTilesConsumed?: () => void;
@@ -385,7 +386,7 @@ export default function GuardianChatWithSidebar({
   userProfession = "",
   prefill,
   onPrefillConsumed,
-  conversationOrigin, returnSpine, question,
+  conversationOrigin, returnSpine, question, documentReturn,
   pendingDocumentTiles,
   onPendingDocumentTilesConsumed,
   onWorkspaceToggle,
@@ -620,9 +621,10 @@ export default function GuardianChatWithSidebar({
   const handleSelectedProjectChange = React.useCallback(
     (id: string | null, name: string | null = null) => {
       if (!persistProjectSelection(id, name)) return;
+      if (documentReturn && Number(id) !== documentReturn.origin.projectId) documentReturn.retire();
       invalidateThreadQuery();
     },
-    [invalidateThreadQuery, persistProjectSelection]
+    [invalidateThreadQuery, persistProjectSelection, documentReturn]
   );
   React.useEffect(() => {
     if (!selectedProjectId || selectedProjectName?.trim()) return;
@@ -1634,6 +1636,27 @@ export default function GuardianChatWithSidebar({
     selectedProjectId,
     activeThread.title,
   ]);
+  const returnOwner = documentReturn?.origin;
+  const canReturn = returnOwner && sessionReady && sessionSpine === returnOwner.spine &&
+    activeSessionTabId === returnOwner.tabId && activeSessionTab?.threadId === String(returnOwner.threadId) &&
+    sidebarSnapshot.activeThreadId === returnOwner.threadId &&
+    sidebarSnapshot.activeThreadProjectId === returnOwner.projectId &&
+    (!selectedProjectId || Number(selectedProjectId) === returnOwner.projectId);
+  // A filtered or reloading sidebar can temporarily omit the active
+  // thread. Hide the action then. Retire it on a confirmed owner change.
+  React.useLayoutEffect(() => {
+    if (!documentReturn || !sessionReady || !activeSessionTab || !sessionSpine) return;
+    const owner = documentReturn.origin;
+    if (
+      sessionSpine !== owner.spine ||
+      activeSessionTabId !== owner.tabId ||
+      activeSessionTab.threadId !== String(owner.threadId) ||
+      (sidebarSnapshot.activeThreadId === owner.threadId &&
+        sidebarSnapshot.activeThreadProjectId != null &&
+        sidebarSnapshot.activeThreadProjectId !== owner.projectId)
+    ) documentReturn.retire();
+  }, [documentReturn, sessionReady, sessionSpine, activeSessionTab, activeSessionTabId, sidebarSnapshot]);
+
   const effectiveThreadIdForMenu = React.useMemo(() => {
     if (!activeThread || activeThread.id === "temp") return null;
     const n = Number(activeThread.id);
@@ -2462,6 +2485,7 @@ export default function GuardianChatWithSidebar({
                   prefill={prefill}
                   onPrefillConsumed={onPrefillConsumed}
                   question={question}
+                  onReturnToDocument={canReturn ? documentReturn?.open : undefined}
                   pendingDocumentTiles={pendingDocumentTiles}
                   onPendingDocumentTilesConsumed={onPendingDocumentTilesConsumed}
                   onWorkspaceToggle={onWorkspaceToggle}

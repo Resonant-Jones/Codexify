@@ -547,6 +547,8 @@ export default function StructuredDocument({
   ask,
   initialOffset = 0,
   onPresented,
+  onPage,
+  onUnavailable,
 }: {
   id: string;
   onNavigate?: (target: Target, offset: number, trigger: HTMLButtonElement) => void;
@@ -554,6 +556,8 @@ export default function StructuredDocument({
   ask?: AskAction;
   initialOffset?: number;
   onPresented?: () => void;
+  onPage?: (offset: number) => void;
+  onUnavailable?: () => void;
 }) {
   // Keep orientation only for links followed in this Inspector. A fresh
   // Shelf selection starts a new trail and always loads from Guardian.
@@ -586,6 +590,12 @@ export default function StructuredDocument({
   }, [id, offset, verifyOrigin]);
   // Consume a return position once, never again on subsequent pagination.
   const restore = useRef(onPresented);
+  useEffect(() => {
+    if (active && !active.view) onUnavailable?.();
+  }, [active, onUnavailable]);
+  React.useLayoutEffect(() => {
+    if (view) onPage?.(offset);
+  }, [view, offset, onPage]);
   React.useLayoutEffect(() => {
     if (!view) return;
     heading.current?.focus();
