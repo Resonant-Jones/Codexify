@@ -732,6 +732,7 @@ def publish_staged_worker_import(
         job = (
             session.query(OpenAIAccountImportJob)
             .filter_by(id=str(job_id), source_system="notion", user_id=owner)
+            .populate_existing()
             .with_for_update()
             .one_or_none()
         )
@@ -859,6 +860,7 @@ def publish_staged_worker_import(
             job = (
                 session.query(OpenAIAccountImportJob)
                 .filter_by(id=str(job_id), source_system="notion", user_id=owner)
+                .populate_existing()
                 .with_for_update()
                 .one_or_none()
             )

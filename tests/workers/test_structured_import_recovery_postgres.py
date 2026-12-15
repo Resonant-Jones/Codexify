@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from guardian.connections.notion import credentials
@@ -753,11 +754,338 @@ def test_interrupted_duplicate_attachments_keep_shared_identity(
         assert len(outcomes) == 2
         assert {item["asset_id"] for item in outcomes} == {rows[0].asset_id}
         assert {item["state"] for item in outcomes} == {"verified"}
-        row_refs = [
-            (row.document_id, tuple(row.occurrence_path)) for row in rows
-        ]
+        row_refs = [(row.document_id, tuple(row.occurrence_path)) for row in rows]
         snapshot_id = snapshot.id
     storage = create_storage_from_env()
     for document_id, path in row_refs:
         occurrence = custody.Occurrence(snapshot_id, document_id, path)
         assert custody.read_attachment(request, db, storage, occurrence) == binary.PDF
+
+
+def _stage_private_import_for_publication(
+    authority_env, monkeypatch, tmp_path, admission_key
+):
+    _, engine, db, request, app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    replies = scripts()
+    file_id = str(UUID(int=900))
+    replies["GET", f"/blocks/{ROOT}/children", None]["results"].append(
+        {
+            "object": "block",
+            "id": file_id,
+            "type": "file",
+            "file": binary.descriptor(),
+            "has_children": False,
+            "last_edited_time": STAMP,
+        }
+    )
+    script_http(monkeypatch, replies)
+    binary.transport(monkeypatch)
+    accepted = admit(db, request, admission_key=admission_key)
+    attempt = ingestion.begin_notion_structured_import_attempt(db, accepted["job_id"])
+    from guardian.workers.account_import_worker import (
+        dispatch_structured_import_acquisition,
+    )
+
+    original_publish = structured_content_store.publish_staged_worker_import
+    captured = {}
+
+    def stage_only(**kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(
+        structured_content_store, "publish_staged_worker_import", stage_only
+    )
+    try:
+        dispatch_structured_import_acquisition(
+            db=db,
+            job_id=attempt["job_id"],
+            owner=attempt["user_id"],
+            project_id=attempt["project_id"],
+            attempt_generation=attempt["attempt_generation"],
+            app=app,
+            publish=True,
+        )
+    finally:
+        monkeypatch.setattr(
+            structured_content_store, "publish_staged_worker_import", original_publish
+        )
+    assert captured
+    return (
+        engine,
+        db,
+        app,
+        accepted,
+        attempt,
+        captured["stage_storage"],
+        captured["storage"],
+        original_publish,
+    )
+
+
+@contextmanager
+def _publication_authority_barrier(engine):
+    loaded = Event()
+    release = Event()
+    ordering = []
+    state = {"user_locks": 0}
+
+    def before_cursor_execute(
+        conn, cursor, statement, parameters, context, executemany
+    ):
+        if threading.current_thread() is threading.main_thread():
+            return
+        normalized = " ".join(statement.split())
+        upper = normalized.upper()
+        if "FROM OPENAI_ACCOUNT_IMPORT_JOBS" in upper:
+            if "FOR SHARE" in upper:
+                ordering.append("a:initial_job_read_share")
+            elif "FOR UPDATE" in upper:
+                if state["user_locks"] == 1:
+                    ordering.append("a:pre_publication_job_lock")
+                elif state["user_locks"] == 2:
+                    ordering.append("a:authoritative_locked_read")
+            else:
+                ordering.append("a:final_transaction_initial_job_read")
+        if "FROM USERS" in upper and "FOR UPDATE" in upper:
+            state["user_locks"] += 1
+            if state["user_locks"] == 2:
+                ordering.append("a:paused_before_final_authority_lock")
+                loaded.set()
+                if not release.wait(30):
+                    raise TimeoutError("publication authority barrier was not released")
+
+    event.listen(engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield loaded, release, ordering
+    finally:
+        release.set()
+        event.remove(engine, "before_cursor_execute", before_cursor_execute)
+
+
+def _independent_canonical_counts(engine):
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT "
+                "(SELECT count(*) FROM structured_snapshots), "
+                "(SELECT count(*) FROM uploaded_documents), "
+                "(SELECT count(*) FROM structured_document_mappings), "
+                "(SELECT count(*) FROM structured_attachment_custody), "
+                "(SELECT count(*) FROM media_assets), "
+                "(SELECT count(*) FROM project_document_links)"
+            )
+        ).one()
+    return {
+        "snapshots": row[0],
+        "documents": row[1],
+        "mappings": row[2],
+        "custody": row[3],
+        "assets": row[4],
+        "links": row[5],
+    }
+
+
+def _job_authority_state(db, job_id):
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, job_id)
+        intent = dict((job.checkpoint or {}).get("structured_content") or {})
+        return {
+            "status": job.status,
+            "user_id": job.user_id,
+            "attempt_generation": intent.get("attempt_generation"),
+            "cancel_requested": intent.get("cancel_requested"),
+            "publication": intent.get("publication"),
+            "staging_state": (intent.get("staging") or {}).get("state"),
+        }
+
+
+def test_committed_cancellation_before_final_lock_prevents_publication(
+    authority_env, monkeypatch, tmp_path
+):
+    (
+        engine,
+        db,
+        app,
+        accepted,
+        attempt,
+        stage_storage,
+        storage,
+        publish,
+    ) = _stage_private_import_for_publication(
+        authority_env, monkeypatch, tmp_path, "r7-cancel-race"
+    )
+    job_id = accepted["job_id"]
+    initial = _job_authority_state(db, job_id)
+    assert initial["status"] == "running"
+    assert initial["attempt_generation"] == 1
+    assert initial["cancel_requested"] is False
+    assert initial["staging_state"] == "staged"
+    assert _independent_canonical_counts(engine) == {
+        "snapshots": 0,
+        "documents": 0,
+        "mappings": 0,
+        "custody": 0,
+        "assets": 0,
+        "links": 0,
+    }
+
+    with _publication_authority_barrier(engine) as (loaded, release, ordering):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                publish,
+                db=db,
+                job_id=job_id,
+                attempt_generation=attempt["attempt_generation"],
+                app=app,
+                stage_storage=stage_storage,
+                storage=storage,
+            )
+            assert loaded.wait(20)
+            assert _job_authority_state(db, job_id) == initial
+            ingestion.cancel_notion_structured_import(db, job_id=job_id, owner="a")
+            committed = _job_authority_state(db, job_id)
+            assert committed["status"] == "running"
+            assert committed["attempt_generation"] == 1
+            assert committed["cancel_requested"] is True
+            assert committed["publication"] is None
+            ordering.append("b:cancellation_committed")
+            release.set()
+            with pytest.raises(PermissionError):
+                future.result(timeout=30)
+
+    assert ordering == [
+        "a:initial_job_read_share",
+        "a:pre_publication_job_lock",
+        "a:final_transaction_initial_job_read",
+        "a:paused_before_final_authority_lock",
+        "b:cancellation_committed",
+        "a:authoritative_locked_read",
+    ]
+    assert _independent_canonical_counts(engine) == {
+        "snapshots": 0,
+        "documents": 0,
+        "mappings": 0,
+        "custody": 0,
+        "assets": 0,
+        "links": 0,
+    }
+    final = _job_authority_state(db, job_id)
+    assert final == committed
+    assert final["cancel_requested"] is True
+    assert final["publication"] is None
+    print(
+        {
+            "scenario": "committed_cancellation",
+            "initial": initial,
+            "committed": committed,
+        }
+    )
+
+
+def test_committed_generation_replacement_before_final_lock_preserves_authority(
+    authority_env, monkeypatch, tmp_path
+):
+    (
+        engine,
+        db,
+        app,
+        accepted,
+        attempt,
+        stage_storage,
+        storage,
+        publish,
+    ) = _stage_private_import_for_publication(
+        authority_env, monkeypatch, tmp_path, "r7-generation-race"
+    )
+    job_id = accepted["job_id"]
+    initial = _job_authority_state(db, job_id)
+    assert initial["status"] == "running"
+    assert initial["attempt_generation"] == 1
+    assert initial["cancel_requested"] is False
+    assert initial["staging_state"] == "staged"
+
+    with _publication_authority_barrier(engine) as (loaded, release, ordering):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                publish,
+                db=db,
+                job_id=job_id,
+                attempt_generation=attempt["attempt_generation"],
+                app=app,
+                stage_storage=stage_storage,
+                storage=storage,
+            )
+            assert loaded.wait(20)
+            assert _job_authority_state(db, job_id) == initial
+            replacement = ingestion.begin_notion_structured_import_attempt(db, job_id)
+            assert replacement["attempt_generation"] == 2
+            committed = _job_authority_state(db, job_id)
+            assert committed["status"] == "running"
+            assert committed["attempt_generation"] == 2
+            assert committed["cancel_requested"] is False
+            assert committed["publication"] is None
+            ordering.append("b:generation_2_committed")
+            release.set()
+            with pytest.raises(PermissionError):
+                future.result(timeout=30)
+
+    assert ordering == [
+        "a:initial_job_read_share",
+        "a:pre_publication_job_lock",
+        "a:final_transaction_initial_job_read",
+        "a:paused_before_final_authority_lock",
+        "b:generation_2_committed",
+        "a:authoritative_locked_read",
+    ]
+    assert _independent_canonical_counts(engine) == {
+        "snapshots": 0,
+        "documents": 0,
+        "mappings": 0,
+        "custody": 0,
+        "assets": 0,
+        "links": 0,
+    }
+    preserved = _job_authority_state(db, job_id)
+    assert preserved == committed
+    assert preserved["attempt_generation"] == 2
+    assert preserved["publication"] is None
+    print(
+        {
+            "scenario": "generation_replacement",
+            "initial": initial,
+            "committed": committed,
+        }
+    )
+
+    published = publish(
+        db=db,
+        job_id=job_id,
+        attempt_generation=2,
+        app=app,
+        stage_storage=stage_storage,
+        storage=storage,
+    )
+    assert published["snapshot_id"]
+    assert _independent_canonical_counts(engine) == {
+        "snapshots": 1,
+        "documents": 4,
+        "mappings": 4,
+        "custody": 1,
+        "assets": 5,
+        "links": 4,
+    }
+    final = _job_authority_state(db, job_id)
+    assert final["status"] == "completed"
+    assert final["attempt_generation"] == 2
+    assert final["cancel_requested"] is False
+    assert final["publication"]["snapshot_id"] == published["snapshot_id"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, published["snapshot_id"])
+        assert snapshot is not None
+        assert snapshot.document_count == 4
+        assert snapshot.receipt["account_id"] == "a"
+        assert snapshot.receipt["attachment_outcomes"][0]["state"] == "verified"
+    print({"scenario": "generation_replacement", "published": published})
