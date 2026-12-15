@@ -685,21 +685,30 @@ def _stage_admitted_capture(
     stage_prefix = f"{staging_locator}/private-v1"
     canonical_storage = create_storage_from_env()
     staged_assets = {}
+    # Reconstruct verified deduplication identities before any occurrence can
+    # allocate a new identity, independent of traversal order.
+    for existing in existing_outcomes.values():
+        if existing.get("state") != State.VERIFIED.value:
+            continue
+        authorize()
+        facts = custody.Binary(
+            existing["asset_id"],
+            existing["staging_key"],
+            existing["sha256"],
+            existing["size"],
+            existing["mime_type"],
+        )
+        with TemporaryDirectory() as temp:
+            custody._verify_copy(private_storage, facts, Path(temp) / "verified-stage")
+        identity = (existing["sha256"], existing["mime_type"])
+        recovered_asset = staged_assets.get(identity)
+        if recovered_asset is not None and recovered_asset != existing["asset_id"]:
+            raise ValueError("Conflicting recovered attachment identity")
+        staged_assets[identity] = existing["asset_id"]
     for source_id, path in occurrence_rows:
         existing = outcomes.get((source_id, path))
         if existing and existing.get("state") == State.VERIFIED.value:
             authorize()
-            facts = custody.Binary(
-                existing["asset_id"],
-                existing["staging_key"],
-                existing["sha256"],
-                existing["size"],
-                existing["mime_type"],
-            )
-            with TemporaryDirectory() as temp:
-                custody._verify_copy(
-                    private_storage, facts, Path(temp) / "verified-stage"
-                )
             continue
         candidate = candidates.get((source_id, path))
         outcome = {

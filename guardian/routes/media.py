@@ -52,7 +52,7 @@ from guardian.core.project_ownership import (
     classify_project_ownership,
     project_row_for_presentation,
 )
-from guardian.core.storage import create_storage_from_env
+from guardian.core.storage import StorageError, create_storage_from_env
 from guardian.db.models import (
     ChatThread,
     GeneratedDocument,
@@ -3076,7 +3076,7 @@ async def list_document_artifacts(
                     storage=storage,
                 )
                 name = structured_view.title(body)
-            except (PermissionError, ValueError, OSError):
+            except (PermissionError, ValueError, OSError, StorageError):
                 name = "Structured document unavailable"
             item.update(title=name, filename=name, src_url=None)
     return {

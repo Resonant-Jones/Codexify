@@ -40,7 +40,11 @@ from tests.command_bus.test_structured_import_dispatch import (
     authority_env,  # noqa: F401 - imported pytest fixture
 )
 from tests.connections import test_notion_attachment_acquisition as binary
-from tests.connections.test_notion_structured_acquisition import ROW
+from tests.connections.test_notion_structured_acquisition import (
+    ROW,
+    script_http,
+    scripts,
+)
 from tests.migration.test_persona_profile_manifest_binding_migration import (
     temporary_postgres,  # noqa: F401 - register shared disposable-PG fixture
 )
@@ -68,6 +72,8 @@ def _child_worker(
     report_path: str,
     *,
     deliver_duplicate: bool = False,
+    duplicate_attachments: bool = False,
+    reverse_attachments: bool = False,
 ) -> None:
     """Start a new OS process, recover its queue, and run the real worker entry."""
     try:
@@ -109,17 +115,22 @@ def _child_worker(
             reply_map["GET", f"/blocks/{ROW}/children", None]["results"][0][
                 "paragraph"
             ]["rich_text"][0]["plain_text"] = "changed after admission"
-        file_id = str(UUID(int=900))
-        reply_map["GET", f"/blocks/{ROOT}/children", None]["results"].append(
-            {
-                "object": "block",
-                "id": file_id,
-                "type": "file",
-                "file": binary.descriptor(),
-                "has_children": False,
-                "last_edited_time": STAMP,
-            }
-        )
+        file_ids = [UUID(int=900)]
+        if duplicate_attachments:
+            file_ids.append(UUID(int=901))
+        if reverse_attachments:
+            file_ids.reverse()
+        for index, file_uuid in enumerate(file_ids):
+            reply_map["GET", f"/blocks/{ROOT}/children", None]["results"].append(
+                {
+                    "object": "block",
+                    "id": str(file_uuid),
+                    "type": "file",
+                    "file": binary.descriptor(name=f"manual-{index}.pdf"),
+                    "has_children": False,
+                    "last_edited_time": STAMP,
+                }
+            )
         counts = {"api": 0, "binary": 0}
         api_crashed = False
 
@@ -196,10 +207,9 @@ def _child_worker(
 
             def record_then_crash(*args, **kwargs):
                 result = record(*args, **kwargs)
-                manifest = kwargs["manifest"]
                 if any(
                     item.get("state") == "verified"
-                    for item in manifest.get("attachment_outcomes", [])
+                    for item in kwargs["outcomes"].values()
                 ):
                     _crash(CRASH_CODES[mode])
                 return result
@@ -298,11 +308,24 @@ def _child_worker(
         raise
 
 
-def _run_process(dsn, job_id, mode, report, *, deliver_duplicate=False):
+def _run_process(
+    dsn,
+    job_id,
+    mode,
+    report,
+    *,
+    deliver_duplicate=False,
+    duplicate_attachments=False,
+    reverse_attachments=False,
+):
     process = get_context("spawn").Process(
         target=_child_worker,
         args=(dsn, job_id, mode, str(report)),
-        kwargs={"deliver_duplicate": deliver_duplicate},
+        kwargs={
+            "deliver_duplicate": deliver_duplicate,
+            "duplicate_attachments": duplicate_attachments,
+            "reverse_attachments": reverse_attachments,
+        },
     )
     process.start()
     process.join(90)
@@ -318,9 +341,22 @@ def _run_process(dsn, job_id, mode, report, *, deliver_duplicate=False):
     return process.pid, json.loads(Path(report).read_text())
 
 
-def _run_crashing_process(dsn, job_id, mode, report):
+def _run_crashing_process(
+    dsn,
+    job_id,
+    mode,
+    report,
+    *,
+    duplicate_attachments=False,
+    reverse_attachments=False,
+):
     process = get_context("spawn").Process(
-        target=_child_worker, args=(dsn, job_id, mode, str(report))
+        target=_child_worker,
+        args=(dsn, job_id, mode, str(report)),
+        kwargs={
+            "duplicate_attachments": duplicate_attachments,
+            "reverse_attachments": reverse_attachments,
+        },
     )
     process.start()
     process.join(90)
@@ -646,3 +682,82 @@ def test_stale_worker_failure_cannot_overwrite_newer_attempt(
     with db.get_session() as session:
         job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
         assert job.status == "completed"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reverse", [False, True])
+def test_interrupted_duplicate_attachments_keep_shared_identity(
+    authority_env, monkeypatch, tmp_path, reverse
+):
+    _, engine, db, request, _app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    dsn = engine.url.render_as_string(hide_password=False)
+    accepted = admit(db, request, admission_key=f"duplicate-recovery-{reverse}")
+    _run_crashing_process(
+        dsn,
+        accepted["job_id"],
+        "after_attachment_verified",
+        tmp_path / f"duplicate-{reverse}-crash.json",
+        duplicate_attachments=True,
+        reverse_attachments=reverse,
+    )
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        staged = job.checkpoint["structured_content"]["staging"]
+        recovered_first = [
+            item
+            for item in staged["attachment_outcomes"]
+            if item.get("state") == "verified"
+        ]
+        assert len(recovered_first) == 1
+        assert recovered_first[0]["asset_id"]
+        assert session.query(models.StructuredSnapshot).count() == 0
+        assert session.query(models.MediaAsset).count() == 0
+
+    _, recovered = _run_process(
+        dsn,
+        accepted["job_id"],
+        "recover",
+        tmp_path / f"duplicate-{reverse}-recovery.json",
+        duplicate_attachments=True,
+        reverse_attachments=reverse,
+    )
+    assert recovered["worker_result"] is True
+    assert recovered["status"] == "completed"
+    assert recovered["snapshot_id"]
+    assert len(recovered["document_ids"]) == 4
+    assert recovered["custody_states"] == ["verified", "verified"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, recovered["snapshot_id"])
+        mapping_ids = [
+            item.document_id
+            for item in session.query(models.StructuredDocumentMapping)
+            .filter_by(snapshot_id=snapshot.id)
+            .all()
+        ]
+        rows = (
+            session.query(models.StructuredAttachmentCustody)
+            .filter(models.StructuredAttachmentCustody.document_id.in_(mapping_ids))
+            .all()
+        )
+        assert len(rows) == 2
+        assert rows[0].asset_id == rows[1].asset_id == recovered_first[0]["asset_id"]
+        assert rows[0].occurrence_path != rows[1].occurrence_path
+        assert session.query(models.MediaAsset).count() == 5
+        attachment_assets = (
+            session.query(models.MediaAsset).filter_by(id=rows[0].asset_id).all()
+        )
+        assert len(attachment_assets) == 1
+        outcomes = snapshot.receipt["attachment_outcomes"]
+        assert len(outcomes) == 2
+        assert {item["asset_id"] for item in outcomes} == {rows[0].asset_id}
+        assert {item["state"] for item in outcomes} == {"verified"}
+        row_refs = [
+            (row.document_id, tuple(row.occurrence_path)) for row in rows
+        ]
+        snapshot_id = snapshot.id
+    storage = create_storage_from_env()
+    for document_id, path in row_refs:
+        occurrence = custody.Occurrence(snapshot_id, document_id, path)
+        assert custody.read_attachment(request, db, storage, occurrence) == binary.PDF
