@@ -2744,6 +2744,8 @@ class AccountRestoreService:
             if family
         )
 
+        restore_memory = parsed.schema_version in RESTORE_PLAN_FAMILIES_BY_SCHEMA
+
         def _call_restore(
             method_name: str,
             rows: list[dict[str, Any]],
@@ -2768,6 +2770,14 @@ class AccountRestoreService:
                     ],
                 )
             if conn is None:
+                # Even legacy helpers must not commit unrelated rows before
+                # a memory conflict can roll back the entire restore.
+                if restore_memory:
+                    raise self._v4_connection_required_error(
+                        parsed=parsed,
+                        family_reports=family_reports,
+                        counts=counts,
+                    )
                 result = helper(rows, **kwargs)
             else:
                 result = helper(rows, conn=conn, **kwargs)
@@ -2973,11 +2983,7 @@ class AccountRestoreService:
                         else:
                             result = _call_restore(RESTORE_METHODS[family], rows, conn)
                         _record_family(family, rows, result)
-                    if parsed.schema_version in (
-                        STAGED_MANIFEST_SCHEMA_VERSION,
-                        REVISION_MANIFEST_SCHEMA_VERSION,
-                        *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
-                    ):
+                    if restore_memory:
                         self._restore_unified_memory(
                             parsed=parsed,
                             conn=conn,
@@ -2997,15 +3003,6 @@ class AccountRestoreService:
                     else:
                         result = _call_restore(RESTORE_METHODS[family], rows, None)
                     _record_family(family, rows, result)
-                if parsed.schema_version in (
-                    STAGED_MANIFEST_SCHEMA_VERSION,
-                    REVISION_MANIFEST_SCHEMA_VERSION,
-                ):
-                    raise self._v4_connection_required_error(
-                        parsed=parsed,
-                        family_reports=family_reports,
-                        counts=counts,
-                    )
         except AccountRestoreError:
             raise
         except UnifiedMemoryRestoreConflictError as exc:
@@ -3181,8 +3178,8 @@ class AccountRestoreService:
         )
         # Let preflight distinguish missing families from explicitly empty ones.
         plan = preflight.plan(parsed.payload_rows)
-        if parsed.schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-            _reject_suppressed_replay(conn, plan)
+        # Destination erasure applies even to plans predating archived tombstones.
+        _reject_suppressed_replay(conn, plan)
         executor = CanonicalMemoryRestoreExecutor(plan)
         result = executor.execute(conn)
 
@@ -3964,13 +3961,28 @@ def _reject_suppressed_replay(conn: Any, plan: CanonicalMemoryRestorePlan) -> No
         for provenance in plan.memory_provenance
         if (digest := _imported_atom_digest(provenance)) is not None
     ]
+    # Source IDs are nullable. An unidentified import cannot be cleared
+    # against a possible source-atom purge on this account.
+    unresolved_sources = [
+        p.source_system
+        for p in plan.memory_provenance
+        if p.is_imported and p.source_record_id is None
+    ]
     with conn.cursor() as cur:
         cur.execute(
             "SELECT 1 FROM memory_purge_tombstones "
             "WHERE user_id = %s AND suppress_reimport AND "
-            "(purged_record_fingerprint = ANY(%s) OR source_atom_fingerprint = ANY(%s)) "
+            "(purged_record_fingerprint = ANY(%s) OR source_atom_fingerprint = ANY(%s) "
+            "OR (source_atom_fingerprint IS NOT NULL AND "
+            "(source_system = ANY(%s) OR (source_system IS NULL AND %s)))) "
             "LIMIT 1",
-            (plan.target_account_id, records, atoms),
+            (
+                plan.target_account_id,
+                records,
+                atoms,
+                unresolved_sources,
+                bool(unresolved_sources),
+            ),
         )
         if cur.fetchone() is not None:
             raise UnifiedMemoryRestoreConflictError(
@@ -4688,6 +4700,12 @@ class UnifiedMemoryRestorePreflight:
         for raw_row in payload_rows["memory_provenance"]:
             row = _preflight_dict_copy(raw_row)
             _preflight_required_fields_present(row, "memory_provenance")
+            if not isinstance(row["is_imported"], bool):
+                raise _preflight_error(
+                    "payload_invalid_required_field",
+                    "memory_provenance.is_imported must be a boolean",
+                    details={"field": "memory_provenance.is_imported"},
+                )
             provenance_id = _preflight_provenance_id(row)
             if provenance_id in seen_provenance_ids:
                 raise _preflight_error(
@@ -4773,7 +4791,7 @@ class UnifiedMemoryRestorePreflight:
                     source_subject_id=_preflight_optional_str(
                         row.get("source_subject_id")
                     ),
-                    is_imported=bool(row.get("is_imported")),
+                    is_imported=row["is_imported"],
                     extensions=_preflight_extensions(
                         row.get("extensions"),
                         field="memory_provenance.extensions",

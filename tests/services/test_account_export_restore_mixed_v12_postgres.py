@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from alembic import command
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from guardian.core import dependencies
@@ -45,8 +46,8 @@ ATOM = {
 MEMORY = restore.RESTORE_PLAN_FAMILIES_BY_SCHEMA[V11]
 
 
-def _purge(session, key):
-    service = MemoryPurgeService(session, authenticated_account_id="a")
+def _purge(session, key, *, account="a"):
+    service = MemoryPurgeService(session, authenticated_account_id=account)
     preview = service.preview_purge(memory_id=key)
     return service.purge(
         memory_id=key,
@@ -55,32 +56,47 @@ def _purge(session, key):
     )
 
 
-def _seed_memory(db):
+def _seed_imported_atom(
+    db, *, key=purge_fixture.MEMORY_A, account="a", atom=ATOM["source_atom_identity"]
+):
     # Materialize an imported atom through the existing canonical UMS reader/writer.
     # Only the purge service may mint its suppression evidence.
     rows = purge_fixture._valid_payload_rows()
     rows["memory_purge_tombstones"] = []
     rows["memory_records"] = [
-        dict(rows["memory_records"][0], user_id="a", text_content="removed sentence")
+        dict(
+            rows["memory_records"][0],
+            user_id=account,
+            memory_id=key,
+            text_content="removed sentence",
+        )
     ]
-    rows["persona_subjects"][0]["user_id"] = "a"
+    if account != "a":
+        rows["persona_subjects"] = []
+    else:
+        rows["persona_subjects"][0]["user_id"] = account
     rows["memory_provenance"] = [
         dict(
             rows["memory_provenance"][0],
-            user_id="a",
+            user_id=account,
+            memory_id=key,
             is_imported=True,
             source_system=ATOM["source_system"],
-            source_record_id=ATOM["source_atom_identity"],
+            source_record_id=atom,
             source_subject_kind=ATOM["source_entity_kind"],
         )
     ]
     plan = restore.UnifiedMemoryRestorePreflight(
-        source_account_id="a",
-        target_account_id="a",
+        source_account_id=account,
+        target_account_id=account,
         schema_version=export.PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION,
     ).plan(rows)
     with db._connect() as conn:
         restore.CanonicalMemoryRestoreExecutor(plan).execute(conn)
+
+
+def _seed_memory(db):
+    _seed_imported_atom(db)
     prior_to_erasure = _archive(db)
     with Session(db._sa_engine) as session:
         assert _purge(session, purge_fixture.MEMORY_A).source_atom_fingerprint
@@ -383,3 +399,166 @@ def test_mixed_v12(
     finally:
         source._sa_engine.dispose()
         target._sa_engine.dispose()
+
+
+def _history_db(database, monkeypatch):
+    config, url = database
+    url = (
+        make_url(url)
+        .set(drivername="postgresql+psycopg")
+        .render_as_string(hide_password=False)
+    )
+    monkeypatch.setenv("DATABASE_URL", url)
+    command.upgrade(config, "head")
+    db = PgDB(url)
+    with db._connect() as conn:
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,role) VALUES "
+            "('a','a','x','guest'), ('b','b','x','guest')"
+        )
+    return db
+
+
+@pytest.fixture
+def history_source(temporary_postgres, monkeypatch):  # noqa: F811
+    db = _history_db(temporary_postgres, monkeypatch)
+    try:
+        with db._connect() as conn:
+            conn.execute(
+                "INSERT INTO projects(name,user_id) VALUES ('Archive only','a')"
+            )
+        _seed_imported_atom(db)
+        yield db
+    finally:
+        db._sa_engine.dispose()
+
+
+@pytest.fixture
+def history_target(disposable_database, monkeypatch):  # noqa: F811
+    db = _history_db(disposable_database, monkeypatch)
+    try:
+        yield db
+    finally:
+        db._sa_engine.dispose()
+
+
+def _assert_refused(db, archive):
+    before = _readback(db)
+    assert len(before["memory_purge_tombstones"]) == 1
+    assert not before["memory_records"]
+    service = restore.AccountRestoreService(db)
+    for _ in range(2):
+        with pytest.raises(restore.AccountRestoreConflictError) as refused:
+            service.restore_from_zip(archive, user_id="a")
+        assert refused.value.code == "memory_purge_tombstone_conflict"
+        assert _readback(db) == before
+        _check_erasure(db)
+        with Session(db._sa_engine) as session:
+            vault = MemoryVaultReadService(session, authenticated_account_id="a")
+            assert (
+                vault.get_item(
+                    identity=VaultIdentity("canonical", purge_fixture.MEMORY_B)
+                )
+                is None
+            )
+            assert not vault.list_items()
+
+
+def test_historical_archives_cannot_undo_local_purge(history_source):
+    # Use each real writer. v8 has a separate Persona ordering failure before
+    # the canonical memory pass. Its plan is covered in the tombstone suite.
+    archives = {
+        version: _archive(history_source, version)
+        for version in restore.RESTORE_PLAN_FAMILIES_BY_SCHEMA
+        if version != export.PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION
+    }
+    with Session(history_source._sa_engine) as session:
+        assert _purge(session, purge_fixture.MEMORY_A).source_atom_fingerprint
+    for archive in archives.values():
+        _assert_refused(history_source, archive)
+    # The record fingerprint is independently sufficient.
+    _assert_refused(
+        history_source,
+        _replace_first(archives[V11], "memory_provenance", source_record_id="another"),
+    )
+
+
+def test_replay_after_destination_purged_different_local_id(
+    history_source, history_target
+):
+    _seed_imported_atom(history_target, key=purge_fixture.MEMORY_B)
+    with Session(history_target._sa_engine) as session:
+        assert _purge(session, purge_fixture.MEMORY_B).source_atom_fingerprint
+    # The unrelated Project is written before the memory pass. Rejecting a
+    # suppressed atom must also roll that write back.
+    assert not _readback(history_target)["projects"]
+    historical = _archive(history_source, V11)
+    _assert_refused(history_target, historical)
+    _assert_refused(history_target, _archive(history_source, V12))
+    _assert_refused(
+        history_target,
+        _replace_first(historical, "memory_provenance", source_record_id=None),
+    )
+    before = _readback(history_target)
+    with pytest.raises(restore.AccountRestoreValidationError) as invalid:
+        restore.AccountRestoreService(history_target).restore_from_zip(
+            _replace_first(historical, "memory_provenance", is_imported=None),
+            user_id="a",
+        )
+    assert invalid.value.code == "payload_invalid_required_field"
+    assert _readback(history_target) == before
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        export.REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
+        export.LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
+        V11,
+        V12,
+    ],
+)
+def test_unrelated_and_foreign_purges_allow_restore(
+    history_source, history_target, version
+):
+    # Before v9, the exporter only carries reachable Projects. Include an
+    # owned thread so the same Project must round-trip in every version.
+    history_source.create_chat_thread("a", "Archive thread", project_id=1)
+    # Matching atom AND local id on b, unrelated atom AND id on a.
+    _seed_imported_atom(history_target, account="b")
+    with Session(history_target._sa_engine) as session:
+        assert _purge(
+            session, purge_fixture.MEMORY_A, account="b"
+        ).source_atom_fingerprint
+    _seed_imported_atom(history_target, key=purge_fixture.MEMORY_B, atom="another")
+    with Session(history_target._sa_engine) as session:
+        assert _purge(session, purge_fixture.MEMORY_B).source_atom_fingerprint
+    before = _readback(history_target)["memory_purge_tombstones"]
+    result = restore.AccountRestoreService(history_target).restore_from_zip(
+        _archive(history_source, version), user_id="a"
+    )
+    assert result["ok"]
+    reports = {row["family"]: row for row in result["families"]}
+    for family in ("projects", "chat_threads", "memory_records", "memory_provenance"):
+        assert reports[family]["imported"] == 1
+    source = _readback(history_source)
+    target = _readback(history_target)
+    assert before and target["memory_purge_tombstones"] == before
+    for family in (
+        "memory_records",
+        "memory_provenance",
+        "projects",
+        "persona_subjects",
+    ):
+        assert source[family] and target[family] == source[family]
+    with Session(history_target._sa_engine) as session:
+        for account, suppressed in (("a", False), ("b", True)):
+            service = MemoryPurgeService(session, authenticated_account_id=account)
+            assert (
+                service.source_atom_suppression_status(**ATOM).suppressed is suppressed
+            )
+            vault = MemoryVaultReadService(session, authenticated_account_id=account)
+            item = vault.get_item(
+                identity=VaultIdentity("canonical", purge_fixture.MEMORY_A)
+            )
+            assert (item is None) is suppressed
