@@ -1545,14 +1545,15 @@ mainline classification work from remaining custody and runtime limitations:
 
 | Finding | Status |
 | --- | --- |
-| #1 — PostgreSQL `get_session` mismatch | **Open.** Not repaired. The data-access boundary is exercised against SQLite here, not PostgreSQL. |
+| #1 — PostgreSQL `get_session` mismatch | **Route wiring repaired; qualification partial.** The authenticated route now uses the existing session factory fallback and starts a PostgreSQL read-only transaction. A disposable PostgreSQL route test exercises a native result; coverage and other qualification gaps remain. See the [partial receipt](proofs/recall-native-reader-coverage.md). |
 | #2 — Missing ordinary-chat advertisement forwarding | **Open.** Deliberately not repaired. The ordinary-chat path resolves the grant but does not forward it, so the command stays invisible to the model there. |
 | #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence. The content-bearing PostgreSQL statement requires that same evidence, including the current binding set and Project/thread scope. The reader preserves origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
 | #5 — 500-thread coverage truncation | **Open.** Not repaired. |
 
-Remaining work includes #1 PostgreSQL route session compatibility, #5
-deterministic coverage and #2 ordinary-chat advertisement. The Stage 1B proof
+Remaining work includes #5 deterministic coverage and #2 ordinary-chat
+advertisement, plus the unproven route qualification cases in the partial
+receipt. The Stage 1B proof
 exercises canonical reads directly on disposable PostgreSQL, without
 qualifying the route or shared worker. Unsupported producers remain unproven,
 and proof-preserving cross-installation restore needs its own authorization.

@@ -42,6 +42,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from sqlalchemy import text as sql_text
 from starlette.responses import StreamingResponse
 
 from guardian.cognition.identity_policy import can_run_deep_identity_modeling
@@ -69,6 +70,7 @@ from guardian.core.account_history_recall import (
     AccountHistoryRecallAccessDenied,
     AccountHistoryRecallUnavailable,
     InvalidAccountHistoryRecallRequest,
+    _read_only_session_factory,
     parse_recall_bound,
     search_account_history,
 )
@@ -6069,7 +6071,7 @@ def api_chat_search_account_history(
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     database = getattr(_core_dependencies, "chatlog_db", None)
-    get_session = getattr(database, "get_session", None)
+    get_session = _read_only_session_factory(database)
     if not callable(get_session):
         raise HTTPException(
             status_code=503, detail="Canonical history read unavailable"
@@ -6077,6 +6079,8 @@ def api_chat_search_account_history(
 
     try:
         with get_session() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(sql_text("SET TRANSACTION READ ONLY"))
             recall = search_account_history(
                 session,
                 principal=principal,
