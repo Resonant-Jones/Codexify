@@ -338,6 +338,12 @@ export default function DashboardView({
   const dashboardGalleryOuterClassName = "min-w-0";
 
   const cards = {
+    personalFacts: personalFacts.hasLoaded && (personalFacts.quarantinedCount > 0 || personalFacts.error) ? (
+      <PersonalFactsReviewStack
+        review={personalFacts}
+        onOpenLibrary={onNavigatePersonalFacts ?? onNavigateDocuments}
+      />
+    ) : null,
     threads: (
       <FrameCard
         fill={false}
@@ -528,15 +534,7 @@ export default function DashboardView({
 
   return (
     <>
-      <FeedLayout
-        cards={cards}
-        priorityCard={personalFacts.hasLoaded && (personalFacts.quarantinedCount > 0 || personalFacts.error) ? (
-          <PersonalFactsReviewStack
-            review={personalFacts}
-            onOpenLibrary={onNavigatePersonalFacts ?? onNavigateDocuments}
-          />
-        ) : null}
-      />
+      <FeedLayout cards={cards} />
       <ImageGenModal open={showImgGen} onOpenChange={setShowImgGen} />
       <ImagePreviewModal
         open={!!previewImage}

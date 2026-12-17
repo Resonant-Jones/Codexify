@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, SlidersHorizontal } from "lucide-react";
 import { FEED_CARDS, normalizeFeedPreferences, useFeedPreferences, type FeedCardId } from "./feedPreferences";
 import "./FeedLayout.css";
 
-export default function FeedLayout({ cards, priorityCard }: { cards: Record<FeedCardId, React.ReactNode>; priorityCard?: React.ReactNode }) {
+export default function FeedLayout({ cards }: { cards: Record<FeedCardId, React.ReactNode> }) {
   const { preferences, update, persistent } = useFeedPreferences();
   const [customizing, setCustomizing] = React.useState(false);
   const [announcement, setAnnouncement] = React.useState("");
@@ -57,9 +57,8 @@ export default function FeedLayout({ cards, priorityCard }: { cards: Record<Feed
         )}
         <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
         <div className="feed-cards" data-layout-mode="feed-stack">
-          {priorityCard != null && <article aria-label="Personal Facts Review" data-feed-card="personalFacts">{priorityCard}</article>}
-          {visible.map((id) => <article key={id} aria-label={labelFor(id)} data-feed-card={id}>{cards[id]}</article>)}
-          {visible.length === 0 && priorityCard == null && <div className="feed-empty"><h2 className="text-lg font-semibold">Your Feed is clear</h2><p>Open Customize Feed to show cards again.</p></div>}
+          {visible.map((id) => cards[id] == null ? null : <article key={id} aria-label={labelFor(id)} data-feed-card={id}>{cards[id]}</article>)}
+          {visible.length === 0 && <div className="feed-empty"><h2 className="text-lg font-semibold">Your Feed is clear</h2><p>Open Customize Feed to show cards again.</p></div>}
         </div>
       </div>
     </section>

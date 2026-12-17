@@ -7,7 +7,7 @@ vi.mock("@/lib/api", () => ({ default: { get: session.get } }));
 import FeedLayout from "./FeedLayout";
 import { feedStorageKey } from "./feedPreferences";
 
-const cards = { threads: <p>Chats content</p>, documents: <p>Documents content</p>, gallery: <p>Gallery content</p> };
+const cards = { personalFacts: <p>Review a fact</p>, threads: <p>Chats content</p>, documents: <p>Documents content</p>, gallery: <p>Gallery content</p> };
 const order = () => screen.queryAllByRole("article").map((card) => card.getAttribute("aria-label"));
 async function customize() {
   fireEvent.click(screen.getByRole("button", { name: "Customize Feed" }));
@@ -26,20 +26,20 @@ describe("Feed customization", () => {
   it("persists visibility and order across remounts, restores hidden cards in place, and resets", async () => {
     const first = render(<FeedLayout cards={cards} />);
     await customize();
-    expect(screen.getByRole("button", { name: "Move Recent Threads up" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Personal Facts Review up" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Move Gallery down" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Move Gallery up" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Recent Documents" }));
-    expect(order()).toEqual(["Recent Threads", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Gallery"]);
     first.unmount();
     render(<FeedLayout cards={cards} />);
     await customize();
-    expect(order()).toEqual(["Recent Threads", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Gallery"]);
     expect(screen.getByRole("checkbox", { name: "Recent Documents" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: "Recent Documents" }));
-    expect(order()).toEqual(["Recent Threads", "Gallery", "Recent Documents"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Gallery", "Recent Documents"]);
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
-    expect(order()).toEqual(["Recent Threads", "Recent Documents", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents", "Gallery"]);
   });
 
   it("preserves edits made before account ownership finishes loading", async () => {
@@ -49,14 +49,14 @@ describe("Feed customization", () => {
     fireEvent.click(screen.getByRole("button", { name: "Customize Feed" }));
     fireEvent.click(screen.getByRole("button", { name: "Move Gallery up" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Recent Documents" }));
-    expect(order()).toEqual(["Recent Threads", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Gallery"]);
 
     await act(async () => resolveOwner({ data: [{ user_id: "account-a" }] }));
 
-    expect(order()).toEqual(["Recent Threads", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Gallery"]);
     expect(screen.getByRole("checkbox", { name: "Recent Documents" })).not.toBeChecked();
     expect(JSON.parse(localStorage.getItem(feedStorageKey("account-a"))!)).toMatchObject({
-      order: ["threads", "gallery", "documents"],
+      order: ["personalFacts", "threads", "gallery", "documents"],
       hidden: ["documents"],
     });
   });
@@ -74,10 +74,22 @@ describe("Feed customization", () => {
     expect(order()).toEqual(["Gallery"]);
   });
 
-  it("places an available Personal Facts review stack above normal cards without changing saved feed order", () => {
-    render(<FeedLayout cards={cards} priorityCard={<p>Review a fact</p>} />);
+  it("places an available Personal Facts review stack above normal cards in configurable Feed order", () => {
+    render(<FeedLayout cards={cards} />);
     expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents", "Gallery"]);
     expect(screen.getByText("Review a fact")).toBeInTheDocument();
+  });
+
+  it("hides and reorders Personal Facts independently of pending review data", async () => {
+    render(<FeedLayout cards={cards} />);
+    await customize();
+    fireEvent.click(screen.getByRole("button", { name: "Move Personal Facts Review down" }));
+    expect(order()).toEqual(["Recent Threads", "Personal Facts Review", "Recent Documents", "Gallery"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Personal Facts Review" }));
+    expect(order()).toEqual(["Recent Threads", "Recent Documents", "Gallery"]);
+    expect(screen.queryByText("Review a fact")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Personal Facts Review" }));
+    expect(order()).toEqual(["Recent Threads", "Personal Facts Review", "Recent Documents", "Gallery"]);
   });
 
   it("isolates accounts and ignores ownership responses from a previous session", async () => {
@@ -92,29 +104,29 @@ describe("Feed customization", () => {
     view.rerender(<FeedLayout cards={cards} />);
     await screen.findByText("Saved for your account on this device.");
     await act(async () => resolveOld({ data: [{ user_id: "account-a" }] }));
-    expect(order()).toEqual(["Recent Threads", "Recent Documents", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents", "Gallery"]);
     fireEvent.click(screen.getByRole("checkbox", { name: "Gallery" }));
     expect(JSON.parse(localStorage.getItem(feedStorageKey("account-b"))!).hidden).toEqual(["gallery"]);
     expect(JSON.parse(localStorage.getItem(feedStorageKey("account-a"))!).hidden).toEqual(["threads"]);
     session.auth = { ...session.auth, token: "session-c" };
     session.owner = "account-a";
     view.rerender(<FeedLayout cards={cards} />);
-    await waitFor(() => expect(order()).toEqual(["Gallery", "Recent Documents"]));
+    await waitFor(() => expect(order()).toEqual(["Gallery", "Personal Facts Review", "Recent Documents"]));
   });
 
   it.each(["invalid JSON", JSON.stringify({ version: 2, order: [], hidden: ["gallery"] })])("recovers from invalid or unsupported saved preferences (%s)", async (saved) => {
     localStorage.setItem(feedStorageKey("account-a"), saved);
     render(<FeedLayout cards={cards} />);
     await customize();
-    expect(order()).toEqual(["Recent Threads", "Recent Documents", "Gallery"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents", "Gallery"]);
   });
 
   it("drops retired and duplicate cards and appends new cards", async () => {
     localStorage.setItem(feedStorageKey("account-a"), JSON.stringify({ version: 1, order: ["gallery", "retired", "gallery"], hidden: ["retired", "documents"] }));
     render(<FeedLayout cards={cards} />);
     await customize();
-    expect(order()).toEqual(["Gallery", "Recent Threads"]);
-    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(order()).toEqual(["Gallery", "Personal Facts Review", "Recent Threads"]);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(4);
   });
 
   it("keeps controls working when storage writes fail and explains the limitation", async () => {
@@ -126,7 +138,7 @@ describe("Feed customization", () => {
       : localStorage;
     vi.spyOn(storageMethods, "setItem").mockImplementation(() => { throw new Error("unavailable"); });
     fireEvent.click(screen.getByRole("checkbox", { name: "Gallery" }));
-    expect(order()).toEqual(["Recent Threads", "Recent Documents"]);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents"]);
     expect(screen.getByText(/Changes apply for this visit/)).toBeInTheDocument();
   });
 });
