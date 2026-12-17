@@ -148,3 +148,152 @@ observed change. Availability under concurrent production load remains unqualifi
 
 These results establish the stated native-reader candidate, subject to independent
 review. They do not change the campaign or release HOLD.
+
+## R2 independent evaluation and scoped consistency candidate (2026-12-17 UTC)
+
+**Execution disposition: HOLD.** The tested prototype removes the global
+snapshot dependency, but its additional assistant-witness verification can
+scan the whole completion-attempt table. That violates the task's prohibition
+on unbounded verification scans. The prototype is not installed or committed;
+the runtime in this commit remains the R1 candidate. Independent R1 source
+review and an architectural disposition of the scan-bound issue remain open.
+
+The evaluated source is based on `5657eaf44e9cac1443cda4d7b759ddd8f3fb9108`,
+which retains `55803004281fcd5160b4cf7be420f76932935c4f` in its ancestry.
+The R1 HOLD and its failed runs above remain part of this receipt.
+This technical re-evaluation was performed in the same agent session that
+authored R1; it is not independent human or external reviewer acceptance.
+The tested prototype diff against that baseline is preserved in the task
+workspace as `res43r2-tested-prototype.patch`, SHA-256
+`b70d04db934cf070f16867166cfbfcc261cbb851e08563ba27112ae27f6ce727`.
+It includes code that must not be treated as an accepted implementation.
+
+R1 compared the PostgreSQL transaction snapshot before and after a search.
+An unrelated transaction acquiring or completing a write transaction ID could
+change that snapshot even when no Project, thread, message, permission or
+witness relevant to the search changed. The controlled unrelated-Project test
+confirmed the resulting 503. The earlier 503 whose response detail was not
+captured cannot be retrospectively attributed; R2 does not claim to have
+reconstructed its cause.
+
+The uncommitted R2 prototype removed snapshot equality as a success predicate.
+In that prototype the traversal retained
+READ COMMITTED and its existing keyset order. The final PostgreSQL statement
+compares the observed authorized Project row version, scoped thread IDs and
+row versions, matching message IDs and row versions, and assistant-attempt
+binding aggregates with current canonical rows. The statement's own snapshot
+is the boundary of a complete claim. In a full comparison, a change to a
+relevant row, membership, matching set or witness fails closed. In a partial
+comparison, selected evidence and its authority must still match. A commit
+after that statement's snapshot is outside this read boundary; later use must
+reauthorize. Previously selected threads are
+reauthorized before page reads and evidence selection; the final row-version
+comparison binds returned excerpts and the current thread-access inputs to that
+boundary. This qualification covers the current account/Project/thread policy;
+future policy inputs need their own final-boundary checks. There is no global lock,
+new persisted revision authority, cursor authority or retry.
+
+The prototype retained 500-thread and 200-candidate page sizes, 2,000-thread
+and 1,000-candidate cumulative limits, the 20-result limit, response-byte limit
+and original operation deadline. Up to 20 thread and candidate reads were reserved for final
+returned-evidence verification, so the maximum initial traversal is 1,980
+threads and 980 candidates. Full manifest verification counts against the
+remaining respective budgets, including eligible source rows that do not match
+the query and the additional selected-record checks. A complete claim needs room for both the
+initial traversal and its comparison; if not, returned evidence receives the
+bounded selected-record check and `verification_budget_exhausted` reports
+partial coverage. One extra row per page or manifest query is a lookahead
+probe. Existing per-page authority rereads remain separately bounded by the
+finite number of pages and the original deadline. The witness comparison is
+limited to 1,000 rows plus an overflow probe; overflow fails closed. The
+verification count fields exclude the lookahead probes. No non-PostgreSQL
+dialect is claimed to have verified exhaustion.
+
+The row budgets cap materialized verification rows, not PostgreSQL's physical
+pages or rows examined while applying filters and ordering. The deadline bounds
+execution time; a fixed physical I/O ceiling and production-scale query plan
+are not established by these fixtures.
+
+An additional disposable-database plan check seeded 10,000 unrelated
+completion attempts and one matching attempt. `EXPLAIN (ANALYZE, BUFFERS)`
+on the prototype's witness-selection and grouping shape chose a sequential
+scan, removed 10,000 rows by the `completed_message_id` filter, and touched
+104 shared buffers despite `LIMIT 1001`. The 10-second deadline limits time,
+not the number of physical rows examined. The canonical schema in this fixture
+has indexes on attempt `thread_id`, `request_id`, and `backend_task_id`, but
+none on `completed_message_id`. Filtering witnesses by the selected thread
+would hide conflicting cross-thread bindings and is not an authorized repair.
+
+As an isolated experiment only, a temporary partial index on
+`(completed_message_id, request_id) WHERE completed_message_id IS NOT NULL`,
+with witness selection no longer sorting before its limit, produced an index-only
+plan for the same one-match fixture (one heap fetch, five buffers). This is a
+candidate design, not a guarantee of a bounded physical scan under every plan
+or workload. The temporary index and database were dropped. A repository
+migration, model/index declarations if needed, and their tests are outside this
+task's authorized files; persistent new infrastructure is also a stated
+non-goal. An explicit architectural disposition is needed before pursuing it.
+
+Prototype service and route failure diagnostics emitted only controlled stage,
+category and elapsed-time diagnostics; they do not log source text, account,
+Project or request identifiers. A synthetic exception test checks the content
+boundary. The original 10-second deadline is inherited rather than reset.
+
+The controlled fixtures use synthetic accounts and Projects on disposable
+PostgreSQL 15.20. Event barriers place writes after a candidate page or after
+excerpt selection. They cover another account, another Project, continuing
+out-of-scope writes, and scoped insertions before a traversed position,
+revisions, deletion, movement, ownership and read-permission changes,
+provenance changes, page-boundary revocation and revocation after excerpt
+selection, plus message revision and deletion after excerpt selection. The
+out-of-scope cases require unchanged authorized results and
+complete coverage; the relevant-change cases require denial or failure without
+evidence. Budget-edge cases require partial coverage. The historical R1
+uncaptured 503 remains unclassified; prototype diagnostics would enable failures to
+be dispositioned without exposing content. Production-load availability,
+shared-worker dispatch and imported-history use are not qualified by this
+fixture. A scoped row rewrite can conservatively cause a refusal even when its
+user-visible values are unchanged. PostgreSQL `xmin` is used only as an
+ephemeral consistency marker, never as authorization or a persisted revision.
+
+ADR-005, ADR-016, ADR-081, ADR-084 and ADR-112 remain governing. UMS remains
+the canonical memory authority, Guardian retains authorization, native custody
+and imported-history exclusions remain in force, and evidence is not an
+instruction. No provider or production archive is used. Ordinary-chat Recall,
+Air and Preview remain unchanged and release posture remains HOLD.
+
+### R2 measured work and timing
+
+In the synthetic beyond-boundary fixture, traversal read 502 threads and 207
+matching candidates. Final verification counted 502 threads and 211 message
+reads, including nonmatching source rows and selected-record rechecks; totals
+were 1,004 and 418 before lookahead probes. A no-match fixture with more
+nonmatching source rows than its reduced verification budget reported partial
+coverage instead of a complete negative result.
+
+The timed route fixtures ran ten consecutive iterations for each unrelated
+writer case and each relevant-change case. Foreign-account writes took
+43.8–111.7 ms, same-account other-Project writes 51.9–105.3 ms, and continuous
+writes 56.7–102.6 ms in the combined run. A strengthened continuous-write barrier
+rerun measured 70.1–335.8 ms. Relevant-change cases in the combined run ranged
+from 49.9–147.9 ms per request. Additional after-excerpt revision and deletion
+trials measured 71.1–594.0 ms and 92.7–318.8 ms, respectively, while another
+PostgreSQL suite was active. These are synthetic HTTP request wall times on this
+disposable instance, not production latency guarantees.
+
+### R2 validation history
+
+An initial R2 route run failed one insertion test because its expected error
+text assumed the manifest check would run; the concurrent writer had already
+changed the thread, so the earlier authority recheck correctly failed closed.
+The test was corrected, then strengthened with ten phantom insertions that leave
+the thread row unchanged and require the manifest mismatch. An initial
+diagnostics test also failed because the repository's log sanitizer redacted
+the proposed field names. The implementation now uses allowlisted metadata
+fields, and the content-exclusion diagnostic test passes. These development
+failures are distinct from the historical R1 failures above.
+
+- Prototype `python -m pytest -v tests/core/test_account_history_recall.py tests/routes/test_account_history_recall.py`: **127 passed**.
+- Prototype `TEST_DATABASE_URL=<disposable PostgreSQL URL> python -m pytest -v tests/routes/test_account_history_recall_postgres.py tests/migration/test_native_message_origin_custody_postgres.py`: **50 passed, no skips**. A separate timed combined run passed 48 tests before two additional after-excerpt cases were added; those two cases each passed ten synchronized iterations, and the final 50-test command included them.
+- Ten synchronized iterations were run for each of three unrelated-write cases and ten relevant-change cases; page-boundary revocation was also repeated ten times. The strengthened continuous-write case was rerun separately for ten iterations. No unexplained R2 failure occurred in those runs.
+- The synthetic sequential-scan plan above is a failed scan-bound qualification even though the functional tests passed. It is the reason the prototype was withdrawn rather than committed as a fix.
