@@ -6,6 +6,7 @@ import WorkspaceImageViewerModal from "@/features/workspace/components/Workspace
 import { normalizeMediaUrl } from "@/lib/mediaUrl";
 import DocumentsView from "@/components/documents/DocumentsView";
 import DocumentTile from "@/components/documents/DocumentTile";
+import PersonalFactsPanel from "@/features/settings/components/PersonalFactsPanel";
 import {
   buildLibraryResourceProjection,
   LIBRARY_FILTERS,
@@ -33,6 +34,7 @@ export const LIBRARY_FILTER_LABELS: Record<LibraryFilter, string> = {
 type LibraryViewProps = {
   scope: DocumentsScope;
   extColors: ExtColors;
+  personalFactsOpenRequest?: number;
   onOpenInThread?: (doc: DocumentLike) => void;
   onDeleteDocument?: (doc: DocumentLike) => void;
   onImageSelect?: (prompt: string) => void;
@@ -121,11 +123,13 @@ function ProjectionStatus({
 export default function LibraryView({
   scope,
   extColors,
+  personalFactsOpenRequest,
   onOpenInThread,
   onDeleteDocument,
   onImageSelect,
 }: LibraryViewProps) {
   const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [showPersonalFacts, setShowPersonalFacts] = useState(Boolean(personalFactsOpenRequest));
   const auth = useAuthState();
   const [refreshVersion, setRefreshVersion] = useState(0);
   const request = useMemo(
@@ -155,6 +159,10 @@ export default function LibraryView({
   const scrollRoot = React.useRef<HTMLDivElement>(null);
   const loadMoreButton = React.useRef<HTMLButtonElement>(null);
 
+  useEffect(() => {
+    if (personalFactsOpenRequest) setShowPersonalFacts(true);
+  }, [personalFactsOpenRequest]);
+
   const requestRefresh = React.useCallback(() => {
     setRefreshVersion((value) => value + 1);
   }, []);
@@ -175,11 +183,11 @@ export default function LibraryView({
     };
     activeRequest.current = active;
     setResult(null);
-    setLoading(request.filter !== "widgets");
+    setLoading(!showPersonalFacts && request.filter !== "widgets");
     setLoadError(null);
     setLoadingMore(false);
     setUnexpectedPageError(false);
-    if (request.filter !== "widgets") {
+    if (!showPersonalFacts && request.filter !== "widgets") {
       void buildLibraryResourceProjection({
         filter: request.filter,
         scope: request.scope,
@@ -204,13 +212,13 @@ export default function LibraryView({
       controller.abort();
       activeRequest.current = null;
     };
-  }, [request]);
+  }, [request, showPersonalFacts]);
 
   const hasMoreImages = projection?.sources.some((source) => source.nextOffset !== undefined);
   const imagePageError = unexpectedPageError || projection?.sources.some(
     (source) => source.nextOffset !== undefined && source.status === "failed"
   );
-  const canRetryInitialLoad = !loading && (
+  const canRetryInitialLoad = !showPersonalFacts && !loading && (
     loadError || (projection?.completeness.failedSources.length && !imagePageError)
   );
 
@@ -472,13 +480,15 @@ export default function LibraryView({
     <section
       className="flex h-full min-h-0 w-full flex-col gap-[var(--shell-gap)] p-[var(--card-pad)]"
       data-testid="library-view"
-      data-library-filter={filter}
+      data-library-filter={showPersonalFacts ? "personalFacts" : filter}
     >
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-[var(--shell-gap)]">
         <div>
           <h1 className="text-lg font-semibold">Library</h1>
           <p className="text-xs" style={{ color: "var(--muted)" }}>
-            Authorized resources in the selected scope
+            {showPersonalFacts
+              ? "Review the personal knowledge Guardian is authorized to use"
+              : "Authorized resources in the selected scope"}
           </p>
         </div>
         <div
@@ -493,7 +503,7 @@ export default function LibraryView({
                 key={candidate}
                 type="button"
                 role="tab"
-                aria-selected={selected}
+                aria-selected={selected && !showPersonalFacts}
                 aria-controls="library-filter-panel"
                 data-testid={`library-filter-${candidate}`}
                 className="rounded-full border px-3 py-1 text-xs"
@@ -504,26 +514,44 @@ export default function LibraryView({
                   color: "var(--text)",
                   opacity: candidate === "widgets" ? 0.8 : 1,
                 }}
-                onClick={() => setFilter(candidate)}
+                onClick={() => {
+                  setFilter(candidate);
+                  setShowPersonalFacts(false);
+                }}
               >
                 {LIBRARY_FILTER_LABELS[candidate]}
               </button>
             );
           })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showPersonalFacts}
+            aria-controls="library-filter-panel"
+            data-testid="library-filter-personalFacts"
+            className="rounded-full border px-3 py-1 text-xs"
+            style={{
+              borderColor: showPersonalFacts ? "var(--accent-strong)" : "var(--panel-border)",
+              color: "var(--text)",
+            }}
+            onClick={() => setShowPersonalFacts(true)}
+          >
+            Personal Facts
+          </button>
         </div>
       </header>
 
-      {loading && (
+      {!showPersonalFacts && loading && (
         <div role="status" aria-live="polite" data-testid="library-loading">
           Loading Library…
         </div>
       )}
-      {loadError && (
+      {!showPersonalFacts && loadError && (
         <div role="alert" data-testid="library-load-error">
           {loadError}
         </div>
       )}
-      {projection && <ProjectionStatus projection={projection} />}
+      {!showPersonalFacts && projection && <ProjectionStatus projection={projection} />}
       {canRetryInitialLoad ? (
         <button
           type="button"
@@ -537,10 +565,14 @@ export default function LibraryView({
       <div
         id="library-filter-panel"
         role="tabpanel"
-        aria-label={LIBRARY_FILTER_LABELS[filter]}
+        aria-label={showPersonalFacts ? "Personal Facts" : LIBRARY_FILTER_LABELS[filter]}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {filter === "widgets" ? (
+        {showPersonalFacts ? (
+          <div className="min-h-0 flex-1 overflow-y-auto" data-testid="library-personal-facts-surface">
+            <PersonalFactsPanel />
+          </div>
+        ) : filter === "widgets" ? (
           <SavedWidgetLibrary />
         ) : filter === "documents" ? (
           <DocumentsView

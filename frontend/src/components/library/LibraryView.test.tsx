@@ -27,6 +27,9 @@ vi.mock("@/hooks/useUploader", () => ({
 vi.mock("@/components/documents/DocumentsView", () => ({
   default: () => <div data-testid="documents-view-mock">Documents mode</div>,
 }));
+vi.mock("@/features/settings/components/PersonalFactsPanel", () => ({
+  default: () => <div data-testid="personal-facts-panel-mock">Personal facts lifecycle</div>,
+}));
 vi.mock("@/components/documents/DocumentTile", () => ({
   default: () => <div data-testid="document-tile-mock">Document tile</div>,
 }));
@@ -300,6 +303,30 @@ describe("LibraryView", () => {
     expect(screen.getByRole("tab", { name: "Images" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Documents" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Widgets" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Personal Facts" })).toBeInTheDocument();
+  });
+
+  it("keeps personal facts outside the project resource projection and restores its prior filter", async () => {
+    render(<LibraryView scope={scope} extColors={extColors} />);
+    await screen.findByTestId("gallery-grid-mock");
+    buildProjection.mockClear();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Personal Facts" }));
+    expect(screen.getByTestId("library-personal-facts-surface")).toBeInTheDocument();
+    expect(screen.getByTestId("personal-facts-panel-mock")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Personal Facts" })).toHaveAttribute("aria-selected", "true");
+    expect(buildProjection).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
+    await waitFor(() => expect(buildProjection).toHaveBeenCalledWith(expect.objectContaining({ filter: "documents", scope })));
+    expect(screen.queryByTestId("personal-facts-panel-mock")).not.toBeInTheDocument();
+  });
+
+  it("opens personal facts when requested from Settings without loading project resources", async () => {
+    render(<LibraryView scope={scope} extColors={extColors} personalFactsOpenRequest={1} />);
+    expect(await screen.findByTestId("personal-facts-panel-mock")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Personal Facts" })).toHaveAttribute("aria-selected", "true");
+    expect(buildProjection).not.toHaveBeenCalled();
   });
 
   it("changes the projection filter and renders the matching presentation surface", async () => {
