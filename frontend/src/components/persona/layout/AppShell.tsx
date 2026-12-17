@@ -4468,6 +4468,7 @@ export default function AppShell({
                           onRequestNewThread={createThreadFromDashboard}
                           onNavigateDocuments={() => navigateToView("library")}
                           onNavigateGallery={() => navigateToView("library")}
+                          onNavigatePersonalFacts={openPersonalFactsInLibrary}
                           threadGridRows={dashboardThreadRows}
                         />
                       </div>
@@ -4481,6 +4482,7 @@ export default function AppShell({
                       onRequestNewThread={createThreadFromDashboard}
                       onNavigateDocuments={() => navigateToView("library")}
                       onNavigateGallery={() => navigateToView("library")}
+                      onNavigatePersonalFacts={openPersonalFactsInLibrary}
                       threadGridRows={dashboardThreadRows}
                     />
                   )}

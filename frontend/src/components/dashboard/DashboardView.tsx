@@ -15,6 +15,8 @@ import ImagePreviewModal from "@/components/modals/ImagePreviewModal";
 import DashboardGallery from "@/features/dashboard/components/DashboardGallery";
 import { requestWorkspaceOpen } from "@/features/workspace/state/useWorkspaceState";
 import { useMobileShellProfile } from "@/components/persona/layout/mobileShellProfile";
+import usePersonalFacts from "@/features/settings/hooks/usePersonalFacts";
+import PersonalFactsReviewStack from "./PersonalFactsReviewStack";
 
 const DASHBOARDVIEW_SIGNATURE = "DashboardView.tsx (components/dashboard) signature: 2026-02-01";
 
@@ -159,6 +161,7 @@ type DashboardViewProps = {
   onRequestNewThread: () => void;
   onNavigateDocuments: () => void;
   onNavigateGallery: () => void;
+  onNavigatePersonalFacts?: () => void;
   threadGridRows: number;
 };
 
@@ -170,9 +173,11 @@ export default function DashboardView({
   onRequestNewThread,
   onNavigateDocuments,
   onNavigateGallery,
+  onNavigatePersonalFacts,
   threadGridRows: _threadGridRows,
 }: DashboardViewProps) {
   const auth = useAuthState();
+  const personalFacts = usePersonalFacts({ feedPreview: true });
   const mobileShellProfile = useMobileShellProfile();
   const isPhoneShell = mobileShellProfile.active;
   const [pinnedThreads, setPinnedThreads] = React.useState<
@@ -523,7 +528,15 @@ export default function DashboardView({
 
   return (
     <>
-      <FeedLayout cards={cards} />
+      <FeedLayout
+        cards={cards}
+        priorityCard={personalFacts.hasLoaded && (personalFacts.quarantinedCount > 0 || personalFacts.error) ? (
+          <PersonalFactsReviewStack
+            review={personalFacts}
+            onOpenLibrary={onNavigatePersonalFacts ?? onNavigateDocuments}
+          />
+        ) : null}
+      />
       <ImageGenModal open={showImgGen} onOpenChange={setShowImgGen} />
       <ImagePreviewModal
         open={!!previewImage}

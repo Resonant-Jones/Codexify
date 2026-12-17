@@ -74,6 +74,12 @@ describe("Feed customization", () => {
     expect(order()).toEqual(["Gallery"]);
   });
 
+  it("places an available Personal Facts review stack above normal cards without changing saved feed order", () => {
+    render(<FeedLayout cards={cards} priorityCard={<p>Review a fact</p>} />);
+    expect(order()).toEqual(["Personal Facts Review", "Recent Threads", "Recent Documents", "Gallery"]);
+    expect(screen.getByText("Review a fact")).toBeInTheDocument();
+  });
+
   it("isolates accounts and ignores ownership responses from a previous session", async () => {
     let resolveOld!: (value: unknown) => void;
     session.get.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));

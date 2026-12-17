@@ -110,6 +110,16 @@ function getErrorMessage(error: unknown, fallback: string): string {
     const response = error.response as {
       data?: { detail?: unknown; error?: unknown };
     };
+    const structuredDetail = response.data?.detail;
+    if (
+      structuredDetail &&
+      typeof structuredDetail === "object" &&
+      "message" in structuredDetail &&
+      typeof structuredDetail.message === "string" &&
+      structuredDetail.message.trim()
+    ) {
+      return structuredDetail.message;
+    }
     if (
       typeof response.data?.detail === "string" &&
       response.data.detail.trim()
@@ -377,7 +387,22 @@ async function postPersonalFactAction(
   return response.data?.fact ?? null;
 }
 
-export function usePersonalFacts(): UsePersonalFactsResult {
+async function postCandidateReviewAction(
+  factId: number,
+  action: "approve" | "reject",
+  body: { reason?: string; value?: string } = {}
+): Promise<PersonalFactRecord | null> {
+  // Candidate-specific API enforces authorship, evidence, guardrail, and sensitive-key gates.
+  const response = await api.post<{ ok?: boolean; fact?: PersonalFactRecord | null }>(
+    `${PERSONAL_FACTS_BASE_PATH}/candidates/${encodeURIComponent(String(factId))}/${action}`,
+    body
+  );
+  return response.data?.ok === true ? response.data.fact ?? null : null;
+}
+
+/** Feed previews use only a bounded candidate slice; full Library review retains complete evidence/history. */
+export function usePersonalFacts(options: { feedPreview?: boolean } = {}): UsePersonalFactsResult {
+  const feedPreview = options.feedPreview === true;
   const [candidates, setCandidates] = useState<PersonalFactCandidateView[]>([]);
   const [verified, setVerified] = useState<PersonalFactVerifiedView[]>([]);
   const [history, setHistory] = useState<PersonalFactHistoryView[]>([]);
@@ -385,6 +410,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [busyFactId, setBusyFactId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [candidateCount, setCandidateCount] = useState(0);
   const loadSeqRef = useRef(0);
 
   const reload = useCallback(async () => {
@@ -405,9 +431,14 @@ export function usePersonalFacts(): UsePersonalFactsResult {
       const facts = Array.isArray(response.data?.facts)
         ? response.data.facts
         : [];
-      const visibleFacts = facts.filter(
-        (fact) => fact.status === "candidate" || fact.status === "verified"
-      );
+      const visibleFacts = feedPreview
+        ? facts.filter((fact) => fact.status === "candidate" && fact.is_active)
+          .sort((left, right) => sortByTimestampDesc(left.updated_at, right.updated_at))
+          .slice(0, 4)
+        : facts.filter((fact) => fact.status === "candidate" || fact.status === "verified");
+      const nextCandidateCount = facts.filter(
+        (fact) => fact.status === "candidate" && fact.is_active
+      ).length;
 
       const [detailResults, revisionResults] = await Promise.all([
         Promise.allSettled(
@@ -415,7 +446,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
             api.get<PersonalFactDetailResponse>(personalFactPath(fact.id))
           )
         ),
-        Promise.allSettled(
+        feedPreview ? Promise.resolve([] as PromiseSettledResult<{ data: PersonalFactRevisionsResponse }>[]) : Promise.allSettled(
           facts.map((fact) =>
             api.get<PersonalFactRevisionsResponse>(
               `${personalFactPath(fact.id)}/revisions`
@@ -453,7 +484,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
         }
       });
 
-      facts.forEach((fact, index) => {
+      if (!feedPreview) facts.forEach((fact, index) => {
         const revisionResult = revisionResults[index];
         if (revisionResult.status === "rejected") {
           hadPartialFailure = true;
@@ -478,6 +509,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
       );
 
       setCandidates(candidateViews);
+      setCandidateCount(nextCandidateCount);
       setVerified(verifiedViews);
       setHistory(historyViews);
       if (hadPartialFailure) {
@@ -492,7 +524,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
         setHasLoaded(true);
       }
     }
-  }, []);
+  }, [feedPreview]);
 
   useEffect(() => {
     void reload();
@@ -506,7 +538,8 @@ export function usePersonalFacts(): UsePersonalFactsResult {
       setBusyFactId(factId);
       setError(null);
       try {
-        await mutate();
+        const updated = await mutate();
+        if (!updated) throw new Error("The server did not confirm this personal fact change.");
         await reload();
         return true;
       } catch (nextError) {
@@ -523,26 +556,26 @@ export function usePersonalFacts(): UsePersonalFactsResult {
 
   const approveCandidate = useCallback(
     (factId: number, reason?: string) =>
-      runMutation(factId, () => postPersonalFactAction(factId, "confirm", reason)),
-    [runMutation]
+      runMutation(factId, () => feedPreview
+        ? postCandidateReviewAction(factId, "approve", { reason })
+        : postPersonalFactAction(factId, "confirm", reason)),
+    [feedPreview, runMutation]
   );
 
   const editThenApproveCandidate = useCallback(
     (factId: number, value: string, reason?: string) =>
-      runMutation(factId, () =>
-        patchPersonalFact(factId, {
-          reason,
-          status: "verified",
-          value,
-        })
-      ),
-    [runMutation]
+      runMutation(factId, () => feedPreview
+        ? postCandidateReviewAction(factId, "approve", { value, reason })
+        : patchPersonalFact(factId, { reason, status: "verified", value })),
+    [feedPreview, runMutation]
   );
 
   const disputeCandidate = useCallback(
     (factId: number, reason?: string) =>
-      runMutation(factId, () => postPersonalFactAction(factId, "dispute", reason)),
-    [runMutation]
+      runMutation(factId, () => feedPreview
+        ? postCandidateReviewAction(factId, "reject", { reason })
+        : postPersonalFactAction(factId, "dispute", reason)),
+    [feedPreview, runMutation]
   );
 
   const deleteCandidate = useCallback(
@@ -593,7 +626,7 @@ export function usePersonalFacts(): UsePersonalFactsResult {
     loading,
     reload,
     retireVerified,
-    quarantinedCount: candidates.length,
+    quarantinedCount: feedPreview ? candidateCount : candidates.length,
     runtimePolicySummary:
       "Only verified, active facts are runtime-eligible. Candidate facts stay quarantined, and retired or disputed facts remain outside runtime use.",
     verified,
