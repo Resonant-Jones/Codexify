@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -50,6 +51,8 @@ from tests.migration.test_persona_profile_manifest_binding_migration import (
     temporary_postgres,  # noqa: F401 - register shared disposable-PG fixture
 )
 
+SUBSTITUTED_PDF = b"%PDF-1.7\n2 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+
 CRASH_CODES = {
     "after_admission": 81,
     "during_api_read": 82,
@@ -75,6 +78,8 @@ def _child_worker(
     deliver_duplicate: bool = False,
     duplicate_attachments: bool = False,
     reverse_attachments: bool = False,
+    source_assertions: bool = False,
+    binary_variant: str = "original",
 ) -> None:
     """Start a new OS process, recover its queue, and run the real worker entry."""
     try:
@@ -122,12 +127,19 @@ def _child_worker(
         if reverse_attachments:
             file_ids.reverse()
         for index, file_uuid in enumerate(file_ids):
+            descriptor_fields = {"name": f"manual-{index}.pdf"}
+            if source_assertions:
+                descriptor_fields.update(
+                    sha256=hashlib.sha256(binary.PDF).hexdigest(),
+                    size=len(binary.PDF),
+                    mime_type="application/pdf",
+                )
             reply_map["GET", f"/blocks/{ROOT}/children", None]["results"].append(
                 {
                     "object": "block",
                     "id": str(file_uuid),
                     "type": "file",
-                    "file": binary.descriptor(name=f"manual-{index}.pdf"),
+                    "file": binary.descriptor(**descriptor_fields),
                     "has_children": False,
                     "last_edited_time": STAMP,
                 }
@@ -187,11 +199,14 @@ def _child_worker(
             if mode == "partial_attachment":
                 response = BinaryResponse(429, b"", [])
             else:
+                data = (
+                    SUBSTITUTED_PDF if binary_variant == "substituted" else binary.PDF
+                )
                 response = BinaryResponse(
                     200,
-                    binary.PDF,
+                    data,
                     [
-                        ("Content-Length", str(len(binary.PDF))),
+                        ("Content-Length", str(len(data))),
                         ("Content-Type", "application/pdf"),
                     ],
                 )
@@ -318,6 +333,8 @@ def _run_process(
     deliver_duplicate=False,
     duplicate_attachments=False,
     reverse_attachments=False,
+    source_assertions=False,
+    binary_variant="original",
 ):
     process = get_context("spawn").Process(
         target=_child_worker,
@@ -326,6 +343,8 @@ def _run_process(
             "deliver_duplicate": deliver_duplicate,
             "duplicate_attachments": duplicate_attachments,
             "reverse_attachments": reverse_attachments,
+            "source_assertions": source_assertions,
+            "binary_variant": binary_variant,
         },
     )
     process.start()
@@ -350,6 +369,8 @@ def _run_crashing_process(
     *,
     duplicate_attachments=False,
     reverse_attachments=False,
+    source_assertions=False,
+    binary_variant="original",
 ):
     process = get_context("spawn").Process(
         target=_child_worker,
@@ -357,6 +378,8 @@ def _run_crashing_process(
         kwargs={
             "duplicate_attachments": duplicate_attachments,
             "reverse_attachments": reverse_attachments,
+            "source_assertions": source_assertions,
+            "binary_variant": binary_variant,
         },
     )
     process.start()
@@ -556,7 +579,9 @@ def test_fresh_worker_recovery_revalidates_current_authority(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("tamper", ["staged_bytes", "changed_source"])
+@pytest.mark.parametrize(
+    "tamper", ["staged_bytes", "checkpoint_digest", "changed_source"]
+)
 def test_restart_rejects_tampered_or_changed_staging_without_publication(
     authority_env, monkeypatch, tmp_path, tamper
 ):
@@ -579,6 +604,19 @@ def test_restart_rejects_tampered_or_changed_staging_without_publication(
         create_import_staging_storage_from_env().upload_file(
             b"tampered bytes", attachment["staging_key"], "application/pdf"
         )
+    elif tamper == "checkpoint_digest":
+        with db.get_session() as session:
+            job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+            checkpoint = dict(job.checkpoint)
+            intent = dict(checkpoint["structured_content"])
+            staging = dict(intent["staging"])
+            outcomes = [dict(item) for item in staging["attachment_outcomes"]]
+            outcomes[0]["sha256"] = hashlib.sha256(SUBSTITUTED_PDF).hexdigest()
+            staging["attachment_outcomes"] = outcomes
+            intent["staging"] = staging
+            checkpoint["structured_content"] = intent
+            job.checkpoint = checkpoint
+            session.commit()
 
     _, recovered = _run_process(
         engine.url.render_as_string(hide_password=False),
@@ -1089,3 +1127,308 @@ def test_committed_generation_replacement_before_final_lock_preserves_authority(
         assert snapshot.receipt["account_id"] == "a"
         assert snapshot.receipt["attachment_outcomes"][0]["state"] == "verified"
     print({"scenario": "generation_replacement", "published": published})
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("source_assertions", [True, False])
+def test_valid_recovered_attachment_preserves_source_assertion_semantics(
+    authority_env, monkeypatch, tmp_path, source_assertions
+):
+    _, engine, db, request, _app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    dsn = engine.url.render_as_string(hide_password=False)
+    accepted = admit(
+        db, request, admission_key=f"r8-valid-assertions-{source_assertions}"
+    )
+    _run_crashing_process(
+        dsn,
+        accepted["job_id"],
+        "after_attachment_verified",
+        tmp_path / f"valid-{source_assertions}-crash.json",
+        source_assertions=source_assertions,
+    )
+    _, recovered = _run_process(
+        dsn,
+        accepted["job_id"],
+        "recover",
+        tmp_path / f"valid-{source_assertions}-recovery.json",
+        source_assertions=source_assertions,
+    )
+    assert recovered["worker_result"] is True
+    assert recovered["status"] == "completed"
+    assert recovered["binary_calls"] == 0
+    assert recovered["custody_states"] == ["verified"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, recovered["snapshot_id"])
+        mapping_ids = [
+            item.document_id
+            for item in session.query(models.StructuredDocumentMapping)
+            .filter_by(snapshot_id=snapshot.id)
+            .all()
+        ]
+        row = (
+            session.query(models.StructuredAttachmentCustody)
+            .filter(models.StructuredAttachmentCustody.document_id.in_(mapping_ids))
+            .one()
+        )
+        assert row.state == "verified"
+        assert row.asset_id
+        assert session.query(models.MediaAsset).count() == 5
+        occurrence = custody.Occurrence(
+            snapshot.id, row.document_id, tuple(row.occurrence_path)
+        )
+    storage = create_storage_from_env()
+    assert custody.read_attachment(request, db, storage, occurrence) == binary.PDF
+
+
+@pytest.mark.integration
+def test_recovered_attachment_source_assertion_contradiction_fails_closed(
+    authority_env, monkeypatch, tmp_path
+):
+    _, engine, db, request, _app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    dsn = engine.url.render_as_string(hide_password=False)
+    accepted = admit(db, request, admission_key="r8-source-assertion-contradiction")
+    original_digest = hashlib.sha256(binary.PDF).hexdigest()
+    substituted_digest = hashlib.sha256(SUBSTITUTED_PDF).hexdigest()
+    _run_crashing_process(
+        dsn,
+        accepted["job_id"],
+        "after_attachment_verified",
+        tmp_path / "contradiction-crash.json",
+        source_assertions=True,
+    )
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        checkpoint = dict(job.checkpoint)
+        intent = dict(checkpoint["structured_content"])
+        staging = dict(intent["staging"])
+        outcomes = [dict(item) for item in staging["attachment_outcomes"]]
+        assert len(outcomes) == 1
+        outcome = outcomes[0]
+        assert outcome["state"] == "verified"
+        assert outcome["sha256"] == original_digest
+        assert outcome["source_evidence"]["sha256"] == original_digest
+        assert outcome["source_evidence"]["size"] == len(binary.PDF)
+        assert outcome["source_evidence"]["mime_type"] == "application/pdf"
+        original_asset_id = outcome["asset_id"]
+        staging_key = outcome["staging_key"]
+        assert (
+            create_import_staging_storage_from_env().download_file(staging_key)
+            == binary.PDF
+        )
+
+    create_import_staging_storage_from_env().upload_file(
+        SUBSTITUTED_PDF, staging_key, "application/pdf"
+    )
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        checkpoint = dict(job.checkpoint)
+        intent = dict(checkpoint["structured_content"])
+        staging = dict(intent["staging"])
+        outcome = dict(outcomes[0])
+        outcome["sha256"] = substituted_digest
+        outcome["size"] = len(SUBSTITUTED_PDF)
+        outcome["mime_type"] = "application/pdf"
+        assert outcome["source_evidence"]["sha256"] == original_digest
+        staging["attachment_outcomes"] = [outcome]
+        intent["staging"] = staging
+        checkpoint["structured_content"] = intent
+        job.checkpoint = checkpoint
+        session.commit()
+
+    _, recovered = _run_process(
+        dsn,
+        accepted["job_id"],
+        "recover",
+        tmp_path / "contradiction-recovery.json",
+        source_assertions=True,
+        binary_variant="substituted",
+    )
+    assert recovered["worker_result"] is True
+    assert recovered["status"] == "completed_with_warnings"
+    assert recovered["snapshot_id"]
+    assert recovered["custody_states"] == ["failed"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, recovered["snapshot_id"])
+        mapping_ids = [
+            item.document_id
+            for item in session.query(models.StructuredDocumentMapping)
+            .filter_by(snapshot_id=snapshot.id)
+            .all()
+        ]
+        row = (
+            session.query(models.StructuredAttachmentCustody)
+            .filter(models.StructuredAttachmentCustody.document_id.in_(mapping_ids))
+            .one()
+        )
+        assert row.state == "failed"
+        assert row.reason == "integrity_failed"
+        assert row.asset_id is None
+        assert row.verified_at is None
+        assert session.query(models.MediaAsset).count() == 4
+        assert session.get(models.MediaAsset, original_asset_id) is None
+        receipt_outcome = snapshot.receipt["attachment_outcomes"][0]
+        assert receipt_outcome["state"] == "failed"
+        assert receipt_outcome["reason"] == "integrity_failed"
+        assert receipt_outcome.get("asset_id") is None
+        assert receipt_outcome["source_evidence"]["sha256"] == original_digest
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        assert job.status == "completed_with_warnings"
+        assert (
+            job.checkpoint["structured_content"]["publication"]["custody_complete"]
+            is False
+        )
+    storage = create_storage_from_env()
+    assert storage.list_files("documents/structured/attachments") == []
+    private = create_import_staging_storage_from_env()
+    assert private.download_file(staging_key) == SUBSTITUTED_PDF
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "corruption",
+    ["digest", "size", "mime_type", "malformed_digest", "malformed_evidence"],
+)
+def test_recovered_attachment_rejects_unusable_source_evidence(
+    authority_env, monkeypatch, tmp_path, corruption
+):
+    _, engine, db, request, _app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    dsn = engine.url.render_as_string(hide_password=False)
+    accepted = admit(
+        db, request, admission_key=f"r8-unusable-source-evidence-{corruption}"
+    )
+    _run_crashing_process(
+        dsn,
+        accepted["job_id"],
+        "after_attachment_verified",
+        tmp_path / f"unusable-{corruption}-crash.json",
+        source_assertions=True,
+    )
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        checkpoint = dict(job.checkpoint)
+        intent = dict(checkpoint["structured_content"])
+        staging = dict(intent["staging"])
+        outcomes = [dict(item) for item in staging["attachment_outcomes"]]
+        outcome = dict(outcomes[0])
+        evidence = dict(outcome["source_evidence"])
+        if corruption == "digest":
+            evidence["sha256"] = hashlib.sha256(SUBSTITUTED_PDF).hexdigest()
+        elif corruption == "size":
+            evidence["size"] = len(binary.PDF) + 1
+        elif corruption == "mime_type":
+            evidence["mime_type"] = "image/png"
+        elif corruption == "malformed_digest":
+            evidence["sha256"] = "not-a-digest"
+        else:
+            evidence = "unusable source evidence"
+        outcome["source_evidence"] = evidence
+        staging["attachment_outcomes"] = [outcome]
+        intent["staging"] = staging
+        checkpoint["structured_content"] = intent
+        job.checkpoint = checkpoint
+        session.commit()
+
+    _, recovered = _run_process(
+        dsn,
+        accepted["job_id"],
+        "recover",
+        tmp_path / f"unusable-{corruption}-recovery.json",
+        source_assertions=True,
+    )
+    assert recovered["worker_result"] is True
+    assert recovered["status"] == "completed_with_warnings"
+    assert recovered["snapshot_id"]
+    assert recovered["custody_states"] == ["failed"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, recovered["snapshot_id"])
+        mapping_ids = [
+            item.document_id
+            for item in session.query(models.StructuredDocumentMapping)
+            .filter_by(snapshot_id=snapshot.id)
+            .all()
+        ]
+        row = (
+            session.query(models.StructuredAttachmentCustody)
+            .filter(models.StructuredAttachmentCustody.document_id.in_(mapping_ids))
+            .one()
+        )
+        assert row.state == "failed"
+        assert row.reason == "integrity_failed"
+        assert row.asset_id is None
+        assert row.verified_at is None
+        assert session.query(models.MediaAsset).count() == 4
+    assert (
+        create_storage_from_env().list_files("documents/structured/attachments") == []
+    )
+
+
+@pytest.mark.integration
+def test_recovered_attachment_accepts_compatible_media_type_assertion(
+    authority_env, monkeypatch, tmp_path
+):
+    _, engine, db, request, _app = authority_env
+    monkeypatch.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
+    monkeypatch.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
+    dsn = engine.url.render_as_string(hide_password=False)
+    accepted = admit(db, request, admission_key="r8-compatible-media-type")
+    _run_crashing_process(
+        dsn,
+        accepted["job_id"],
+        "after_attachment_verified",
+        tmp_path / "compatible-crash.json",
+        source_assertions=True,
+    )
+    with db.get_session() as session:
+        job = session.get(models.OpenAIAccountImportJob, accepted["job_id"])
+        checkpoint = dict(job.checkpoint)
+        intent = dict(checkpoint["structured_content"])
+        staging = dict(intent["staging"])
+        outcomes = [dict(item) for item in staging["attachment_outcomes"]]
+        outcome = dict(outcomes[0])
+        evidence = dict(outcome["source_evidence"])
+        evidence["mime_type"] = "APPLICATION/OCTET-STREAM"
+        outcome["source_evidence"] = evidence
+        staging["attachment_outcomes"] = [outcome]
+        intent["staging"] = staging
+        checkpoint["structured_content"] = intent
+        job.checkpoint = checkpoint
+        session.commit()
+
+    _, recovered = _run_process(
+        dsn,
+        accepted["job_id"],
+        "recover",
+        tmp_path / "compatible-recovery.json",
+        source_assertions=True,
+    )
+    assert recovered["worker_result"] is True
+    assert recovered["status"] == "completed"
+    assert recovered["binary_calls"] == 0
+    assert recovered["custody_states"] == ["verified"]
+    with db.get_session() as session:
+        snapshot = session.get(models.StructuredSnapshot, recovered["snapshot_id"])
+        mapping_ids = [
+            item.document_id
+            for item in session.query(models.StructuredDocumentMapping)
+            .filter_by(snapshot_id=snapshot.id)
+            .all()
+        ]
+        row = (
+            session.query(models.StructuredAttachmentCustody)
+            .filter(models.StructuredAttachmentCustody.document_id.in_(mapping_ids))
+            .one()
+        )
+        assert row.state == "verified"
+        occurrence = custody.Occurrence(
+            snapshot.id, row.document_id, tuple(row.occurrence_path)
+        )
+    assert (
+        custody.read_attachment(request, db, create_storage_from_env(), occurrence)
+        == binary.PDF
+    )

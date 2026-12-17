@@ -685,9 +685,10 @@ def _stage_admitted_capture(
     stage_prefix = f"{staging_locator}/private-v1"
     canonical_storage = create_storage_from_env()
     staged_assets = {}
+    invalidated_recovered = set()
     # Reconstruct verified deduplication identities before any occurrence can
     # allocate a new identity, independent of traversal order.
-    for existing in existing_outcomes.values():
+    for key, existing in existing_outcomes.items():
         if existing.get("state") != State.VERIFIED.value:
             continue
         authorize()
@@ -698,9 +699,61 @@ def _stage_admitted_capture(
             existing["size"],
             existing["mime_type"],
         )
-        with TemporaryDirectory() as temp:
-            custody._verify_copy(private_storage, facts, Path(temp) / "verified-stage")
-        identity = (existing["sha256"], existing["mime_type"])
+        try:
+            with TemporaryDirectory() as temp:
+                staged_path = Path(temp) / "verified-stage"
+                custody._verify_copy(private_storage, facts, staged_path)
+                observed = attachments.inspect_file(staged_path)
+            if (observed.digest, observed.size, observed.mime) != (
+                facts.digest,
+                facts.size,
+                facts.mime,
+            ):
+                raise attachments.Refusal(Reason.INTEGRITY)
+            evidence = existing.get("source_evidence")
+            if evidence is None:
+                evidence = {}
+            elif not isinstance(evidence, dict):
+                raise attachments.Refusal(Reason.INTEGRITY)
+            asserted = attachments._assertions(
+                {
+                    "type": "file",
+                    "file": {
+                        name: evidence[name]
+                        for name in ("size", "sha256", "mime_type")
+                        if name in evidence
+                    },
+                }
+            )
+            if (
+                asserted.get("sha256", observed.digest) != observed.digest
+                or asserted.get("size", observed.size) != observed.size
+                or asserted.get("mime_type", observed.mime)
+                not in (None, "application/octet-stream", observed.mime)
+            ):
+                raise attachments.Refusal(Reason.INTEGRITY)
+        except attachments.Refusal as exc:
+            failed = dict(existing)
+            for field in (
+                "asset_id",
+                "staging_key",
+                "sha256",
+                "size",
+                "mime_type",
+                "reuse_existing",
+            ):
+                failed.pop(field, None)
+            failed.update(
+                state=exc.state.value,
+                reason=exc.reason.value,
+                retryable=exc.retryable,
+            )
+            if not isinstance(existing.get("source_evidence"), dict):
+                failed["source_evidence"] = {}
+            outcomes[key] = failed
+            invalidated_recovered.add(key)
+            continue
+        identity = (observed.digest, observed.mime)
         recovered_asset = staged_assets.get(identity)
         if recovered_asset is not None and recovered_asset != existing["asset_id"]:
             raise ValueError("Conflicting recovered attachment identity")
@@ -708,6 +761,9 @@ def _stage_admitted_capture(
     for source_id, path in occurrence_rows:
         existing = outcomes.get((source_id, path))
         if existing and existing.get("state") == State.VERIFIED.value:
+            authorize()
+            continue
+        if (source_id, path) in invalidated_recovered:
             authorize()
             continue
         candidate = candidates.get((source_id, path))
