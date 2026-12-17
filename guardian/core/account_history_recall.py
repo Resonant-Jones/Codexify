@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
@@ -57,6 +57,11 @@ from sqlalchemy import Text, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from guardian.core.dependencies import RequestUserScope
+from guardian.core.chat_postgres_deadline import (
+    PostgresOperationTimeout,
+    accepted_postgres_queries_active,
+    postgres_operation_scope,
+)
 from guardian.core.message_origin_classification import (
     LABEL_CONFLICTING,
     LABEL_IMPORTED,
@@ -69,7 +74,6 @@ from guardian.core.project_ownership import classify_project_ownership
 from guardian.core.thread_access import require_thread_read_access
 from guardian.db.models import ChatCompletionAttempt, ChatMessage, ChatThread, Project
 
-
 # ---------------------------------------------------------------------------
 # Fixed safety envelope
 # ---------------------------------------------------------------------------
@@ -78,8 +82,13 @@ MAX_QUERY_CHARACTERS = 256
 MAX_RETURNED_MATCHES = 20
 MAX_EXCERPT_CHARACTERS = 800
 MAX_RESPONSE_BYTES = 65536
+# The HTTP route adds {"ok": true} to the service payload.
+ROUTE_ENVELOPE_BYTES = 12
 MAX_SCANNED_THREADS = 500
 MAX_SCANNED_MESSAGES = 200
+# Page limits and cumulative traversal limits are independent.
+MAX_THREAD_TRAVERSAL = 2000
+MAX_CANDIDATE_TRAVERSAL = 1000
 MAX_DATE_BOUND_CHARACTERS = 64
 MAX_TITLE_CHARACTERS = 200
 
@@ -142,9 +151,7 @@ class HistoryRecallCapabilityContext:
             or isinstance(self.project_id, bool)
             or self.project_id <= 0
         ):
-            raise ValueError(
-                "history recall capability requires a positive project_id"
-            )
+            raise ValueError("history recall capability requires a positive project_id")
 
 
 @dataclass(frozen=True)
@@ -237,6 +244,12 @@ class HistoryRecallCoverage:
     excluded_unknown_messages: int = 0
     excluded_conflicting_messages: int = 0
     scanned_messages: int = 0
+    window_exhausted: bool = False
+    thread_budget_exhausted: bool = False
+    candidate_budget_exhausted: bool = False
+    response_budget_reached: bool = False
+    consistency_verified: bool = False
+    continuation_available: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -257,6 +270,12 @@ class HistoryRecallCoverage:
             "excluded_unknown_messages": self.excluded_unknown_messages,
             "excluded_conflicting_messages": self.excluded_conflicting_messages,
             "scanned_messages": self.scanned_messages,
+            "window_exhausted": self.window_exhausted,
+            "thread_budget_exhausted": self.thread_budget_exhausted,
+            "candidate_budget_exhausted": self.candidate_budget_exhausted,
+            "response_budget_reached": self.response_budget_reached,
+            "consistency_verified": self.consistency_verified,
+            "continuation_available": self.continuation_available,
         }
 
 
@@ -391,9 +410,7 @@ def parse_recall_bound(raw: Any, *, is_end: bool) -> datetime | None:
 def _escape_like(value: str) -> str:
     """Escape LIKE metacharacters so the term cannot widen the match."""
 
-    return (
-        value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    )
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _iso(value: Any) -> str | None:
@@ -408,16 +425,12 @@ def _authenticated_account(principal: RequestUserScope) -> str:
     """Derive the account identity from the authenticated principal only."""
 
     if not isinstance(principal, RequestUserScope):
-        raise AccountHistoryRecallAccessDenied(
-            "Authenticated account required."
-        )
+        raise AccountHistoryRecallAccessDenied("Authenticated account required.")
     account = str(
         getattr(principal, "account_id", "") or getattr(principal, "user_id", "") or ""
     ).strip()
     if not account:
-        raise AccountHistoryRecallAccessDenied(
-            "Authenticated account required."
-        )
+        raise AccountHistoryRecallAccessDenied("Authenticated account required.")
     return account
 
 
@@ -436,16 +449,12 @@ def _require_project_authority(
 
     project = session.get(Project, project_id)
     if project is None:
-        raise AccountHistoryRecallAccessDenied("Project not found.")
+        raise AccountHistoryRecallAccessDenied("Project unavailable.")
     owner = str(getattr(project, "user_id", "") or "").strip()
     if not owner or owner != account:
-        raise AccountHistoryRecallAccessDenied(
-            "Project does not belong to the authenticated account."
-        )
+        raise AccountHistoryRecallAccessDenied("Project unavailable.")
     if classify_project_ownership(project).has_authority_conflict:
-        raise AccountHistoryRecallAccessDenied(
-            "Project ownership authority is conflicted."
-        )
+        raise AccountHistoryRecallAccessDenied("Project unavailable.")
     return project
 
 
@@ -465,6 +474,9 @@ def _select_scoped_threads(
     *,
     account: str,
     project_id: int,
+    after_id: int = 0,
+    limit: int = MAX_SCANNED_THREADS,
+    thread_ids: Sequence[int] | None = None,
 ) -> list[Mapping[str, Any]]:
     """Load the account-owned threads that belong to the authorized Project."""
 
@@ -484,11 +496,43 @@ def _select_scoped_threads(
         .where(
             ChatThread.project_id == project_id,
             ChatThread.user_id == account,
+            ChatThread.id > after_id,
         )
         .order_by(ChatThread.id)
-        .limit(MAX_SCANNED_THREADS)
+        .limit(limit)
     )
+    if thread_ids is not None:
+        statement = statement.where(ChatThread.id.in_(list(thread_ids)))
     return list(session.execute(statement).mappings().all())
+
+
+def _reauthorize_threads(session, *, account, project_id, principal, threads):
+    """Refresh the bounded previously selected thread set before another read."""
+    session.expire_all()
+    _require_project_authority(session, account=account, project_id=project_id)
+    if not threads:
+        return
+    current = _select_scoped_threads(
+        session,
+        account=account,
+        project_id=project_id,
+        thread_ids=list(threads),
+        limit=len(threads),
+    )
+    if len(current) != len(threads):
+        raise AccountHistoryRecallUnavailable("Selected history changed during search.")
+    for row in current:
+        previous = threads[int(row["id"])]
+        if dict(row) != dict(previous):
+            raise AccountHistoryRecallUnavailable(
+                "Selected history changed during search."
+            )
+        try:
+            require_thread_read_access(int(row["id"]), principal, thread=row)
+        except Exception as exc:
+            raise AccountHistoryRecallUnavailable(
+                "Selected history changed during search."
+            ) from exc
 
 
 def _select_message_candidates(
@@ -499,6 +543,8 @@ def _select_message_candidates(
     query: str,
     start_at: datetime | None,
     end_at: datetime | None,
+    before: tuple[datetime, int] | None = None,
+    limit: int = MAX_SCANNED_MESSAGES,
 ) -> list[Mapping[str, Any]]:
     """Read the bounded candidate messages for the authorized threads.
 
@@ -537,9 +583,16 @@ def _select_message_candidates(
         statement = statement.where(ChatMessage.event_at >= start_at)
     if end_at is not None:
         statement = statement.where(ChatMessage.event_at <= end_at)
+    if before is not None:
+        statement = statement.where(
+            or_(
+                ChatMessage.event_at < before[0],
+                and_(ChatMessage.event_at == before[0], ChatMessage.id < before[1]),
+            )
+        )
     statement = statement.order_by(
         ChatMessage.event_at.desc(), ChatMessage.id.desc()
-    ).limit(MAX_SCANNED_MESSAGES)
+    ).limit(limit)
     return list(session.execute(statement).mappings().all())
 
 
@@ -710,6 +763,36 @@ def search_account_history(
     end_at: datetime | None = None,
     result_limit: int = MAX_RETURNED_MATCHES,
 ) -> AccountHistoryRecall:
+    """Search within the caller's existing database deadline or a fixed one."""
+    from contextlib import nullcontext
+
+    scope = (
+        nullcontext()
+        if accepted_postgres_queries_active()
+        else postgres_operation_scope(10)
+    )
+    with scope:
+        return _search_account_history(
+            session,
+            principal=principal,
+            project_id=project_id,
+            query=query,
+            start_at=start_at,
+            end_at=end_at,
+            result_limit=result_limit,
+        )
+
+
+def _search_account_history(
+    session: Session,
+    *,
+    principal: RequestUserScope,
+    project_id: int,
+    query: str,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+    result_limit: int = MAX_RETURNED_MATCHES,
+) -> AccountHistoryRecall:
     """Search one authorized Project's native conversation history.
 
     The account identity is taken from ``principal``. The Project is resolved
@@ -734,74 +817,129 @@ def search_account_history(
             "Recall window start must not be after the window end."
         )
 
+    # PostgreSQL READ COMMITTED snapshots change whenever a concurrent
+    # transaction acquires or completes a writing transaction ID. Equality
+    # across the traversal is deliberately conservative: even an unrelated
+    # concurrent write fails the search closed, rather than claiming complete
+    # coverage from pages observed at different database states.
     try:
+        if isinstance(session, Session) and (
+            session.new or session.dirty or session.deleted
+        ):
+            raise AccountHistoryRecallUnavailable(
+                "History session has pending changes."
+            )
+        is_postgres = session.get_bind().dialect.name == "postgresql"
         if (
-            session.get_bind().dialect.name == "postgresql"
+            is_postgres
             and session.connection().get_isolation_level() != "READ COMMITTED"
         ):
             raise AccountHistoryRecallUnavailable("Current history read unavailable.")
+        snapshot = (
+            session.execute(select(cast(func.pg_current_snapshot(), Text))).scalar_one()
+            if is_postgres
+            else None
+        )
         project = _require_project_authority(
             session, account=account, project_id=project_id
         )
-        scanned_threads = _select_scoped_threads(
-            session, account=account, project_id=project_id
-        )
-    except AccountHistoryRecallError:
-        raise
-    except Exception as exc:
-        # A failed canonical read is never a successful empty result.
-        raise AccountHistoryRecallUnavailable(
-            "Canonical history read failed."
-        ) from exc
+        scanned_threads = []
+        eligible: dict[int, Mapping[str, Any]] = {}
+        excluded_imported = excluded_diary = excluded_record_read = 0
+        after_id = 0
+        thread_budget_exhausted = False
+        while True:
+            _reauthorize_threads(
+                session,
+                account=account,
+                project_id=project_id,
+                principal=principal,
+                threads=eligible,
+            )
+            remaining = MAX_THREAD_TRAVERSAL - len(scanned_threads)
+            page = _select_scoped_threads(
+                session,
+                account=account,
+                project_id=project_id,
+                after_id=after_id,
+                limit=min(MAX_SCANNED_THREADS, remaining) + 1,
+            )
+            page_limit = min(MAX_SCANNED_THREADS, remaining)
+            more = len(page) > page_limit
+            page = page[:page_limit]
+            scanned_threads.extend(page)
+            for thread in page:
+                if (
+                    str(thread.get("user_id") or "").strip() != account
+                    or int(thread.get("project_id") or 0) != project_id
+                ):
+                    raise AccountHistoryRecallAccessDenied(
+                        "Selected history is unavailable."
+                    )
+                if _thread_is_imported(thread):
+                    excluded_imported += 1
+                    continue
+                if _thread_is_diary(thread):
+                    excluded_diary += 1
+                    continue
+                try:
+                    require_thread_read_access(
+                        int(thread["id"]), principal, thread=thread
+                    )
+                except Exception:
+                    excluded_record_read += 1
+                    continue
+                eligible[int(thread["id"])] = thread
+            if not more:
+                break
+            if len(scanned_threads) >= MAX_THREAD_TRAVERSAL:
+                thread_budget_exhausted = True
+                break
+            after_id = int(page[-1]["id"])
 
-    eligible: dict[int, Mapping[str, Any]] = {}
-    excluded_imported = 0
-    excluded_diary = 0
-    excluded_record_read = 0
-    for thread in scanned_threads:
-        owner = str(thread.get("user_id") or "").strip()
-        if not owner or owner != account:
-            raise AccountHistoryRecallAccessDenied(
-                "Selected history is unavailable."
+        candidates = []
+        before = None
+        candidate_budget_exhausted = False
+        while eligible:
+            _reauthorize_threads(
+                session,
+                account=account,
+                project_id=project_id,
+                principal=principal,
+                threads=eligible,
             )
-        if int(thread.get("project_id") or 0) != project_id:
-            raise AccountHistoryRecallAccessDenied(
-                "Selected history is unavailable."
+            remaining = MAX_CANDIDATE_TRAVERSAL - len(candidates)
+            page_limit = min(MAX_SCANNED_MESSAGES, remaining)
+            page = _select_message_candidates(
+                session,
+                account=account,
+                thread_ids=sorted(eligible),
+                query=normalized_query,
+                start_at=start_at,
+                end_at=end_at,
+                before=before,
+                limit=page_limit + 1,
             )
-        if _thread_is_imported(thread):
-            excluded_imported += 1
-            continue
-        if _thread_is_diary(thread):
-            excluded_diary += 1
-            continue
-        try:
-            require_thread_read_access(
-                int(thread["id"]), principal, thread=thread
-            )
-        except Exception:
-            excluded_record_read += 1
-            continue
-        eligible[int(thread["id"])] = thread
-
-    try:
-        candidates = _select_message_candidates(
-            session,
-            account=account,
-            thread_ids=sorted(eligible),
-            query=normalized_query,
-            start_at=start_at,
-            end_at=end_at,
-        )
+            more = len(page) > page_limit
+            page = page[:page_limit]
+            candidates.extend(page)
+            if not more:
+                break
+            if len(candidates) >= MAX_CANDIDATE_TRAVERSAL:
+                candidate_budget_exhausted = True
+                break
+            before = (page[-1]["event_at"], int(page[-1]["message_id"]))
         assistant_witnesses = _select_assistant_witnesses(
             session, candidates=candidates
         )
     except AccountHistoryRecallError:
         raise
+    except PostgresOperationTimeout as exc:
+        raise AccountHistoryRecallUnavailable("History deadline exceeded.") from exc
     except Exception as exc:
-        # A failed canonical read is never a successful empty result.
-        raise AccountHistoryRecallUnavailable(
-            "Canonical history read failed."
-        ) from exc
+        if getattr(getattr(exc, "orig", exc), "sqlstate", None) == "57014":
+            raise AccountHistoryRecallUnavailable("History deadline exceeded.") from exc
+        raise AccountHistoryRecallUnavailable("Canonical history read failed.") from exc
 
     # Every candidate message is classified by source origin independently, at
     # read time. Only a message with positive native evidence may become an
@@ -815,9 +953,7 @@ def search_account_history(
         owner = str(row.get("user_id") or "").strip()
         thread_id = int(row.get("thread_id") or 0)
         if not owner or owner != account or thread_id not in eligible:
-            raise AccountHistoryRecallAccessDenied(
-                "Selected history is unavailable."
-            )
+            raise AccountHistoryRecallAccessDenied("Selected history is unavailable.")
         witness = assistant_witnesses.get(int(row["message_id"]))
         custody = row.get("native_origin_custody")
         if witness is not None and not witness[0] and custody is not None:
@@ -843,6 +979,13 @@ def search_account_history(
     native_candidates = native_candidates[:normalized_limit]
 
     try:
+        _reauthorize_threads(
+            session,
+            account=account,
+            project_id=project_id,
+            principal=principal,
+            threads=eligible,
+        )
         excerpt_rows = _select_message_excerpts(
             session,
             account=account,
@@ -858,13 +1001,23 @@ def search_account_history(
             raise AccountHistoryRecallUnavailable(
                 "Screened history changed before reading."
             )
+        if is_postgres:
+            final_snapshot = session.execute(
+                select(cast(func.pg_current_snapshot(), Text))
+            ).scalar_one()
+            if snapshot != final_snapshot:
+                raise AccountHistoryRecallUnavailable(
+                    "History coverage changed during search."
+                )
     except AccountHistoryRecallError:
         raise
+    except PostgresOperationTimeout as exc:
+        raise AccountHistoryRecallUnavailable("History deadline exceeded.") from exc
     except Exception as exc:
+        if getattr(getattr(exc, "orig", exc), "sqlstate", None) == "57014":
+            raise AccountHistoryRecallUnavailable("History deadline exceeded.") from exc
         # A failed canonical read is never a successful empty result.
-        raise AccountHistoryRecallUnavailable(
-            "Canonical history read failed."
-        ) from exc
+        raise AccountHistoryRecallUnavailable("Canonical history read failed.") from exc
 
     excerpts: list[HistoryRecallExcerpt] = []
     truncated_excerpts = 0
@@ -874,9 +1027,7 @@ def search_account_history(
         thread = eligible[thread_id]
         content_row = excerpt_rows.get(message_id)
         if content_row is None:
-            raise AccountHistoryRecallUnavailable(
-                "Canonical history read failed."
-            )
+            raise AccountHistoryRecallUnavailable("Canonical history read failed.")
         content_length = content_row.get("content_length")
         excerpt = str(content_row.get("excerpt") or "")
         truncated = isinstance(content_length, int) and (
@@ -938,6 +1089,12 @@ def search_account_history(
         excluded_unknown_messages=excluded_unknown_messages,
         excluded_conflicting_messages=excluded_conflicting_messages,
         scanned_messages=len(candidates),
+        window_exhausted=is_postgres
+        and not thread_budget_exhausted
+        and not candidate_budget_exhausted,
+        thread_budget_exhausted=thread_budget_exhausted,
+        candidate_budget_exhausted=candidate_budget_exhausted,
+        consistency_verified=is_postgres,
     )
     recall = AccountHistoryRecall(
         project_id=project_id,
@@ -958,54 +1115,32 @@ def _enforce_response_budget(
     """Trim the result set until the serialized payload fits the budget."""
 
     excerpts = list(recall.excerpts)
-    payload = recall.to_payload()
-    size = len(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
-    while size > MAX_RESPONSE_BYTES and excerpts:
-        excerpts.pop()
-        payload = recall.__class__(
-            project_id=recall.project_id,
-            account_id=recall.account_id,
-            query=recall.query,
-            window_start=recall.window_start,
-            window_end=recall.window_end,
-            read_at=recall.read_at,
-            excerpts=tuple(excerpts),
-            coverage=recall.coverage,
-        ).to_payload()
-        size = len(
-            json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+    size = 0
+    while True:
+        coverage = replace(
+            recall.coverage,
+            returned_records=len(excerpts),
+            truncated_excerpts=sum(item.excerpt_truncated for item in excerpts),
+            response_budget_reached=len(excerpts) < len(recall.excerpts),
+            response_bytes=size,
         )
-    coverage = HistoryRecallCoverage(
-        scope=recall.coverage.scope,
-        project_id=recall.coverage.project_id,
-        source_classes=recall.coverage.source_classes,
-        scanned_threads=recall.coverage.scanned_threads,
-        eligible_threads=recall.coverage.eligible_threads,
-        excluded_imported_threads=recall.coverage.excluded_imported_threads,
-        excluded_diary_threads=recall.coverage.excluded_diary_threads,
-        excluded_record_read_threads=recall.coverage.excluded_record_read_threads,
-        returned_records=len(excerpts),
-        truncated_excerpts=recall.coverage.truncated_excerpts,
-        result_limit_reached=recall.coverage.result_limit_reached,
-        response_bytes=size,
-        exclusions=recall.coverage.exclusions,
-        excluded_imported_messages=recall.coverage.excluded_imported_messages,
-        excluded_unknown_messages=recall.coverage.excluded_unknown_messages,
-        excluded_conflicting_messages=(
-            recall.coverage.excluded_conflicting_messages
-        ),
-        scanned_messages=recall.coverage.scanned_messages,
-    )
-    return AccountHistoryRecall(
-        project_id=recall.project_id,
-        account_id=recall.account_id,
-        query=recall.query,
-        window_start=recall.window_start,
-        window_end=recall.window_end,
-        read_at=recall.read_at,
-        excerpts=tuple(excerpts),
-        coverage=coverage,
-    )
+        result = replace(recall, excerpts=tuple(excerpts), coverage=coverage)
+        actual = len(
+            json.dumps(result.to_payload(), ensure_ascii=False, default=str).encode(
+                "utf-8"
+            )
+        )
+        if actual + ROUTE_ENVELOPE_BYTES > MAX_RESPONSE_BYTES:
+            if not excerpts:
+                raise AccountHistoryRecallUnavailable(
+                    "History response exceeds its byte budget."
+                )
+            excerpts.pop()
+            size = 0
+        elif actual == size:
+            return result
+        else:
+            size = actual
 
 
 # ---------------------------------------------------------------------------

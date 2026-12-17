@@ -69,6 +69,7 @@ from guardian.core.account_history_recall import (
     AccountHistoryRecallAccessDenied,
     AccountHistoryRecallUnavailable,
     InvalidAccountHistoryRecallRequest,
+    _read_only_session_factory,
     parse_recall_bound,
     search_account_history,
 )
@@ -99,7 +100,10 @@ from guardian.core.chat_completion_service import (
     resolve_thread_completion_settings,
     store_provider_request_capture,
 )
-from guardian.core.chat_postgres_deadline import postgres_operation_scope
+from guardian.core.chat_postgres_deadline import (
+    PostgresOperationTimeout,
+    postgres_operation_scope,
+)
 from guardian.core.chat_thinking_effort import validate_effort
 from guardian.core.db import (
     MERGE_MESSAGE_METADATA_SQL,
@@ -6069,29 +6073,43 @@ def api_chat_search_account_history(
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     database = getattr(_core_dependencies, "chatlog_db", None)
-    get_session = getattr(database, "get_session", None)
+    get_session = _read_only_session_factory(database)
     if not callable(get_session):
         raise HTTPException(
             status_code=503, detail="Canonical history read unavailable"
         )
 
     try:
-        with get_session() as session:
-            recall = search_account_history(
-                session,
-                principal=principal,
-                project_id=project_id,
-                query=q,
-                start_at=start_at,
-                end_at=end_at,
-                result_limit=limit,
-            )
+        with postgres_operation_scope(10), get_session() as session:
+            try:
+                if session.get_bind().dialect.name == "postgresql":
+                    session.connection(execution_options={"postgresql_readonly": True})
+                recall = search_account_history(
+                    session,
+                    principal=principal,
+                    project_id=project_id,
+                    query=q,
+                    start_at=start_at,
+                    end_at=end_at,
+                    result_limit=limit,
+                )
+            except Exception:
+                # A deadline may have closed the socket. Do not let a failed
+                # rollback during session close mask the original failure.
+                try:
+                    if session.get_bind().dialect.name == "postgresql":
+                        session.invalidate()
+                except Exception:
+                    pass
+                raise
     except InvalidAccountHistoryRecallRequest as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except AccountHistoryRecallAccessDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from None
     except AccountHistoryRecallUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
+    except PostgresOperationTimeout:
+        raise HTTPException(status_code=503, detail="History deadline exceeded.") from None
     except HTTPException:
         raise
     except Exception:

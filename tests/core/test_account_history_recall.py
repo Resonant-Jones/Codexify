@@ -2213,3 +2213,40 @@ def test_ordinary_and_negated_phrasings_never_grant(
     )
     assert authorization.grant is None
     assert authorization.decision != AUTHORIZATION_GRANT
+
+
+def test_coverage_reports_result_and_response_limits_independently(session_factory, monkeypatch):
+    from guardian.core import account_history_recall as recall_module
+
+    _seed(session_factory, messages=[
+        ("user", "memory " + "a" * 700, "2025-05-02T10:00:00+00:00"),
+        ("user", "memory " + "b" * 700, "2025-05-02T10:00:00+00:00"),
+    ])
+    with session_factory() as session:
+        limited = search_account_history(
+            session, principal=_principal(ACCOUNT_A), project_id=1, query="memory", result_limit=1,
+        )
+    assert limited.coverage.result_limit_reached
+    assert not limited.coverage.candidate_budget_exhausted
+    assert not limited.coverage.response_budget_reached
+
+    monkeypatch.setattr(recall_module, "MAX_RESPONSE_BYTES", 2300)
+    with session_factory() as session:
+        trimmed = search_account_history(
+            session, principal=_principal(ACCOUNT_A), project_id=1, query="memory",
+        )
+    assert trimmed.coverage.response_budget_reached
+    assert not trimmed.coverage.result_limit_reached
+    encoded = json.dumps(trimmed.to_payload(), ensure_ascii=False, default=str).encode("utf-8")
+    assert len(encoded) == trimmed.coverage.response_bytes <= 2300
+
+
+def test_recall_rejects_a_session_with_pending_changes(session_factory):
+    _seed(session_factory, messages=[("user", "memory", "2025-05-02T10:00:00+00:00")])
+    with session_factory() as session:
+        session.get(Project, 1).name = "Uncommitted change"
+        with pytest.raises(AccountHistoryRecallUnavailable, match="pending changes"):
+            search_account_history(session, principal=_principal(ACCOUNT_A), project_id=1, query="memory")
+        session.rollback()
+    with session_factory() as session:
+        assert session.get(Project, 1).name == "Recall Project 1"
