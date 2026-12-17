@@ -20,13 +20,17 @@ final class ScoutComposerFlow: ObservableObject {
 
     @Published var draft = ""
     @Published var optionsPresented = false
+    @Published var modelPickerPresented = false
+    @Published private(set) var selectedModel: ScoutModelSelection?
+    private var modelAccount: String?
+
     @Published private(set) var phase = Phase.idle
     @Published private(set) var status: String?
     @Published private(set) var replyProgress: ReplyProgress?
     @Published private(set) var acceptedMessageID: Int?
     @Published private(set) var taskID: String?
     private(set) var scope: Scope?
-    private var revision = 0
+    private(set) var revision = 0
     private var finishingResponse: UUID?
 
     var isWorking: Bool { phase == .saving || phase == .requesting }
@@ -43,11 +47,32 @@ final class ScoutComposerFlow: ObservableObject {
         self.scope = scope
         draft = ""
         optionsPresented = false
+        modelPickerPresented = false
+        selectedModel = nil
+        modelAccount = nil
         phase = .idle
         status = nil
         replyProgress = nil
         acceptedMessageID = nil
         taskID = nil
+    }
+
+    // The worker may still read thread_config while a request is pending.
+    var canChooseModel: Bool { canWrite || phase == .responseRejected }
+
+    func chooseModel(_ pair: ScoutModelSelection?, account: String? = nil, revision: Int) {
+        guard scope != nil, self.revision == revision, canChooseModel,
+              pair == nil || account != nil else { return }
+        selectedModel = pair
+        modelAccount = pair == nil ? nil : account
+    }
+
+    /// Capture once before the message write, including for create-on-send.
+    func captureModel(scope: Scope, account: String) throws -> ScoutModelSelection? {
+        guard self.scope == scope, modelAccount == nil || modelAccount == account else {
+            throw ScoutThreadActionError.changedConnection
+        }
+        return selectedModel
     }
 
     func report(_ message: String) { status = message }
@@ -120,6 +145,10 @@ final class ScoutComposerFlow: ObservableObject {
             status = result.acceptanceStatus == "accepted_degraded"
                 ? "Response accepted; task visibility may be delayed."
                 : nil
+        } else if result.modelCheckFailed {
+            phase = .responseRejected
+            status = (acceptedMessageID == nil ? "" : "Message saved. ") + result.message
+                + " Use Request response in composer options after reviewing the model."
         } else {
             phase = Self.isRejection(result.httpStatus) ? .responseRejected : .unconfirmed
             status = (acceptedMessageID == nil ? "" : "Message saved. ") +

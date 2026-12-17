@@ -794,9 +794,14 @@ private struct DraftThreadView: View {
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         do {
             let context = try ScoutThreadActionContext.selected()
+            guard ScoutConnectionIdentity(endpoint: context.endpoint) == scope.connection else {
+                throw ScoutThreadActionError.changedConnection
+            }
+            let selection = try composer.captureModel(scope: scope, account: context.scope)
+            let revision = composer.revision
             let apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil
             let current = {
-                composerScope == scope && isDraftCurrent() &&
+                composer.revision == revision && composerScope == scope && isDraftCurrent() &&
                     (try? ScoutThreadActionContext.selected()).map { context.isCurrent($0) } == true
             }
             var created: ScoutFirstMessageResult?
@@ -813,7 +818,9 @@ private struct DraftThreadView: View {
                         return .init(httpStatus: nil, taskId: nil, turnId: nil, messagesUrl: nil,
                                      traceUrl: nil, acceptanceStatus: nil, message: "New thread was not confirmed.")
                     }
-                    let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: id, apiKey: apiKey)
+                    let result = await ScoutGuardianCompleteThreadService.complete(
+                        endpoint: profile, threadId: id, apiKey: apiKey, selection: selection,
+                        beforeDispatch: { guard current() else { throw ScoutThreadActionError.changedConnection } })
                     if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
                         let reference = context.reference(id: id, title: nil).id
                         Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference,
@@ -1196,13 +1203,20 @@ private struct ThreadMessagesView: View {
               let profile = try? JSONDecoder().decode(ScoutEndpointProfile.self, from: storedProfileData) else { return }
         do {
             let context = try ScoutThreadActionContext.selected()
+            guard ScoutConnectionIdentity(endpoint: context.endpoint) == scope.connection else {
+                throw ScoutThreadActionError.changedConnection
+            }
+            let selection = try composer.captureModel(scope: scope, account: context.scope)
+            let revision = composer.revision
             let apiKey = profile.authenticationMode == .localAPIKey ? try keychainStore.loadAPIKey(for: profile) : nil
             let current = {
-                composerScope == scope && conversation.selection == .init(endpoint: profile, threadID: threadId) &&
+                composer.revision == revision && composerScope == scope && conversation.selection == .init(endpoint: profile, threadID: threadId) &&
                     (try? ScoutThreadActionContext.selected()).map { context.isCurrent($0) } == true
             }
             let complete = {
-                let result = await ScoutGuardianCompleteThreadService.complete(endpoint: profile, threadId: threadId, apiKey: apiKey)
+                let result = await ScoutGuardianCompleteThreadService.complete(
+                    endpoint: profile, threadId: threadId, apiKey: apiKey, selection: selection,
+                    beforeDispatch: { guard current() else { throw ScoutThreadActionError.changedConnection } })
                 if let status = result.httpStatus, (200..<300).contains(status), let taskID = result.taskId, current() {
                     let reference = context.reference(id: threadId, title: nil).id
                     Task { await ScoutTaskPush.shared.follow(taskID: taskID, threadReference: reference,
@@ -2235,10 +2249,48 @@ struct ScoutConversationBar: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @FocusState private var inputFocused: Bool
     @AccessibilityFocusState private var optionsFocused: Bool
+    @AccessibilityFocusState private var modelFocused: Bool
 
     private var canSend: Bool { available && flow.canSubmit }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: ScoutVisualStyle.gap) {
+            Button {
+                inputFocused = false
+                flow.modelPickerPresented = true
+            } label: {
+                HStack(spacing: ScoutVisualStyle.gap) {
+                    Image(systemName: "brain")
+                    Text(flow.selectedModel?.label ?? "Model · Guardian settings")
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, ScoutVisualStyle.inset)
+                .padding(.vertical, ScoutVisualStyle.gap)
+                .background { ScoutFloatingSurface(Capsule()) }
+                .frame(minHeight: ScoutVisualStyle.controlMinimum)
+                .contentShape(Rectangle())
+            }
+            .disabled(!available || !flow.canChooseModel)
+            .accessibilityLabel("Choose model")
+            .accessibilityValue(flow.selectedModel?.label ?? "Use Guardian’s thread or server settings")
+            .accessibilityFocused($modelFocused)
+            messageRow
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.primary)
+        .padding(ScoutVisualStyle.inset)
+        .onAppear { if focusOnAppear { inputFocused = true } }
+        .sheet(isPresented: $flow.modelPickerPresented, onDismiss: { modelFocused = true }) {
+            if let scope = flow.scope {
+                ScoutModelPicker(flow: flow, scope: scope, revision: flow.revision)
+            }
+        }
+    }
+
+    private var messageRow: some View {
         HStack(alignment: .bottom, spacing: ScoutVisualStyle.inset) {
             Button {
                 inputFocused = false
@@ -2279,10 +2331,6 @@ struct ScoutConversationBar: View {
             .accessibilityLabel(flow.isWorking ? "Sending message" : "Send message and request Guardian response")
             .disabled(!canSend)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
-        .padding(ScoutVisualStyle.inset)
-        .onAppear { if focusOnAppear { inputFocused = true } }
         .sheet(isPresented: $flow.optionsPresented, onDismiss: { optionsFocused = true }) {
             NavigationStack {
                 List {
@@ -2317,6 +2365,166 @@ struct ScoutConversationBar: View {
             }
             .presentationDetents(textSize.isAccessibilitySize ? [.medium, .large] : [.height(240), .medium])
             .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+private struct ScoutModelPicker: View {
+    @ObservedObject var flow: ScoutComposerFlow
+    let scope: ScoutComposerFlow.Scope
+    let revision: Int
+
+    @State private var saved: ScoutModelSelection?
+    @State private var choices: [ScoutLLMCatalogSnapshot.Choice] = []
+    @State private var context: ScoutThreadActionContext?
+    @State private var errorMessage: String?
+    @State private var loading = true
+    @State private var saving = false
+    @State private var proposed: ScoutModelSelection?
+    @State private var reload = UUID()
+    @Environment(\.scoutAccentTheme) private var accentTheme
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        flow.chooseModel(nil, revision: revision)
+                        flow.modelPickerPresented = false
+                    } label: {
+                        row("Use Guardian settings", detail: saved.map { "Saved for this thread · \($0.label)" }
+                            ?? "Use the thread settings or server default.", selected: flow.selectedModel == nil)
+                    }
+                } footer: {
+                    Text("Choosing Guardian settings leaves any saved thread model in place.")
+                }
+
+                if loading || saving {
+                    ProgressView(saving ? "Verifying model change…" : "Loading models…")
+                } else if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                        Button("Retry") { reload = UUID() }
+                    }
+                } else {
+                    if let active = flow.selectedModel ?? saved, !choices.contains(where: { $0.id == active }) {
+                        Text("\(active.label) is unavailable in this catalog.")
+                    }
+                    Section("Chat models") {
+                        if choices.isEmpty {
+                            Text("Guardian offered no eligible chat models.")
+                        }
+                        ForEach(choices) { choice in
+                            Button {
+                                if let saved, saved != choice.id {
+                                    proposed = choice.id
+                                } else {
+                                    apply(choice.id)
+                                }
+                            } label: {
+                                row(choice.title, detail: choice.id.label, selected: flow.selectedModel == choice.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(saving)
+            .modifier(ScoutCanvas())
+            .navigationTitle("Choose model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { flow.modelPickerPresented = false }.disabled(saving)
+                }
+            }
+            .alert("Change the saved thread model?", isPresented: Binding(
+                get: { proposed != nil }, set: { if !$0 { proposed = nil } }), presenting: proposed
+            ) { pair in
+                Button("Save for this thread") {
+                    saving = true
+                    Task { await save(pair) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { pair in
+                Text("Guardian will replace \(saved?.label ?? "the saved model") with \(pair.label) for this thread on all devices.")
+            }
+        }
+        .task(id: reload) { await load() }
+        .interactiveDismissDisabled(saving)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func row(_ title: String, detail: String, selected: Bool) -> some View {
+        HStack(spacing: ScoutVisualStyle.inset) {
+            VStack(alignment: .leading, spacing: ScoutVisualStyle.gap) {
+                Text(title).font(.body).foregroundStyle(.primary)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if selected { Image(systemName: "checkmark").foregroundStyle(accentTheme.tint) }
+        }
+        .frame(minHeight: ScoutVisualStyle.controlMinimum)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func check() throws {
+        try Task.checkCancellation()
+        guard flow.modelPickerPresented, flow.scope == scope, flow.revision == revision, flow.canChooseModel,
+              let context, scope.connection == ScoutConnectionIdentity(endpoint: context.endpoint),
+              UserDefaults.standard.integer(forKey: "scout.accountSessionGeneration") == scope.accountGeneration,
+              try context.isCurrent(ScoutThreadActionContext.selected()) else {
+            throw ScoutThreadActionError.changedConnection
+        }
+    }
+
+    private func requests() throws -> ScoutModelRequests {
+        try check()
+        guard let endpoint = context?.endpoint else { throw ScoutThreadActionError.changedConnection }
+        let key = endpoint.authenticationMode == .localAPIKey ? try ScoutKeychainStore().loadAPIKey(for: endpoint) : nil
+        return ScoutModelRequests(endpoint: endpoint, apiKey: key)
+    }
+
+    private func load() async {
+        loading = true
+        errorMessage = nil
+        choices = []
+        saved = nil
+        do {
+            context = try ScoutThreadActionContext.selected()
+            let models = try requests()
+            if let id = scope.threadID {
+                saved = try await models.savedModel(threadID: id, check: check)
+            }
+            choices = try await models.catalog(check: check)
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func apply(_ pair: ScoutModelSelection) {
+        do {
+            try check()
+            guard let context else { return }
+            flow.chooseModel(pair, account: context.scope, revision: revision)
+            flow.modelPickerPresented = false
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func save(_ pair: ScoutModelSelection) async {
+        defer { saving = false }
+        guard let id = scope.threadID, let saved else { return }
+        do {
+            try await requests().changeSavedModel(threadID: id, from: saved, to: pair, check: check)
+            apply(pair)
+        } catch {
+            self.saved = nil
+            errorMessage = error.localizedDescription
         }
     }
 }

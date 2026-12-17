@@ -43,6 +43,8 @@ struct ScoutLibraryResource: Identifiable, Hashable {
     let sourceURL: String?
     let mimeType: String?
     let createdAt: String?
+    var documentFormat: String?
+    var threadTitle: String?
     var id: String { family + ":" + sourceID }
     var isImage: Bool { family == "uploaded_image" || family == "generated_image" }
     var artifactType: String { family == "generated_document" ? "generated" : "uploaded" }
@@ -178,7 +180,8 @@ struct ScoutLibraryService {
             resources.append(.init(sourceID: id, family: family,
                 title: (source == .documents ? string(raw["title"]) : nil) ?? string(raw["filename"]) ?? string(raw["prompt"]) ?? "Untitled",
                 origin: ["uploaded", "generated", "imported"].contains(tag) ? tag : "unknown",
-                sourceURL: string(raw["src_url"]), mimeType: string(raw["mime_type"]), createdAt: string(raw["created_at"])))
+                sourceURL: string(raw["src_url"]), mimeType: string(raw["mime_type"]), createdAt: string(raw["created_at"]),
+                documentFormat: string(raw["format"]), threadTitle: string(raw["thread_title"])))
         }
         if rejected > 0 {
             return .init(source: source, resources: resources, coverage: .uncertain,
@@ -194,9 +197,9 @@ struct ScoutLibraryService {
         return .init(source: source, resources: resources, coverage: records.isEmpty ? .empty : .complete, issue: nil)
     }
 
-    func documentText(_ resource: ScoutLibraryResource) async throws -> String? {
+    func documentText(_ resource: ScoutLibraryResource, maxBytes: Int = 16 * 1024 * 1024) async throws -> String? {
         guard !resource.isImage else { throw ScoutLibraryError.unavailablePreview }
-        let data = try await read(documentURL(resource), maxBytes: 16 * 1024 * 1024).data
+        let data = try await read(documentURL(resource), maxBytes: maxBytes).data
         guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Self.sourceID(body["id"] ?? body["document_id"]) == resource.sourceID,
               Self.string(body["artifact_type"]) == resource.artifactType else { throw ScoutLibraryError.invalidResponse }
@@ -290,5 +293,60 @@ struct ScoutLibraryService {
         if let value = string(value) { return value }
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite { return number.stringValue }
         return nil
+    }
+}
+
+extension ScoutLibraryResource {
+    private var filenameExtension: String {
+        let ext = (title as NSString).pathExtension.lowercased()
+        return ext.range(of: "^[a-z0-9]{1,10}$", options: .regularExpression) == nil ? "" : ext
+    }
+
+    var documentBadge: String {
+        let mime = mimeType?.lowercased().components(separatedBy: ";").first
+        let known = [
+            "application/pdf": "pdf", "text/plain": "txt", "text/markdown": "md",
+            "image/svg+xml": "svg", "application/msword": "doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+            "application/json": "json", "text/csv": "csv", "text/html": "html"
+        ]
+        let ext = filenameExtension
+        let format = documentFormat?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let fallback = ext.isEmpty || ext == "dat" ? known[mime ?? ""] ?? ext : ext
+        let code = format.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+        return code.isEmpty ? "FILE" : (code == "markdown" ? "MD" : code.uppercased())
+    }
+
+    var needsDocumentTitle: Bool {
+        let stem = (title as NSString).deletingPathExtension.lowercased()
+        return ["untitled", "generated document", sourceID.lowercased()].contains(stem)
+            || stem.range(of: #"^(file[_-])?[a-f0-9-]{16,}$"#, options: .regularExpression) != nil
+    }
+
+    func documentLabel(text: String? = nil) -> String {
+        guard needsDocumentTitle else {
+            return filenameExtension.uppercased() == documentBadge ? (title as NSString).deletingPathExtension : title
+        }
+        let lines = (text ?? "").prefix(4096).split(whereSeparator: \.isNewline).prefix(20)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let heading = lines.first { $0.hasPrefix("# ") || $0.hasPrefix("## ") }
+        let summary = lines.first { $0.lowercased().hasPrefix("summary:") }
+            .map { String($0.dropFirst("summary:".count)) }
+        let first = lines.first { $0.count >= 3 && !$0.hasPrefix("<") && !$0.hasPrefix("---") && !$0.hasPrefix("```") }
+        if let line = heading ?? summary ?? first {
+            let cleaned = line.trimmingCharacters(in: CharacterSet(charactersIn: " #*\t"))
+            if !cleaned.isEmpty && cleaned != title {
+                return cleaned.count > 80 ? String(cleaned.prefix(79)) + "…" : cleaned
+            }
+        }
+        let suffix = title.lowercased().hasPrefix("file_") ? (title as NSString).deletingPathExtension : sourceID
+        return (threadTitle ?? "Document") + " · " + suffix.suffix(6)
+    }
+
+    var exportBasename: String {
+        let base = (title as NSString).deletingPathExtension
+        let safe = base.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
+            .joined(separator: "-").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return safe.isEmpty ? "Image" : String(safe.prefix(64))
     }
 }

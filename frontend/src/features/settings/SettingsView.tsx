@@ -346,6 +346,7 @@ export function SettingsView({
   glassTreatmentOverridden,
   onStartFeedbackConversation,
   onOpenConfigurationInspector,
+  onOpenPersonalFacts,
   threadId,
   onOpenConversation,
   onOpenLensEditor,
@@ -390,6 +391,7 @@ export function SettingsView({
   onOpenConversation?: () => void;
   onOpenLensEditor?: () => void;
   onOpenConfigurationInspector?: () => void;
+  onOpenPersonalFacts?: () => void;
 }) {
   const desktopMode = isTauriRuntime();
   const [tab, setTab] = useState<SettingsTab>(() => {
@@ -1943,7 +1945,21 @@ export function SettingsView({
             aria-labelledby={getSettingsTabButtonId("personalFacts")}
             className="space-y-4"
           >
-            <PersonalFactsPanel />
+            {onOpenPersonalFacts ? (
+              <div className="space-y-3" data-testid="personal-facts-library-shortcut">
+                <h2 className="text-base font-semibold">Personal Facts now lives in Library</h2>
+                <p className="text-sm" style={{ color: "var(--muted)" }}>
+                  Review, approve, amend, or retire what Guardian may remember from your Library.
+                  Your existing facts and approval rules are unchanged.
+                </p>
+                <Button type="button" onClick={onOpenPersonalFacts}>
+                  Open Personal Facts in Library
+                  <ChevronRight className="ml-1 h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            ) : (
+              <PersonalFactsPanel />
+            )}
           </SettingsSectionCard>
         )}
             </div>
