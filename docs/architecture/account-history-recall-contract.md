@@ -1121,7 +1121,9 @@ is required before Preview use.
 | Search text | 256 characters |
 | Returned records | 20 |
 | Excerpt length | 800 characters, truncated in the database query |
-| Threads scanned per request | 500 |
+| Thread page / cumulative traversal | 500 / 2,000, plus one lookahead row per page |
+| Message candidate page / cumulative traversal | 200 / 1,000, plus one lookahead row per page |
+| Deadline-aware PostgreSQL adapter | 10 seconds for this route or standalone search; an existing accepted-work deadline is retained |
 | Serialized response | 65,536 bytes |
 | Query shape | parameterized SQLAlchemy Core; no string-built SQL |
 | Search term handling | `%`, `_`, and `\` are escaped, so a term cannot widen the match |
@@ -1129,6 +1131,18 @@ is required before Preview use.
 The excerpt is bounded **in the database query** (`substr(content, 1, 800)`), so
 full message bodies are never transferred into the process for truncation. The
 whole account archive is never loaded into model context.
+
+Thread pages use ascending unique thread ID; message pages use descending
+event time with descending unique message ID as a tie-breaker. Project and
+selected thread authority are refreshed between page reads and before excerpt
+selection. The PostgreSQL reader retains READ COMMITTED and compares database
+snapshots around the traversal; a changed snapshot fails the search closed,
+including changes unrelated to this Project. It does not issue a continuation
+token. The receipt reports thread and candidate budget exhaustion separately
+from result and response truncation. `window_exhausted` applies only to the
+authorized native conversation-message scope, and requires an unchanged
+PostgreSQL snapshot and exhaustion of both traversal budgets. Other dialects
+do not claim verified exhaustion. See the [qualification receipt](proofs/recall-native-reader-coverage.md).
 
 The authorization layer adds a bounded read of its own, on the same canonical
 store: one thread row, one Project row, and exactly one message row fetched
@@ -1549,11 +1563,11 @@ mainline classification work from remaining custody and runtime limitations:
 | #2 — Missing ordinary-chat advertisement forwarding | **Open.** Deliberately not repaired. The ordinary-chat path resolves the grant but does not forward it, so the command stays invisible to the model there. |
 | #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence. The content-bearing PostgreSQL statement requires that same evidence, including the current binding set and Project/thread scope. The reader preserves origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
-| #5 — 500-thread coverage truncation | **Open.** Not repaired. |
+| #5 — 500-thread coverage truncation | **Native reader candidate:** bounded pages and separate cumulative thread and candidate budgets replace the silent caps, with PostgreSQL qualification recorded in the [receipt](proofs/recall-native-reader-coverage.md). Independent acceptance remains outstanding; this does not qualify broader Stage 1. |
 
-Remaining work includes #5 deterministic coverage and #2 ordinary-chat
-advertisement, plus the unproven route qualification cases in the partial
-receipt. The Stage 1B proof
+Remaining work includes independent evaluation of the native-reader receipt and
+#2 ordinary-chat advertisement, plus separately authorized shared-worker and
+imported-history use. The Stage 1B proof
 exercises canonical reads directly on disposable PostgreSQL, without
 qualifying the route or shared worker. Unsupported producers remain unproven,
 and proof-preserving cross-installation restore needs its own authorization.

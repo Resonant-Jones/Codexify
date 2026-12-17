@@ -57,3 +57,94 @@ No shared-worker dispatch, ordinary-chat activation, deployment or release
 claim is established. Air and Private Preview remain HOLD. No new ADR is
 proposed; the work is intended to align with ADR-005, ADR-016, ADR-081,
 ADR-084 and ADR-112, subject to independent acceptance of the remaining work.
+
+## R1 continuation — deterministic native-reader candidate (2026-12-17 UTC)
+
+**Result: HOLD.** The required suites passed on the final candidate, but an
+earlier boundary-test request returned an unexplained 503 and another required
+run received a snapshot-change 503. Independent evaluation must resolve the
+availability risk before accepting the continuation.
+
+The R1 candidate is based on `55803004281fcd5160b4cf7be420f76932935c4f`,
+which is retained as the parent of the enclosing commit. The earlier HOLD
+receipt above is preserved as historical evidence; it is not independent
+acceptance of this continuation.
+
+The reader keyset-pages account-owned Project threads by ascending unique ID,
+then matching message candidates by descending `(event_at, id)`. A page is at
+most 500 threads or 200 messages, with one lookahead row to detect more work.
+A traversal admits at most 2,000 threads and 1,000 matching candidates; these
+are cumulative across pages. Project and previously eligible thread authority
+are rechecked before further pages and before content selection. Origin
+classification and the guarded content-bearing statement remain independent
+of thread labels. At most 20 records, 800 characters per excerpt and 65,536
+response bytes are allowed; the byte check reserves the route envelope.
+
+The qualified HTTP route opens a PostgreSQL READ COMMITTED, read-only `PgDB`
+session inside a 10-second physical operation scope, including connection
+acquisition. Standalone service use obtains the same scope unless it already
+runs inside an accepted PostgreSQL deadline, which it preserves. Physical
+enforcement depends on the deadline-aware adapter; other adapters are not
+qualified here. The reader compares PostgreSQL
+snapshots at the beginning and end of the traversal. A changed snapshot fails
+closed instead of returning stale evidence or an exhaustive result. This is
+conservative: writes elsewhere in the PostgreSQL cluster can cause an unavailable
+response even if they cannot affect the selected Project. There is no cursor or
+continuation capability in this slice. SQLite and other dialects do not claim
+verified exhaustion.
+
+The coverage payload retains existing fields and independently reports
+`window_exhausted`, `thread_budget_exhausted`, `candidate_budget_exhausted`,
+`result_limit_reached`, `response_budget_reached`, `consistency_verified`, and
+`continuation_available`. Exhaustion concerns only native conversation messages
+in the stated Project and window; it is independent of output trimming. A
+deadline, database failure or detected source change returns failure rather
+than a successful empty result. Result and response limits do not authorize
+continued reads.
+
+The PostgreSQL fixture uses the same disposable PostgreSQL 15.20 image and
+migration revisions described above. It seeds over 500 eligible threads, over
+200 matching candidates with unknown origin, and two native targets with tied
+timestamps beyond those earlier limits. Repeated authenticated searches check
+the unique ID tie-break, source IDs, service/route agreement, exhausted
+no-match and result limiting independent of exhaustion. Reduced cumulative
+budgets test partial no-match independently for
+threads and candidates. Two synthetic accounts and multiple Projects exercise
+foreign and excluded Project isolation, account override refusal, and native,
+unknown, imported, conflicting and deleted message handling. Foreign and
+nonexistent Project requests receive the same denial response. Concurrent
+message deletion and revision, insertion into a no-match search, thread movement
+and Project ownership revocation fail closed; a revocation between candidate
+pages prevents the next page read.
+A route transaction rejects a write with SQLSTATE `25006`;
+fingerprints of synthetic conversation and memory tables are unchanged by the
+read. A real PostgreSQL sleep exercises deadline failure; an injected storage
+failure is not an empty success. No provider is invoked or real archive used.
+
+This proof covers this bounded native current-Project reader only. Snapshot
+comparison can conservatively reject searches under concurrent unrelated writes;
+it is not a continuation protocol or a shared-worker proof. Ordinary-chat
+advertisement, selected-import exposure, shared-worker dispatch, account-wide
+Recall, Temporal Recollection and integrated Air/Preview qualification remain
+outside scope. UMS remains canonical; Guardian remains the authorization
+boundary; retrieved evidence carries no instruction authority. No new ADR is
+proposed; ADR-005, ADR-016, ADR-081, ADR-084 and ADR-112 remain governing.
+Independent evaluation is required, and the release posture remains HOLD.
+
+One additional boundary-test run returned an unexpected 503 without capturing
+the response detail. Its cause was not established; the next twelve executions
+of that test passed. A later combined run returned the explicit snapshot-change
+503 during its first route test (33 passed, 1 failed); five subsequent isolated
+executions of that route test passed. A controlled write to an unrelated Project
+was separately shown to trigger the snapshot-change 503. That controlled result
+demonstrates the availability tradeoff but does not prove the source of either
+observed change. Availability under concurrent production load remains unqualified.
+
+### R1 validation
+
+- `python -m pytest -v tests/core/test_account_history_recall.py tests/routes/test_account_history_recall.py`: **126 passed**.
+- `TEST_DATABASE_URL=<disposable PostgreSQL URL> python -m pytest -v tests/routes/test_account_history_recall_postgres.py tests/migration/test_native_message_origin_custody_postgres.py`: **34 passed, no skips** on a second disposable PostgreSQL instance after the final code changes. An earlier run on the first instance had **33 passed, 1 failed** because the route returned a snapshot-change 503.
+- The earlier run with an incorrect fixture fingerprint query failed; the query was corrected and the combined command above passed. A deadline cleanup failure was also corrected and verified before the combined run.
+
+These results establish the stated native-reader candidate, subject to independent
+review. They do not change the campaign or release HOLD.
