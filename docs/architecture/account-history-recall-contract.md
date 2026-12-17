@@ -1123,9 +1123,10 @@ is required before Preview use.
 | Excerpt length | 800 characters, truncated in the database query |
 | Thread page / cumulative traversal | 500 / 2,000, plus one lookahead row per page |
 | Message candidate page / cumulative traversal | 200 / 1,000, plus one lookahead row per page |
+| Assistant-witness verification | At most 1,000 rows plus one overflow probe per bounded witness read; overflow fails closed |
 | Deadline-aware PostgreSQL adapter | 10 seconds for this route or standalone search; an existing accepted-work deadline is retained |
 | Serialized response | 65,536 bytes |
-| Query shape | parameterized SQLAlchemy Core; no string-built SQL |
+| Query shape | parameterized SQLAlchemy Core and fixed parameterized PostgreSQL verification SQL; no arbitrary SQL |
 | Search term handling | `%`, `_`, and `\` are escaped, so a term cannot widen the match |
 
 The excerpt is bounded **in the database query** (`substr(content, 1, 800)`), so
@@ -1135,14 +1136,32 @@ whole account archive is never loaded into model context.
 Thread pages use ascending unique thread ID; message pages use descending
 event time with descending unique message ID as a tie-breaker. Project and
 selected thread authority are refreshed between page reads and before excerpt
-selection. The PostgreSQL reader retains READ COMMITTED and compares database
-snapshots around the traversal; a changed snapshot fails the search closed,
-including changes unrelated to this Project. It does not issue a continuation
-token. The receipt reports thread and candidate budget exhaustion separately
-from result and response truncation. `window_exhausted` applies only to the
-authorized native conversation-message scope, and requires an unchanged
-PostgreSQL snapshot and exhaustion of both traversal budgets. Other dialects
-do not claim verified exhaustion. See the [qualification receipt](proofs/recall-native-reader-coverage.md).
+selection. The PostgreSQL reader retains READ COMMITTED and checks a bounded
+manifest of Project, thread and message row versions and assistant bindings in
+one final statement. This statement is the read boundary for a completeness
+claim; a relevant mismatch fails closed. Activity outside the scoped records
+does not invalidate the comparison. A reserve of up to 20 thread and message
+reads supports final evidence verification within each cumulative budget. A
+full comparison consumes the remaining budget, counting eligible source rows
+whether or not their content matches the search, plus selected-record checks.
+If that is insufficient, the reader verifies the returned evidence and reports
+partial coverage. It issues
+no continuation token. The receipt distinguishes traversal and verification
+budget exhaustion from result and response truncation. `window_exhausted`
+applies only to the authorized native conversation-message scope and requires
+the full manifest to match at the final statement. Other dialects do not claim
+verified exhaustion. See the [qualification receipt](proofs/recall-native-reader-coverage.md).
+
+The final statement and the earlier custody and excerpt checks inspect all
+completion attempts naming each assistant candidate, including cross-thread
+bindings. Their bounded reads fail closed on witness overflow; no ordering is
+needed before the overflow probe, and the final aggregate is ordered for
+comparison. A partial index on non-null `completed_message_id` supports those
+lookups. PostgreSQL builds and drops it concurrently in an Alembic autocommit
+block: this commits preceding migration work and a failed build can leave an
+invalid index that requires inspection and concurrent removal before retry.
+The deadline remains the physical execution bound; row budgets do not guarantee
+fixed physical I/O or a particular PostgreSQL plan.
 
 The authorization layer adds a bounded read of its own, on the same canonical
 store: one thread row, one Project row, and exactly one message row fetched

@@ -2246,7 +2246,39 @@ def test_recall_rejects_a_session_with_pending_changes(session_factory):
     with session_factory() as session:
         session.get(Project, 1).name = "Uncommitted change"
         with pytest.raises(AccountHistoryRecallUnavailable, match="pending changes"):
-            search_account_history(session, principal=_principal(ACCOUNT_A), project_id=1, query="memory")
+            search_account_history(
+                session, principal=_principal(ACCOUNT_A), project_id=1, query="memory"
+            )
         session.rollback()
     with session_factory() as session:
         assert session.get(Project, 1).name == "Recall Project 1"
+
+
+def test_failure_diagnostics_exclude_content(session_factory, monkeypatch, caplog):
+    from guardian.core import account_history_recall as recall_module
+
+    _seed(
+        session_factory,
+        messages=[("user", "private synthetic content", "2025-05-02T10:00:00+00:00")],
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("private synthetic content")
+
+    monkeypatch.setattr(recall_module, "_select_message_candidates", fail)
+    with session_factory() as session, pytest.raises(AccountHistoryRecallUnavailable):
+        search_account_history(
+            session, principal=_principal(ACCOUNT_A), project_id=1, query="private"
+        )
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == recall_module.__name__
+    ]
+    assert any(
+        "status=candidate_page" in msg
+        and "failure_kind=database" in msg
+        and "duration_ms=" in msg
+        for msg in records
+    )
+    assert all("private synthetic content" not in msg for msg in records)

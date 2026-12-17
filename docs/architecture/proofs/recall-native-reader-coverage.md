@@ -297,3 +297,94 @@ failures are distinct from the historical R1 failures above.
 - Prototype `TEST_DATABASE_URL=<disposable PostgreSQL URL> python -m pytest -v tests/routes/test_account_history_recall_postgres.py tests/migration/test_native_message_origin_custody_postgres.py`: **50 passed, no skips**. A separate timed combined run passed 48 tests before two additional after-excerpt cases were added; those two cases each passed ten synchronized iterations, and the final 50-test command included them.
 - Ten synchronized iterations were run for each of three unrelated-write cases and ten relevant-change cases; page-boundary revocation was also repeated ten times. The strengthened continuous-write case was rerun separately for ten iterations. No unexplained R2 failure occurred in those runs.
 - The synthetic sequential-scan plan above is a failed scan-bound qualification even though the functional tests passed. It is the reason the prototype was withdrawn rather than committed as a fix.
+
+## R4 indexed scoped consistency candidate — 2026-12-17
+
+**Qualification: PASS for the isolated candidate; independent acceptance and
+release remain HOLD.** This section does not erase the R1 HOLD or turn the
+withdrawn R2 prototype into accepted runtime. The R4 branch starts at
+`fbb96067b955b6ec6be84047a651c2ac1f4df8b9`; its recovered prototype had SHA-256
+`b70d04db934cf070f16867166cfbfcc261cbb851e08563ba27112ae27f6ce727`.
+The source-matched runtime SHA-256 values are:
+
+- `guardian/core/account_history_recall.py`: `b459aaeed729e12cebb58d4e6153d80e44dc873e43c8497490156bbaed795411`.
+- `guardian/routes/chat.py`: `de92d9b000d01675f1c4ad5e6d4df8bb842b1b0d5f1e8f223339b78ff4c4b3de`.
+- `guardian/db/models.py`: `2bacf138de12374eec034f8fc5827f14f41a525dc6f2686863a022089b3569d0`.
+- `guardian/db/migrations/versions/c43a20261217_add_recall_witness_lookup_index.py`: `ae6dd7f35c68894169e31a7b88d3f645ff97d6af08454f95353e6d614bb75527`.
+- `tests/migration/test_recall_witness_index_postgres.py`: `80589ca8d0691cbcc34c07878de7ed5d3a8336b4ebff776c5a4f98ed7d814f63`.
+
+The reader no longer compares database-wide snapshots. It uses the scoped
+manifest described in the contract, verifies selected evidence and canonical
+witnesses at one final READ COMMITTED statement snapshot, and fails closed on
+relevant discrepancies. Later commits are outside that read boundary; later
+uses require fresh authorization. Partial verification cannot claim an exhausted
+window. The historical unexplained R1 503 remains unclassified.
+
+Thread/candidate pages remain 500/200 and cumulative limits 2,000/1,000,
+including manifest rows. Up to 20 rows in each budget are reserved for evidence
+checks; each witness read takes at most 1,001 rows and fails on overflow.
+The 20-result limit, response-byte limit, and inherited 10-second physical
+operation deadline remain. Authority rereads are separately bounded by the
+finite pages and deadline. Result and response truncation do not imply corpus
+exhaustion. Diagnostics report controlled stage, category and duration only.
+
+The index is a PostgreSQL partial B-tree on `completed_message_id WHERE
+completed_message_id IS NOT NULL`. The final manifest query removes the
+unnecessary pre-limit `request_id` sort; its aggregate remains ordered for
+comparison, and overflowing 1,000 witnesses fails closed. Initial screening
+and excerpt screening also use bounded witness reads. No thread predicate
+hides duplicate or cross-thread conflicts. A second index column was not needed
+for the observed access path; this is not a universal planner or I/O guarantee.
+
+The pre-change graph had one head, `7be58bd22104`; the reserved revision was
+unused. Revision `c43a20261217` descends from that head and matches the ORM
+index declaration. PostgreSQL uses `CREATE INDEX CONCURRENTLY` and `DROP INDEX
+CONCURRENTLY` in Alembic autocommit blocks. This avoids a prolonged write-blocking
+index build but can wait on old transactions and take short metadata locks; it
+also commits preceding migration work. An interrupted concurrent build may leave
+an invalid index; inspect `pg_index.indisvalid` and remove an invalid index
+concurrently before retrying. Storage and writes to indexed non-null rows incur
+index overhead. Populated upgrade, index validity and definition, preservation
+of 10,000 existing attempts, downgrade and re-upgrade passed on the disposable
+instance. No production migration or restore was performed.
+
+### Synthetic plan and concurrency evidence
+
+On disposable PostgreSQL 15.20, the test captured `EXPLAIN (ANALYZE, BUFFERS,
+FORMAT JSON)` for the actual final manifest SQL executed by the authenticated
+route. At 10,000 and 100,000 unrelated attempts, half carrying non-null unrelated
+message bindings, its witness CTE used the new index scan. One matching row
+required three shared hits and zero reads at both sizes, with witness-node times
+0.010 and 0.012 ms and full-statement times 0.330 and 0.507 ms respectively.
+With a second, conflicting cross-thread binding the scan returned two rows,
+three hits and zero reads at both sizes; full statement times were 0.149 and
+0.166 ms, and the conflicting evidence was withheld. These are warm-cache
+synthetic observations, with other tests active for part of the run; they do
+not predict production latency or bound physical work for every plan.
+
+Ten barrier-synchronized repetitions per case passed for writes in another
+account, another Project, and continuing outside-scope writes (observed request
+ranges 59.4–136.4, 52.8–110.3 and 63.4–124.3 ms). Ten repetitions each also
+passed for matching insertion, revision, deletion, thread movement, Project
+revocation, read-permission and provenance changes, and revocation, revision
+and deletion after excerpt selection (combined observed range 63.1–210.9 ms).
+Page-boundary revocation was repeated ten times. Relevant changes denied or
+failed closed without stale excerpts. The tests also cover two-account and
+Project isolation, complete and partial no-match results, deterministic ordering,
+finite limits, witness overflow, the inherited deadline, database failures,
+read-only transaction enforcement, and no durable history mutation. They do
+not establish production-load behavior, worker dispatch or imported exposure.
+
+### Validation record
+
+- `python -m pytest -v tests/core/test_account_history_recall.py tests/routes/test_account_history_recall.py`: **127 passed** in 8.38 s.
+- `TEST_DATABASE_URL=<disposable PostgreSQL> python -m pytest -v -s tests/routes/test_account_history_recall_postgres.py tests/migration/test_native_message_origin_custody_postgres.py tests/migration/test_recall_witness_index_postgres.py`: **54 passed, no skips** in 302.70 s. This integrated run used the initial sparse-index plan fixture; the strengthened non-null and cross-thread plan fixture was subsequently run separately against the same runtime.
+- `TEST_DATABASE_URL=<disposable PostgreSQL> python -m pytest -v -s tests/migration/test_recall_witness_index_postgres.py`: **3 passed, no skips** in 21.30 s with the strengthened fixture. The first development run had two fixture-setup errors caused by a missing fixture import; after correction all three passed.
+- `git diff --check`: passed before commit. Tests used synthetic data only and no external provider.
+
+ADR-005, ADR-016, ADR-081, ADR-084 and ADR-112 remain governing; no new ADR or
+new durable authority is introduced. UMS remains canonical, Guardian authorizes
+reads, native custody and import exclusions remain, and history remains evidence
+without instruction authority. Independent review and the remaining campaign
+prerequisites are still required. Air, Preview, ordinary-chat activation and
+release remain HOLD.

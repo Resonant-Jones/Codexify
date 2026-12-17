@@ -49,11 +49,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
-from sqlalchemy import Text, and_, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, literal_column, or_, select, text
 from sqlalchemy.orm import Session
 
 from guardian.core.dependencies import RequestUserScope
@@ -89,6 +90,7 @@ MAX_SCANNED_MESSAGES = 200
 # Page limits and cumulative traversal limits are independent.
 MAX_THREAD_TRAVERSAL = 2000
 MAX_CANDIDATE_TRAVERSAL = 1000
+MAX_VERIFICATION_WITNESSES = 1000
 MAX_DATE_BOUND_CHARACTERS = 64
 MAX_TITLE_CHARACTERS = 200
 
@@ -250,6 +252,9 @@ class HistoryRecallCoverage:
     response_budget_reached: bool = False
     consistency_verified: bool = False
     continuation_available: bool = False
+    verification_budget_exhausted: bool = False
+    verified_threads: int = 0
+    verified_candidates: int = 0
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -276,6 +281,9 @@ class HistoryRecallCoverage:
             "response_budget_reached": self.response_budget_reached,
             "consistency_verified": self.consistency_verified,
             "continuation_available": self.continuation_available,
+            "verification_budget_exhausted": self.verification_budget_exhausted,
+            "verified_threads": self.verified_threads,
+            "verified_candidates": self.verified_candidates,
         }
 
 
@@ -501,6 +509,10 @@ def _select_scoped_threads(
         .order_by(ChatThread.id)
         .limit(limit)
     )
+    if session.get_bind().dialect.name == "postgresql":
+        statement = statement.add_columns(
+            cast(literal_column("chat_threads.xmin"), Text).label("row_version")
+        )
     if thread_ids is not None:
         statement = statement.where(ChatThread.id.in_(list(thread_ids)))
     return list(session.execute(statement).mappings().all())
@@ -579,6 +591,10 @@ def _select_message_candidates(
         ChatMessage.sender_display_name_snapshot.is_(None),
         ChatMessage.content.ilike(pattern, escape="\\"),
     )
+    if session.get_bind().dialect.name == "postgresql":
+        statement = statement.add_columns(
+            cast(literal_column("chat_messages.xmin"), Text).label("row_version")
+        )
     if start_at is not None:
         statement = statement.where(ChatMessage.event_at >= start_at)
     if end_at is not None:
@@ -598,20 +614,30 @@ def _select_message_candidates(
 
 def _assistant_binding_query(message_ids: Sequence[int]):
     attempt = ChatCompletionAttempt
-    return (
+    bounded = (
         select(
-            attempt.completed_message_id.label("message_id"),
-            func.count().label("bindings"),
-            func.min(attempt.thread_id).label("thread_id"),
-            func.min(attempt.request_id).label("request_id"),
-            func.min(attempt.backend_task_id).label("backend_task_id"),
-            func.min(attempt.turn_id).label("turn_id"),
-            cast(func.min(attempt.accepted_at), Text).label("accepted_at"),
-            func.min(attempt.accepted_account_id).label("account_id"),
-            func.min(attempt.terminal_event_type).label("terminal_event_type"),
+            attempt.completed_message_id, attempt.thread_id, attempt.request_id,
+            attempt.backend_task_id, attempt.turn_id, attempt.accepted_at,
+            attempt.accepted_account_id, attempt.terminal_event_type,
         )
         .where(attempt.completed_message_id.in_(message_ids))
-        .group_by(attempt.completed_message_id)
+        .limit(MAX_VERIFICATION_WITNESSES + 1)
+        .subquery()
+    )
+    return (
+        select(
+            bounded.c.completed_message_id.label("message_id"),
+            func.count().label("bindings"),
+            func.min(bounded.c.thread_id).label("thread_id"),
+            func.min(bounded.c.request_id).label("request_id"),
+            func.min(bounded.c.backend_task_id).label("backend_task_id"),
+            func.min(bounded.c.turn_id).label("turn_id"),
+            cast(func.min(bounded.c.accepted_at), Text).label("accepted_at"),
+            func.min(bounded.c.accepted_account_id).label("account_id"),
+            func.min(bounded.c.terminal_event_type).label("terminal_event_type"),
+            func.sum(func.count()).over().label("witness_total"),
+        )
+        .group_by(bounded.c.completed_message_id)
     )
 
 
@@ -633,6 +659,9 @@ def _select_assistant_witnesses(
     # first would hide conflicting bindings for the same canonical message.
     witnesses: dict[int, tuple[bool, Mapping[str, Any]]] = {}
     for binding in session.execute(statement).mappings():
+        if binding["witness_total"] > MAX_VERIFICATION_WITNESSES:
+            raise AccountHistoryRecallUnavailable("History witness verification budget exhausted.")
+        binding = {key: value for key, value in binding.items() if key != "witness_total"}
         message_id = int(binding["message_id"])
         source = assistant_candidates[message_id]
         verified = (
@@ -650,6 +679,147 @@ def _select_assistant_witnesses(
         )
         witnesses[message_id] = (verified, binding)
     return witnesses
+
+
+def _verify_scoped_manifest(
+    session: Session,
+    *,
+    account: str,
+    project_id: int,
+    project_version: str,
+    threads: Sequence[Mapping[str, Any]],
+    eligible_ids: Sequence[int],
+    candidates: Sequence[Mapping[str, Any]],
+    selected_candidates: Sequence[Mapping[str, Any]],
+    witnesses: Mapping[int, tuple[bool, Mapping[str, Any]]],
+    query: str,
+    start_at: datetime | None,
+    end_at: datetime | None,
+    full: bool,
+    raw_message_allowance: int,
+) -> tuple[bool, int]:
+    """Compare bounded scoped row versions at one READ COMMITTED statement.
+
+    Only canonical IDs and PostgreSQL row versions leave the database in the
+    manifest. The statement's snapshot is the completeness boundary. Returned
+    excerpts were read earlier; matching versions bind them to that boundary.
+    """
+    thread_ids = [int(row["id"]) for row in threads]
+    selected_ids = [int(row["message_id"]) for row in selected_candidates]
+    assistant_ids = [
+        int(row["message_id"]) for row in candidates if row["role"] == "assistant"
+    ]
+    statement = text(r"""
+        WITH scoped_threads AS (
+          SELECT t.id, CAST(t.xmin AS text) AS version
+          FROM chat_threads t
+          WHERE t.project_id = :project_id AND t.user_id = :account
+            AND (:full OR t.id = ANY(CAST(:thread_ids AS integer[])))
+          ORDER BY t.id LIMIT :thread_limit
+        ), scoped_messages AS (
+          SELECT m.id, m.event_at, CAST(m.xmin AS text) AS version,
+            m.content ILIKE :pattern ESCAPE '\' AS matches
+          FROM chat_messages m
+          WHERE :full AND m.thread_id = ANY(CAST(:eligible_ids AS integer[]))
+            AND m.user_id = :account
+            AND m.kind NOT IN ('fact_evidence', 'coding_result')
+            AND m.hosted_room_participant_id IS NULL
+            AND m.sender_display_name_snapshot IS NULL
+            AND (CAST(:start_at AS timestamptz) IS NULL OR m.event_at >= CAST(:start_at AS timestamptz))
+            AND (CAST(:end_at AS timestamptz) IS NULL OR m.event_at <= CAST(:end_at AS timestamptz))
+          ORDER BY m.id LIMIT :raw_message_limit
+        ), selected_messages AS (
+          SELECT m.id, m.event_at, CAST(m.xmin AS text) AS version
+          FROM chat_messages m
+          WHERE m.id = ANY(CAST(:selected_ids AS bigint[]))
+            AND m.thread_id = ANY(CAST(:eligible_ids AS integer[]))
+            AND m.user_id = :account
+            AND m.kind NOT IN ('fact_evidence', 'coding_result')
+            AND m.hosted_room_participant_id IS NULL
+            AND m.sender_display_name_snapshot IS NULL
+            AND m.content ILIKE :pattern ESCAPE '\'
+            AND (CAST(:start_at AS timestamptz) IS NULL OR m.event_at >= CAST(:start_at AS timestamptz))
+            AND (CAST(:end_at AS timestamptz) IS NULL OR m.event_at <= CAST(:end_at AS timestamptz))
+          ORDER BY m.event_at DESC, m.id DESC LIMIT :selected_limit
+        ), witness_rows AS (
+          SELECT a.completed_message_id, a.thread_id, a.request_id,
+            a.backend_task_id, a.turn_id, a.accepted_at,
+            a.accepted_account_id, a.terminal_event_type
+          FROM chat_completion_attempts a
+          WHERE a.completed_message_id = ANY(CAST(:assistant_ids AS bigint[]))
+          LIMIT :witness_limit
+        ), witness_groups AS (
+          SELECT completed_message_id AS message_id, count(*) AS bindings,
+            min(thread_id) AS thread_id, min(request_id) AS request_id,
+            min(backend_task_id) AS backend_task_id, min(turn_id) AS turn_id,
+            CAST(min(accepted_at) AS text) AS accepted_at,
+            min(accepted_account_id) AS account_id,
+            min(terminal_event_type) AS terminal_event_type
+          FROM witness_rows GROUP BY completed_message_id
+        )
+        SELECT
+          (SELECT CAST(p.xmin AS text) FROM projects p
+            WHERE p.id = :project_id AND p.user_id = :account) AS project_version,
+          (SELECT COALESCE(json_agg(json_build_array(t.id,t.version) ORDER BY t.id), '[]'::json)
+            FROM scoped_threads t) AS threads,
+          (SELECT COALESCE(json_agg(json_build_array(m.id,m.version) ORDER BY m.event_at DESC,m.id DESC)
+              FILTER (WHERE m.matches), '[]'::json) FROM scoped_messages m) AS messages,
+          (SELECT count(*) FROM scoped_messages) AS raw_message_count,
+          (SELECT COALESCE(json_agg(json_build_array(m.id,m.version) ORDER BY m.event_at DESC,m.id DESC), '[]'::json)
+            FROM selected_messages m) AS selected_messages,
+          (SELECT COALESCE(json_agg(row_to_json(w) ORDER BY w.message_id), '[]'::json)
+            FROM witness_groups w) AS witnesses,
+          (SELECT count(*) FROM witness_rows) AS witness_count
+    """)
+    row = (
+        session.execute(
+            statement,
+            {
+                "project_id": project_id,
+                "account": account,
+                "full": full,
+                "thread_ids": thread_ids,
+                "eligible_ids": list(eligible_ids),
+                "selected_ids": selected_ids,
+                "assistant_ids": assistant_ids,
+                "thread_limit": len(threads) + 1,
+                "raw_message_limit": raw_message_allowance + 1 if full else 0,
+                "selected_limit": len(selected_candidates) + 1,
+                "witness_limit": MAX_VERIFICATION_WITNESSES + 1,
+                "pattern": f"%{_escape_like(query)}%",
+                "start_at": start_at,
+                "end_at": end_at,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    expected_threads = [[int(item["id"]), item["row_version"]] for item in threads]
+    expected_messages = [
+        [int(item["message_id"]), item["row_version"]] for item in candidates
+    ]
+    expected_selected = [
+        [int(item["message_id"]), item["row_version"]] for item in selected_candidates
+    ]
+    expected_witnesses = [
+        dict(witnesses[key][1]) for key in sorted(witnesses) if key in assistant_ids
+    ]
+    if row["witness_count"] > MAX_VERIFICATION_WITNESSES:
+        raise AccountHistoryRecallUnavailable(
+            "History witness verification budget exhausted."
+        )
+    full_verified = full and row["raw_message_count"] <= raw_message_allowance
+    if (
+        row["project_version"] != project_version
+        or row["threads"] != expected_threads
+        or row["selected_messages"] != expected_selected
+        or (full_verified and row["messages"] != expected_messages)
+        or row["witnesses"] != expected_witnesses
+    ):
+        raise AccountHistoryRecallUnavailable("History coverage changed during search.")
+    return full_verified, min(row["raw_message_count"], raw_message_allowance) + len(
+        selected_candidates
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +885,7 @@ def _select_message_excerpts(
             if observed is None:
                 fields.append(bindings.c.message_id.is_(None))
             else:
+                fields.append(bindings.c.witness_total <= MAX_VERIFICATION_WITNESSES)
                 fields.extend(
                     bindings.c[key].is_not_distinct_from(value)
                     for key, value in observed[1].items()
@@ -771,16 +942,54 @@ def search_account_history(
         if accepted_postgres_queries_active()
         else postgres_operation_scope(10)
     )
-    with scope:
-        return _search_account_history(
-            session,
-            principal=principal,
-            project_id=project_id,
-            query=query,
-            start_at=start_at,
-            end_at=end_at,
-            result_limit=result_limit,
+    started = time.monotonic()
+    diagnostics = {"stage": "admission"}
+    try:
+        with scope:
+            return _search_account_history(
+                session,
+                principal=principal,
+                project_id=project_id,
+                query=query,
+                start_at=start_at,
+                end_at=end_at,
+                result_limit=result_limit,
+                diagnostics=diagnostics,
+            )
+    except Exception as exc:
+        if isinstance(exc, InvalidAccountHistoryRecallRequest):
+            category = "invalid_request"
+        elif isinstance(exc, AccountHistoryRecallAccessDenied):
+            category = "authorization"
+        elif (
+            isinstance(exc, PostgresOperationTimeout)
+            or str(exc) == "History deadline exceeded."
+        ):
+            category = "deadline"
+        elif str(exc) in (
+            "History coverage changed during search.",
+            "Selected history changed during search.",
+            "Screened history changed before reading.",
+        ):
+            category = "source_changed"
+        elif str(exc) in (
+            "History verification budget exhausted.",
+            "History witness verification budget exhausted.",
+        ):
+            category = "verification_budget"
+        elif str(exc) == "Canonical history read failed.":
+            category = "database"
+        elif isinstance(exc, AccountHistoryRecallUnavailable):
+            category = "unavailable"
+        else:
+            category = "unexpected"
+        logger.warning(
+            "history recall failure status=%s failure_kind=%s duration_ms=%d",
+            diagnostics["stage"],
+            category,
+            int((time.monotonic() - started) * 1000),
         )
+        raise
 
 
 def _search_account_history(
@@ -792,6 +1001,7 @@ def _search_account_history(
     start_at: datetime | None = None,
     end_at: datetime | None = None,
     result_limit: int = MAX_RETURNED_MATCHES,
+    diagnostics: dict[str, str],
 ) -> AccountHistoryRecall:
     """Search one authorized Project's native conversation history.
 
@@ -817,12 +1027,10 @@ def _search_account_history(
             "Recall window start must not be after the window end."
         )
 
-    # PostgreSQL READ COMMITTED snapshots change whenever a concurrent
-    # transaction acquires or completes a writing transaction ID. Equality
-    # across the traversal is deliberately conservative: even an unrelated
-    # concurrent write fails the search closed, rather than claiming complete
-    # coverage from pages observed at different database states.
+    # Reserve room in the existing cumulative budgets for final checks of
+    # every returned record. Verification never borrows a fresh deadline.
     try:
+        diagnostics["stage"] = "project_authority"
         if isinstance(session, Session) and (
             session.new or session.dirty or session.deleted
         ):
@@ -835,20 +1043,25 @@ def _search_account_history(
             and session.connection().get_isolation_level() != "READ COMMITTED"
         ):
             raise AccountHistoryRecallUnavailable("Current history read unavailable.")
-        snapshot = (
-            session.execute(select(cast(func.pg_current_snapshot(), Text))).scalar_one()
-            if is_postgres
-            else None
-        )
         project = _require_project_authority(
             session, account=account, project_id=project_id
         )
+        project_version = (
+            session.execute(
+                text("SELECT CAST(xmin AS text) FROM projects WHERE id=:id AND user_id=:account"),
+                {"id": project_id, "account": account},
+            ).scalar_one()
+            if is_postgres else None
+        )
+        thread_scan_limit = max(1, MAX_THREAD_TRAVERSAL - MAX_RETURNED_MATCHES)
+        candidate_scan_limit = max(1, MAX_CANDIDATE_TRAVERSAL - MAX_RETURNED_MATCHES)
         scanned_threads = []
         eligible: dict[int, Mapping[str, Any]] = {}
         excluded_imported = excluded_diary = excluded_record_read = 0
         after_id = 0
         thread_budget_exhausted = False
         while True:
+            diagnostics["stage"] = "thread_page"
             _reauthorize_threads(
                 session,
                 account=account,
@@ -856,7 +1069,7 @@ def _search_account_history(
                 principal=principal,
                 threads=eligible,
             )
-            remaining = MAX_THREAD_TRAVERSAL - len(scanned_threads)
+            remaining = thread_scan_limit - len(scanned_threads)
             page = _select_scoped_threads(
                 session,
                 account=account,
@@ -892,7 +1105,7 @@ def _search_account_history(
                 eligible[int(thread["id"])] = thread
             if not more:
                 break
-            if len(scanned_threads) >= MAX_THREAD_TRAVERSAL:
+            if len(scanned_threads) >= thread_scan_limit:
                 thread_budget_exhausted = True
                 break
             after_id = int(page[-1]["id"])
@@ -901,6 +1114,7 @@ def _search_account_history(
         before = None
         candidate_budget_exhausted = False
         while eligible:
+            diagnostics["stage"] = "candidate_page"
             _reauthorize_threads(
                 session,
                 account=account,
@@ -908,7 +1122,7 @@ def _search_account_history(
                 principal=principal,
                 threads=eligible,
             )
-            remaining = MAX_CANDIDATE_TRAVERSAL - len(candidates)
+            remaining = candidate_scan_limit - len(candidates)
             page_limit = min(MAX_SCANNED_MESSAGES, remaining)
             page = _select_message_candidates(
                 session,
@@ -925,10 +1139,11 @@ def _search_account_history(
             candidates.extend(page)
             if not more:
                 break
-            if len(candidates) >= MAX_CANDIDATE_TRAVERSAL:
+            if len(candidates) >= candidate_scan_limit:
                 candidate_budget_exhausted = True
                 break
             before = (page[-1]["event_at"], int(page[-1]["message_id"]))
+        diagnostics["stage"] = "origin_witness"
         assistant_witnesses = _select_assistant_witnesses(
             session, candidates=candidates
         )
@@ -979,6 +1194,7 @@ def _search_account_history(
     native_candidates = native_candidates[:normalized_limit]
 
     try:
+        diagnostics["stage"] = "evidence_authorization"
         _reauthorize_threads(
             session,
             account=account,
@@ -1001,14 +1217,65 @@ def _search_account_history(
             raise AccountHistoryRecallUnavailable(
                 "Screened history changed before reading."
             )
+        full_verification = (
+            is_postgres
+            and not thread_budget_exhausted
+            and not candidate_budget_exhausted
+            and 2 * len(scanned_threads) <= MAX_THREAD_TRAVERSAL
+            and 2 * len(candidates) <= MAX_CANDIDATE_TRAVERSAL
+        )
+        verification_threads = []
+        verification_candidates = []
+        verified_candidate_count = 0
+        verification_budget_exhausted = False
         if is_postgres:
-            final_snapshot = session.execute(
-                select(cast(func.pg_current_snapshot(), Text))
-            ).scalar_one()
-            if snapshot != final_snapshot:
-                raise AccountHistoryRecallUnavailable(
-                    "History coverage changed during search."
+            diagnostics["stage"] = "scoped_manifest"
+            if full_verification:
+                verification_threads = scanned_threads
+                verification_candidates = candidates
+            else:
+                selected_threads = {
+                    int(row["thread_id"]) for row, _ in native_candidates
+                }
+                verification_threads = [
+                    eligible[key] for key in sorted(selected_threads)
+                ]
+                verification_candidates = [row for row, _ in native_candidates]
+                verification_budget_exhausted = (
+                    2 * len(scanned_threads) > MAX_THREAD_TRAVERSAL
+                    or 2 * len(candidates) > MAX_CANDIDATE_TRAVERSAL
                 )
+            if (
+                len(scanned_threads) + len(verification_threads) > MAX_THREAD_TRAVERSAL
+                or len(candidates) + len(verification_candidates)
+                > MAX_CANDIDATE_TRAVERSAL
+            ):
+                raise AccountHistoryRecallUnavailable(
+                    "History verification budget exhausted."
+                )
+            selected_candidates = [row for row, _ in native_candidates]
+            raw_message_allowance = (
+                MAX_CANDIDATE_TRAVERSAL - len(candidates) - len(selected_candidates)
+            )
+            complete_manifest, verified_candidate_count = _verify_scoped_manifest(
+                session,
+                account=account,
+                project_id=project_id,
+                project_version=project_version,
+                threads=verification_threads,
+                eligible_ids=sorted(eligible),
+                candidates=verification_candidates,
+                selected_candidates=selected_candidates,
+                witnesses=assistant_witnesses,
+                query=normalized_query,
+                start_at=start_at,
+                end_at=end_at,
+                full=full_verification,
+                raw_message_allowance=raw_message_allowance,
+            )
+            if full_verification and not complete_manifest:
+                verification_budget_exhausted = True
+                full_verification = False
     except AccountHistoryRecallError:
         raise
     except PostgresOperationTimeout as exc:
@@ -1089,12 +1356,13 @@ def _search_account_history(
         excluded_unknown_messages=excluded_unknown_messages,
         excluded_conflicting_messages=excluded_conflicting_messages,
         scanned_messages=len(candidates),
-        window_exhausted=is_postgres
-        and not thread_budget_exhausted
-        and not candidate_budget_exhausted,
+        window_exhausted=full_verification,
         thread_budget_exhausted=thread_budget_exhausted,
         candidate_budget_exhausted=candidate_budget_exhausted,
-        consistency_verified=is_postgres,
+        consistency_verified=full_verification,
+        verification_budget_exhausted=verification_budget_exhausted,
+        verified_threads=len(verification_threads),
+        verified_candidates=verified_candidate_count,
     )
     recall = AccountHistoryRecall(
         project_id=project_id,
@@ -1106,6 +1374,7 @@ def _search_account_history(
         excerpts=tuple(excerpts),
         coverage=coverage,
     )
+    diagnostics["stage"] = "response_budget"
     return _enforce_response_budget(recall)
 
 

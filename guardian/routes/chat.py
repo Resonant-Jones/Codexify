@@ -6079,11 +6079,14 @@ def api_chat_search_account_history(
             status_code=503, detail="Canonical history read unavailable"
         )
 
+    route_started = time.monotonic()
+    route_stage = "session_setup"
     try:
         with postgres_operation_scope(10), get_session() as session:
             try:
                 if session.get_bind().dialect.name == "postgresql":
                     session.connection(execution_options={"postgresql_readonly": True})
+                route_stage = "search"
                 recall = search_account_history(
                     session,
                     principal=principal,
@@ -6093,6 +6096,7 @@ def api_chat_search_account_history(
                     end_at=end_at,
                     result_limit=limit,
                 )
+                route_stage = "session_close"
             except Exception:
                 # A deadline may have closed the socket. Do not let a failed
                 # rollback during session close mask the original failure.
@@ -6109,11 +6113,22 @@ def api_chat_search_account_history(
     except AccountHistoryRecallUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     except PostgresOperationTimeout:
-        raise HTTPException(status_code=503, detail="History deadline exceeded.") from None
+        logger.warning(
+            "history route failure status=%s failure_kind=deadline duration_ms=%d",
+            route_stage,
+            int((time.monotonic() - route_started) * 1000),
+        )
+        raise HTTPException(
+            status_code=503, detail="History deadline exceeded."
+        ) from None
     except HTTPException:
         raise
     except Exception:
-        logger.error("[chat.history] account history recall failed", exc_info=True)
+        logger.error(
+            "history route failure status=%s failure_kind=unexpected duration_ms=%d",
+            route_stage,
+            int((time.monotonic() - route_started) * 1000),
+        )
         raise HTTPException(
             status_code=503, detail="Canonical history read unavailable"
         ) from None
