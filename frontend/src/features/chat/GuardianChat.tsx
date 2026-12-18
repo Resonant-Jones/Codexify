@@ -36,6 +36,7 @@ import {
   type ComposerSendOptions,
 } from "@/features/guardian/components/Composer";
 import ChatView from "@/features/chat/ChatView";
+import { LandingGreeting } from "@/features/chat/components/LandingGreeting";
 import { ThreadAttemptObservation, isDurableAttemptTerminal, type AttemptReceipt } from "@/features/chat/components/ThreadAttemptObservation";
 import useChat from "@/features/chat/useChat";
 import api, {
@@ -4773,9 +4774,9 @@ export function GuardianChat({
             className="flex w-full flex-col items-center justify-end px-[var(--card-pad)] text-center"
             style={{ color: "var(--muted)" }}
           >
-            <h1 className="w-full text-center text-lg font-medium text-[color:var(--text)]">
+            <LandingGreeting>
               {landingGreeting}
-            </h1>
+            </LandingGreeting>
           </div>
         )}
       </div>
