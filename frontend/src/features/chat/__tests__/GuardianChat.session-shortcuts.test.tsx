@@ -4,6 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import GuardianChat from "@/features/chat/GuardianChat";
 import api from "@/lib/api";
+import { GlassSurfaceContext } from "@/theme/glassSurfaceContext";
+import { resolveGlassMaterial } from "@/theme/glassTreatment";
+import type { ContextType, PropsWithChildren } from "react";
+
+vi.mock("@/components/ui/RefractiveGlassCard", () => ({
+  default: ({ wallpaperUrl }: { wallpaperUrl: string }) => <div data-testid="composer-refraction-stub" data-wallpaper={wallpaperUrl} />,
+}));
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
@@ -181,7 +188,7 @@ function setPlatform(platform: string) {
   });
 }
 
-function renderShortcutChat(props: Partial<GuardianChatProps> = {}) {
+function renderShortcutChat(props: Partial<GuardianChatProps> = {}, glassSurface: ContextType<typeof GlassSurfaceContext> = null) {
   const onSessionTabActivate = props.onSessionTabActivate ?? vi.fn();
   const onSessionTabOpen = props.onSessionTabOpen ?? vi.fn();
   const onNewChat = props.onNewChat ?? vi.fn();
@@ -197,7 +204,8 @@ function renderShortcutChat(props: Partial<GuardianChatProps> = {}) {
       onSessionTabActivate={onSessionTabActivate as any}
       onSessionTabOpen={onSessionTabOpen}
       {...props}
-    />
+    />,
+    { wrapper: ({ children }: PropsWithChildren) => <GlassSurfaceContext.Provider value={glassSurface}>{children}</GlassSurfaceContext.Provider> }
   );
   return {
     ...result,
@@ -453,6 +461,34 @@ describe("GuardianChat session tab keyboard shortcuts", () => {
       "data-presentation-mode",
       "conversation"
     );
+  });
+
+  it.each(["solid", "frosted", "refractive"] as const)("applies the shell's %s material to the landing composer", (treatment) => {
+    renderShortcutChat({}, { material: resolveGlassMaterial(treatment), wallpaperUrl: "wallpaper.png" });
+    const shell = screen.getByTestId("composer-shell");
+    expect(shell).toHaveAttribute("data-glass-treatment", treatment);
+    expect(shell).toHaveAttribute("data-composer-glass-renderer", treatment);
+    if (treatment === "refractive") {
+      expect(screen.getByTestId("composer-refraction-stub")).toHaveAttribute("data-wallpaper", "wallpaper.png");
+      expect(screen.getByTestId("composer-refraction-layer")).toHaveAttribute("aria-hidden", "true");
+    } else {
+      expect(screen.queryByTestId("composer-refraction-layer")).not.toBeInTheDocument();
+    }
+    expect(screen.getByTestId("composer-textarea")).toBeInTheDocument();
+  });
+
+  it("honors reduced transparency without changing the selected refraction preference", () => {
+    const material = resolveGlassMaterial("refractive", { reducedTransparency: true });
+    renderShortcutChat({}, { material, wallpaperUrl: "wallpaper.png" });
+    expect(screen.getByTestId("composer-shell")).toHaveAttribute("data-glass-treatment", "solid");
+    expect(screen.queryByTestId("composer-refraction-layer")).not.toBeInTheDocument();
+    expect(material.preference).toBe("refractive");
+  });
+
+  it("never refracts wallpaper through an active conversation sheet", () => {
+    renderShortcutChat({ activeThread: { id: "42", title: "Active" } as any }, { material: resolveGlassMaterial("refractive"), wallpaperUrl: "wallpaper.png" });
+    expect(screen.getByTestId("composer-shell")).toHaveAttribute("data-composer-glass-renderer", "frosted");
+    expect(screen.queryByTestId("composer-refraction-layer")).not.toBeInTheDocument();
   });
 
   it("creates a durable thread only after the first prompt is submitted", async () => {

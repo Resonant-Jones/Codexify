@@ -1169,13 +1169,14 @@ export function Composer({
             ? commandOptionId(activeCommandOptionIndex)
             : undefined
         }
-        className="min-w-0 h-full w-full resize-none border-0 bg-transparent text-base leading-relaxed focus-visible:ring-0 focus-visible:outline-none shadow-none placeholder:text-white/20"
+        className="min-w-0 h-full w-full resize-none border-0 bg-transparent text-base leading-relaxed focus-visible:ring-0 focus-visible:outline-none shadow-none placeholder:text-[color:var(--muted)]"
         style={{
           "--composer-expanded-max-h": COMPOSER_EXPANDED_MAX_HEIGHT,
           "--composer-text-right-pad": showComposerExpansionControl
             ? COMPOSER_EXPAND_CONTROL_TEXT_INSET
             : COMPOSER_TEXTAREA_PAD_X,
           boxSizing: "border-box",
+          background: "transparent",
           color: "var(--text)",
           overflow: "hidden",
           padding: `${COMPOSER_TEXTAREA_PAD_Y} var(--composer-text-right-pad) ${COMPOSER_TEXTAREA_PAD_Y} ${COMPOSER_TEXTAREA_PAD_X}`,

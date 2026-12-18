@@ -11,6 +11,7 @@ import {
   useCallback,
   useRef,
   useLayoutEffect,
+  useContext,
 } from "react";
 import type { CSSProperties } from "react";
 import {
@@ -37,6 +38,10 @@ import {
 } from "@/features/guardian/components/Composer";
 import ChatView from "@/features/chat/ChatView";
 import { LandingGreeting } from "@/features/chat/components/LandingGreeting";
+import { resolveComposerGlassMaterial } from "@/features/chat/components/composerGlassMaterial";
+import { GlassSurfaceContext } from "@/theme/glassSurfaceContext";
+import { DEFAULT_GLASS_TREATMENT } from "@/theme/glassTreatment";
+import RefractiveGlassCard from "@/components/ui/RefractiveGlassCard";
 import { ThreadAttemptObservation, isDurableAttemptTerminal, type AttemptReceipt } from "@/features/chat/components/ThreadAttemptObservation";
 import useChat from "@/features/chat/useChat";
 import api, {
@@ -2183,6 +2188,11 @@ export function GuardianChat({
     presentationMode ?? (effectiveThreadId == null ? "landing" : "conversation");
   const isLandingPresentation =
     resolvedPresentationMode === "landing" && effectiveThreadId == null;
+  const glassSurface = useContext(GlassSurfaceContext);
+  const composerTreatment = glassSurface?.material.effective ?? DEFAULT_GLASS_TREATMENT;
+  const composerGlass = resolveComposerGlassMaterial(
+    composerTreatment, isLandingPresentation, glassSurface?.wallpaperUrl ?? null,
+  );
   const wasLandingPresentation = useRef(isLandingPresentation);
 
   useEffect(() => {
@@ -4801,14 +4811,14 @@ export function GuardianChat({
         <div
           ref={composerShellRef}
           data-testid="composer-shell"
-          className={`mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS} rounded-[24px] border ${isLandingPresentation ? "shadow-xl" : "shadow-2xl"} backdrop-blur-xl flex flex-col overflow-hidden`}
+          data-glass-treatment={composerTreatment}
+          data-composer-glass-renderer={composerGlass.renderer}
+          className={`relative mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS} rounded-[24px] border ${isLandingPresentation ? "shadow-xl" : "shadow-2xl"} flex flex-col overflow-hidden`}
           style={{
             ...mobileComposerShellMotionStyle,
+            ...composerGlass.style,
             maxWidth: CHAT_LANE_MAX_WIDTH,
-            borderColor: "var(--panel-border)",
-            background: isLandingPresentation
-              ? "color-mix(in oklab, var(--panel-bg) 72%, transparent)"
-              : "color-mix(in oklab, var(--panel-bg) 95%, black)", // Deep opaque glass
+            borderColor: "var(--panel-sheet-border, var(--panel-border))",
             clipPath: "inset(0 round 24px)",
             isolation: "isolate",
             minHeight: compactMobile
@@ -4817,7 +4827,20 @@ export function GuardianChat({
             maxHeight: mobileShellProfile.chat.composer.shellMaxHeight,
           }}
         >
-          <div className="flex h-full min-h-0 flex-col">
+          {composerGlass.refractiveWallpaper && (
+            <div aria-hidden="true" data-testid="composer-refraction-layer" className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+              <RefractiveGlassCard
+                wallpaperUrl={composerGlass.refractiveWallpaper}
+                radius={24}
+                intensity={0.006}
+                aberration={0.006}
+                treatment="refractive"
+                className="h-full w-full rounded-[inherit]"
+                style={{ background: "transparent", border: "none", boxShadow: "none", backdropFilter: "none", WebkitBackdropFilter: "none" }}
+              />
+            </div>
+          )}
+          <div className="relative z-10 flex h-full min-h-0 flex-col">
             <div
               data-testid="composer-conversation-lane"
               className={`mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS}`}
