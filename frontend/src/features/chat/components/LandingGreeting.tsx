@@ -34,7 +34,7 @@ export function LandingGreeting({ children }: { children: ReactNode }) {
   return (
     <h1
       ref={regionRef}
-      className="relative isolate max-w-full text-center font-semibold text-[length:clamp(28px,4.5vw,44px)]"
+      className="relative isolate max-w-full text-center font-medium text-[length:clamp(28px,4.5vw,44px)]"
       style={{
         lineHeight: 1.16,
         maxWidth: "min(100%, 26ch)",

@@ -23,11 +23,6 @@ import {
   type GlassTreatment,
 } from "@/theme/glassTreatment";
 
-// Global font injection for Apple system font
-if (typeof window !== "undefined") {
-  document.documentElement.style.fontFamily =
-    'SF Pro Display, SF Pro Icons, Apple System, BlinkMacSystemFont, ".SFNSDisplay-Regular", "Helvetica Neue", Helvetica, Arial, sans-serif';
-}
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import FrameCard from "@/components/surface/FrameCard";
@@ -3679,9 +3674,6 @@ export default function AppShell({
         ...backgroundStyle,
         ...styleVars,
 
-        // Apple system font at root layout level
-        fontFamily:
-          'SF Pro Display, SF Pro Icons, Apple System, BlinkMacSystemFont, ".SFNSDisplay-Regular", "Helvetica Neue", Helvetica, Arial, sans-serif',
       } as React.CSSProperties}
       aria-busy={startupLocked}
       data-narrow-guardian-frame-shell={

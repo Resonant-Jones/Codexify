@@ -14,7 +14,7 @@ const config: Config = {
     },
     fontFamily: {
       sans: [
-        '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto',
+        '"Nunito Variable"', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto',
         'Helvetica', 'Arial', 'sans-serif'
       ],
     },

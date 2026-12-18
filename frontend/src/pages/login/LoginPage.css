@@ -76,7 +76,7 @@
   margin: 0 0 var(--shell-gap);
   color: color-mix(in oklab, var(--text) 84%, var(--text-subtle) 16%);
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.34em;
   line-height: 1;
 }
@@ -111,7 +111,7 @@
 .login-threshold__eyebrow {
   color: color-mix(in oklab, var(--accent) 72%, var(--text-subtle) 28%);
   font-size: 0.72rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.2em;
   line-height: 1.4;
 }

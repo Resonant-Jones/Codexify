@@ -99,6 +99,7 @@ export default defineConfig({
         start_url: '/'
       },
       workbox: {
+        globPatterns: ['**/*.{js,css,html,woff2}'],
         mode: 'development',
         runtimeCaching: [
           {

@@ -173,7 +173,7 @@ export function CollaborativeNote({
         <div
           style={{
             fontSize: 24,
-            fontWeight: 700,
+            fontWeight: 600,
             color: "var(--danger-text)",
             marginBottom: "12px",
           }}

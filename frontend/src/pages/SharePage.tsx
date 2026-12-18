@@ -144,7 +144,7 @@ export function SharePage({ token }: SharePageProps) {
             maxWidth: 800,
             margin: "0 auto",
             padding: "40px 20px",
-            fontFamily: "system-ui, -apple-system, sans-serif",
+            fontFamily: "var(--codexify-font-sans)",
           }}
         >
           {/* Header */}
@@ -152,7 +152,7 @@ export function SharePage({ token }: SharePageProps) {
             <h1
               style={{
                 fontSize: 32,
-                fontWeight: 700,
+                fontWeight: 600,
                 margin: "0 0 8px 0",
                 color: "rgba(0,0,0,.9)",
               }}
@@ -254,7 +254,7 @@ export function SharePage({ token }: SharePageProps) {
             maxWidth: 800,
             margin: "0 auto",
             padding: "40px 20px",
-            fontFamily: "system-ui, -apple-system, sans-serif",
+            fontFamily: "var(--codexify-font-sans)",
           }}
         >
           {/* Header */}
@@ -262,7 +262,7 @@ export function SharePage({ token }: SharePageProps) {
             <h1
               style={{
                 fontSize: 32,
-                fontWeight: 700,
+                fontWeight: 600,
                 margin: "0 0 8px 0",
                 color: "rgba(0,0,0,.9)",
               }}

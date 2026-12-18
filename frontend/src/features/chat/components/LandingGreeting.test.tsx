@@ -31,7 +31,7 @@ describe("LandingGreeting", () => {
     vi.mocked(useBackdropLuminance).mockReturnValue(resolveBackdropPalette({ profile: null, mode: "light" }));
     renderGreeting(false);
     const heading = screen.getByRole("heading", { name: "Where should we begin?" });
-    expect(heading).toHaveClass("font-semibold");
+    expect(heading).toHaveClass("font-medium");
     expect(heading).toHaveClass("text-[length:clamp(28px,4.5vw,44px)]");
     expect(heading.style.lineHeight).toBe("1.16");
   });
