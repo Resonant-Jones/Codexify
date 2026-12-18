@@ -4818,7 +4818,8 @@ export function GuardianChat({
             ...mobileComposerShellMotionStyle,
             ...composerGlass.style,
             maxWidth: CHAT_LANE_MAX_WIDTH,
-            borderColor: "var(--panel-sheet-border, var(--panel-border))",
+            // Preserve border geometry; the inset rim below owns visible paint.
+            borderColor: "transparent",
             clipPath: "inset(0 round 24px)",
             isolation: "isolate",
             minHeight: compactMobile
@@ -5074,6 +5075,14 @@ export function GuardianChat({
               ) : null}
             </div>
           </div>
+          {/* Paint the perimeter above backdrop/refraction layers so the
+              bottom edge survives dark-mode compositor blending. */}
+          <div
+            aria-hidden="true"
+            data-testid="composer-perimeter-rim"
+            className="pointer-events-none absolute inset-px z-20 rounded-[23px] border"
+            style={{ borderColor: "var(--panel-sheet-border, var(--panel-border))" }}
+          />
         </div>
       </div>
         </div>

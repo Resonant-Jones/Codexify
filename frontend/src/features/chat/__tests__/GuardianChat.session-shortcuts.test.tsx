@@ -466,8 +466,12 @@ describe("GuardianChat session tab keyboard shortcuts", () => {
   it.each(["solid", "frosted", "refractive"] as const)("applies the shell's %s material to the landing composer", (treatment) => {
     renderShortcutChat({}, { material: resolveGlassMaterial(treatment), wallpaperUrl: "wallpaper.png" });
     const shell = screen.getByTestId("composer-shell");
+    const rim = screen.getByTestId("composer-perimeter-rim");
     expect(shell).toHaveAttribute("data-glass-treatment", treatment);
     expect(shell).toHaveAttribute("data-composer-glass-renderer", treatment);
+    expect(shell.style.borderColor).toBe("transparent");
+    expect(rim).toHaveAttribute("aria-hidden", "true");
+    expect(rim.style.borderColor).toBe("var(--panel-sheet-border, var(--panel-border))");
     if (treatment === "refractive") {
       expect(screen.getByTestId("composer-refraction-stub")).toHaveAttribute("data-wallpaper", "wallpaper.png");
       expect(screen.getByTestId("composer-refraction-layer")).toHaveAttribute("aria-hidden", "true");
@@ -489,6 +493,7 @@ describe("GuardianChat session tab keyboard shortcuts", () => {
     renderShortcutChat({ activeThread: { id: "42", title: "Active" } as any }, { material: resolveGlassMaterial("refractive"), wallpaperUrl: "wallpaper.png" });
     expect(screen.getByTestId("composer-shell")).toHaveAttribute("data-composer-glass-renderer", "frosted");
     expect(screen.queryByTestId("composer-refraction-layer")).not.toBeInTheDocument();
+    expect(screen.getByTestId("composer-perimeter-rim")).toHaveClass("z-20", "pointer-events-none");
   });
 
   it("creates a durable thread only after the first prompt is submitted", async () => {
