@@ -1,3 +1,4 @@
+import "./assets/fonts/nunito/nunito.css";
 import "./index.css";
 import "./styles/interaction.css";
 import React from "react";

@@ -595,7 +595,7 @@ function DevTuneGate() {
 
   if (error) {
     return (
-      <div style={{ padding: 16, fontFamily: "ui-sans-serif, system-ui" }}>
+      <div style={{ padding: 16, fontFamily: "var(--codexify-font-sans)" }}>
         <strong>UI Tune Rack not found.</strong>
         <div style={{ opacity: 0.75, marginTop: 8 }}>
           Create <code>src/dev/ui-tune/UITunePad.tsx</code> and
