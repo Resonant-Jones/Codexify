@@ -9,15 +9,15 @@ type Props = {
 
 /** A quick review surface only. The Personal Facts service owns all decisions. */
 export default function PersonalFactsReviewStack({ review, onOpenLibrary }: Props) {
-  const { candidates, quarantinedCount, busyFactId, approveCandidate, editThenApproveCandidate, disputeCandidate, error, reload } = review;
+  const { candidates, quarantinedCount, candidateQueueAvailable, busyFactId, approveCandidate, editThenApproveCandidate, disputeCandidate, error, reload } = review;
   const [expanded, setExpanded] = useState(false);
   const [index, setIndex] = useState(0);
   const [editing, setEditing] = useState(false);
   const [editedValue, setEditedValue] = useState("");
   const [reason, setReason] = useState("");
-  const current = candidates[index] ?? candidates[0];
-  const count = candidates.length;
-  const working = busyFactId !== null;
+  const current = candidateQueueAvailable ? (candidates[index] ?? candidates[0]) : undefined;
+  const count = candidateQueueAvailable ? candidates.length : 0;
+  const working = review.loading || busyFactId !== null;
 
   useEffect(() => {
     setIndex((old) => Math.min(old, Math.max(0, count - 1)));
@@ -55,7 +55,7 @@ export default function PersonalFactsReviewStack({ review, onOpenLibrary }: Prop
           </div>
           <div className="min-w-0">
             <h2 className="text-base font-semibold">Personal Facts to review</h2>
-            <p className="text-xs text-[var(--muted)]">{quarantinedCount} candidate{quarantinedCount === 1 ? "" : "s"} awaiting your decision</p>
+            <p className="text-xs text-[var(--muted)]">{candidateQueueAvailable ? `${quarantinedCount} candidate${quarantinedCount === 1 ? "" : "s"} awaiting your decision` : review.loading ? "Refreshing review queue…" : "Review queue unavailable"}</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -68,7 +68,9 @@ export default function PersonalFactsReviewStack({ review, onOpenLibrary }: Prop
         </div>
       </div>
 
-      {!expanded && quarantinedCount > 0 && (
+      {error && <div role="alert" className="mt-3 rounded-[var(--tile-radius)] border border-[var(--danger-border)] bg-[var(--danger-surface)] p-3 text-sm">{error} <button type="button" onClick={() => void reload()} className="ml-2 underline">Retry</button></div>}
+
+      {!expanded && candidateQueueAvailable && quarantinedCount > 0 && (
         <button type="button" onClick={() => setExpanded(true)} aria-label={`Review ${quarantinedCount} Personal Facts`} className="relative mt-4 block w-full rounded-[var(--tile-radius)] p-0 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-strong)]">
           <span aria-hidden="true" className="absolute inset-x-6 top-0 h-6 translate-y-1 rounded-[var(--tile-radius)] border border-[var(--panel-border)] bg-[var(--chip-bg)] opacity-50" />
           <span aria-hidden="true" className="absolute inset-x-3 top-1 h-6 translate-y-1 rounded-[var(--tile-radius)] border border-[var(--panel-border)] bg-[var(--chip-bg)] opacity-75" />
@@ -81,7 +83,6 @@ export default function PersonalFactsReviewStack({ review, onOpenLibrary }: Prop
 
       {expanded && (
         <div id="feed-personal-facts-review" className="mt-4 space-y-3" data-testid="personal-facts-stack-expanded">
-          {error && <div role="alert" className="rounded-[var(--tile-radius)] border border-[var(--danger-border)] bg-[var(--danger-surface)] p-3 text-sm">{error} <button type="button" onClick={() => void reload()} className="ml-2 underline">Retry</button></div>}
           {current && (
             <div className="rounded-[var(--tile-radius)] border border-[var(--panel-border)] bg-[var(--chip-bg)] p-4">
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">

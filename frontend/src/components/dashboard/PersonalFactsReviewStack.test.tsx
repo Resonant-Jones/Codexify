@@ -17,6 +17,7 @@ function makeReview(overrides: Partial<UsePersonalFactsResult> = {}): UsePersona
     approveCandidate: vi.fn().mockResolvedValue(true),
     amendVerified: vi.fn().mockResolvedValue(true),
     busyFactId: null,
+    candidateQueueAvailable: true,
     candidates: [candidate(1), candidate(2)] as UsePersonalFactsResult["candidates"],
     deleteCandidate: vi.fn().mockResolvedValue(true),
     disputeCandidate: vi.fn().mockResolvedValue(true),
@@ -76,5 +77,17 @@ describe("Feed personal facts stack", () => {
     render(<PersonalFactsReviewStack review={makeReview()} onOpenLibrary={open} />);
     fireEvent.click(screen.getByRole("button", { name: "Open all Personal Facts in Library" }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an unavailable queue and retry without presenting an unconfirmed zero or stale review controls", () => {
+    const review = makeReview({ candidateQueueAvailable: false, quarantinedCount: 0, error: "Candidate read failed" });
+    render(<PersonalFactsReviewStack review={review} onOpenLibrary={vi.fn()} />);
+    expect(screen.getByText("Review queue unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("0 candidates awaiting your decision")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Candidate read failed");
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(review.reload).toHaveBeenCalledTimes(1);
   });
 });

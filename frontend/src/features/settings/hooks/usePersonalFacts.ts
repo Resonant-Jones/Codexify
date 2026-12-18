@@ -10,6 +10,7 @@ import type {
 type PersonalFactsListResponse = {
   ok?: boolean;
   facts?: PersonalFactRecord[];
+  total?: number;
 };
 
 type PersonalFactDetailResponse = {
@@ -72,6 +73,7 @@ export type UsePersonalFactsResult = {
     reason?: string
   ) => Promise<boolean>;
   busyFactId: number | null;
+  candidateQueueAvailable: boolean;
   candidates: PersonalFactCandidateView[];
   deleteCandidate: (factId: number, reason?: string) => Promise<boolean>;
   disputeCandidate: (factId: number, reason?: string) => Promise<boolean>;
@@ -411,34 +413,44 @@ export function usePersonalFacts(options: { feedPreview?: boolean } = {}): UsePe
   const [busyFactId, setBusyFactId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [candidateCount, setCandidateCount] = useState(0);
+  const [candidateQueueAvailable, setCandidateQueueAvailable] = useState(false);
   const loadSeqRef = useRef(0);
 
   const reload = useCallback(async () => {
     const loadSeq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
+    if (feedPreview) setCandidateQueueAvailable(false);
 
     try {
       const response = await api.get<PersonalFactsListResponse>(
-        PERSONAL_FACTS_BASE_PATH,
+        feedPreview ? `${PERSONAL_FACTS_BASE_PATH}/candidates` : PERSONAL_FACTS_BASE_PATH,
         {
-          params: {
-            active_only: false,
-            limit: 100,
-          },
+          params: feedPreview
+            ? { status: "candidate", limit: 4, offset: 0 }
+            : { active_only: false, limit: 100 },
         }
       );
+      const total = response.data?.total;
+      if (feedPreview && (
+        response.data?.ok !== true || !Array.isArray(response.data.facts) ||
+        typeof total !== "number" || !Number.isSafeInteger(total) ||
+        total < response.data.facts.length ||
+        response.data.facts.length > 4 ||
+        (total > 0 && response.data.facts.length === 0) ||
+        response.data.facts.some((fact) => fact.status !== "candidate" || !fact.is_active)
+      )) {
+        throw new Error("Personal Facts review queue could not be confirmed.");
+      }
       const facts = Array.isArray(response.data?.facts)
         ? response.data.facts
         : [];
       const visibleFacts = feedPreview
-        ? facts.filter((fact) => fact.status === "candidate" && fact.is_active)
-          .sort((left, right) => sortByTimestampDesc(left.updated_at, right.updated_at))
-          .slice(0, 4)
+        ? facts
         : facts.filter((fact) => fact.status === "candidate" || fact.status === "verified");
-      const nextCandidateCount = facts.filter(
-        (fact) => fact.status === "candidate" && fact.is_active
-      ).length;
+      const nextCandidateCount = feedPreview
+        ? total!
+        : facts.filter((fact) => fact.status === "candidate" && fact.is_active).length;
 
       const [detailResults, revisionResults] = await Promise.all([
         Promise.allSettled(
@@ -510,6 +522,7 @@ export function usePersonalFacts(options: { feedPreview?: boolean } = {}): UsePe
 
       setCandidates(candidateViews);
       setCandidateCount(nextCandidateCount);
+      setCandidateQueueAvailable(true);
       setVerified(verifiedViews);
       setHistory(historyViews);
       if (hadPartialFailure) {
@@ -616,6 +629,7 @@ export function usePersonalFacts(options: { feedPreview?: boolean } = {}): UsePe
     approveCandidate,
     amendVerified,
     busyFactId,
+    candidateQueueAvailable,
     candidates,
     deleteCandidate,
     disputeCandidate,
