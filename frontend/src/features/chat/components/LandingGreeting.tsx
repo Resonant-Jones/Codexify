@@ -34,11 +34,12 @@ export function LandingGreeting({ children }: { children: ReactNode }) {
   return (
     <h1
       ref={regionRef}
-      className="relative isolate max-w-full text-center font-medium"
+      className="relative isolate max-w-full text-center font-semibold text-[length:clamp(28px,4.5vw,44px)]"
       style={{
-        fontSize: "clamp(22px, 2.5vw, 32px)",
-        lineHeight: 1.3,
-        marginBottom: 12,
+        lineHeight: 1.16,
+        maxWidth: "min(100%, 26ch)",
+        textWrap: "balance",
+        marginBottom: 20,
         overflowWrap: "anywhere",
         color: backdrop ? toRgba(contrast.foreground, 1) : "var(--text)",
       }}

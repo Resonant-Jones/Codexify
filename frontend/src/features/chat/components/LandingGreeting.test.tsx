@@ -27,6 +27,14 @@ function renderGreeting(withWallpaper = true) {
 }
 
 describe("LandingGreeting", () => {
+  it("uses a responsive title-scale, balanced greeting", () => {
+    vi.mocked(useBackdropLuminance).mockReturnValue(resolveBackdropPalette({ profile: null, mode: "light" }));
+    renderGreeting(false);
+    const heading = screen.getByRole("heading", { name: "Where should we begin?" });
+    expect(heading).toHaveClass("font-semibold");
+    expect(heading).toHaveClass("text-[length:clamp(28px,4.5vw,44px)]");
+    expect(heading.style.lineHeight).toBe("1.16");
+  });
   it.each([black, white])("uses a bare adaptive foreground on a uniform background", (pixel) => {
     const contrast = resolveBackdropPalette({ profile: luminanceProfile([pixel]), mode: "dark" });
     vi.mocked(useBackdropLuminance).mockReturnValue(contrast);
