@@ -538,6 +538,8 @@ type UseBackdropLuminanceArgs = {
   underlay: { top: Rgb; bottom: Rgb };
   mode: "light" | "dark";
   enabled?: boolean;
+  /** Observe intermediate layout containers when a region moves with a lane. */
+  observeAncestors?: boolean;
 };
 
 const SAMPLE_EDGE = 48;
@@ -561,6 +563,7 @@ export function useBackdropLuminance({
   underlay,
   mode,
   enabled = true,
+  observeAncestors = false,
 }: UseBackdropLuminanceArgs): BackdropLuminanceResult {
   const fallback = React.useMemo(() => modeFallback(mode), [mode]);
   const [result, setResult] = React.useState<BackdropLuminanceResult>(fallback);
@@ -608,8 +611,13 @@ export function useBackdropLuminance({
     const observer = new ResizeObserver(read);
     observer.observe(element);
     observer.observe(region);
+    if (observeAncestors) {
+      for (let parent = region.parentElement; parent && parent !== element; parent = parent.parentElement) {
+        observer.observe(parent);
+      }
+    }
     return () => observer.disconnect();
-  }, [enabled, elementRef, regionRef]);
+  }, [enabled, elementRef, regionRef, observeAncestors]);
 
   React.useEffect(() => {
     if (!enabled) {
