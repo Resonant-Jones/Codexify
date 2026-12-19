@@ -28,7 +28,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -52,7 +52,7 @@ from guardian.core.project_ownership import (
     classify_project_ownership,
     project_row_for_presentation,
 )
-from guardian.core.storage import create_storage_from_env
+from guardian.core.storage import StorageError, create_storage_from_env
 from guardian.db.models import (
     ChatThread,
     GeneratedDocument,
@@ -67,6 +67,9 @@ from guardian.db.models import (
 )
 from guardian.image_gen.router import ImageGenRouter
 from guardian.queue.document_embed_queue import enqueue_document_embed
+from guardian.services import structured_content_store as structured_store
+from guardian.services import structured_content_retrieval as retrieval
+from guardian.services import structured_content_view as structured_view
 from guardian.services.document_parsers import (
     MAX_DOCX_INPUT_BYTES,
     MAX_PDF_INPUT_BYTES,
@@ -2766,9 +2769,13 @@ def _document_artifact_payload(
         title = filename or "Untitled"
         document_format = None
         source_tag = _row_value(row, "source_tag")
-        src_url = _signed_src_url(_row_value(row, "src_url"))
-        filesize = _row_value(row, "filesize")
         mime_type = _row_value(row, "mime_type")
+        src_url = (
+            None
+            if mime_type == structured_store.MIME
+            else _signed_src_url(_row_value(row, "src_url"))
+        )
+        filesize = _row_value(row, "filesize")
         media_asset_id = _row_value(row, "asset_id")
         embedding_status = _row_value(row, "embedding_status")
         embedding_error = _row_value(row, "embedding_error")
@@ -2938,7 +2945,25 @@ def _list_document_artifact_payloads(
         document_id = str(_row_value(row, "id") or "").strip()
         if document_id:
             rows_by_key[("generated", document_id)] = row
+    visible_projects = {}
     for row in [*direct_uploaded, *linked_uploaded]:
+        if _row_value(row, "mime_type") == structured_store.MIME:
+            # Unlike older local uploads, snapshots always have an account and
+            # an active owning Project. Filter before pagination and counts.
+            owner = _request_account_id(request_user_scope)
+            destination = _row_value(row, "project_id")
+            if _row_value(row, "user_id") != owner or (
+                project_id is not None and destination != project_id
+            ):
+                continue
+            if destination not in visible_projects:
+                try:
+                    structured_store.require_project(session, owner, destination)
+                    visible_projects[destination] = True
+                except PermissionError:
+                    visible_projects[destination] = False
+            if not visible_projects[destination]:
+                continue
         document_id = str(_row_value(row, "id") or "").strip()
         if document_id:
             rows_by_key[("uploaded", document_id)] = row
@@ -2995,6 +3020,7 @@ def _list_document_artifact_payloads(
     tags=["media"],
 )
 async def list_document_artifacts(
+    request: Request,
     project_id: Optional[int] = Query(None),
     thread_id: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=100),
@@ -3039,11 +3065,143 @@ async def list_document_artifacts(
 
     next_offset = offset + limit if len(documents) > offset + limit else None
     documents = documents[offset : offset + limit]
+    for item in documents:
+        if item["mime_type"] == structured_store.MIME:
+            try:
+                body = await run_in_threadpool(
+                    structured_store.read_document,
+                    request,
+                    db,
+                    item["id"],
+                    storage=storage,
+                )
+                name = structured_view.title(body)
+            except (PermissionError, ValueError, OSError, StorageError):
+                name = "Structured document unavailable"
+            item.update(title=name, filename=name, src_url=None)
     return {
         "documents": documents,
         "count": len(documents),
         "next_offset": next_offset,
     }
+
+
+# Mounted only with the internal structured-content qualification profile.
+access_router = APIRouter(dependencies=[Depends(_require_media_api_key)])
+
+
+class AccessSelection(BaseModel, extra="forbid"):
+    project_id: int = Field(gt=0, strict=True)
+    enabled: bool = Field(strict=True)
+
+
+class DocumentAccess(AccessSelection):
+    document_id: str
+    project_name: str
+    embedding_status: EmbeddingLifecycleStatus
+
+
+def _document_access(document_id, request, response, selection=None):
+    response.headers["Cache-Control"] = "private, no-store"
+    db = _get_db()
+    try:
+        owner = structured_store.authenticated_owner(request)
+        if selection and selection.enabled:
+            # The service locks and validates the exact link, commits permission
+            # and pending state, then dispatches through the existing Redis queue.
+            retrieval.request_index(request, db, selection.project_id, [document_id])
+        with db.get_session() as session:
+            project_id = (
+                session.query(UploadedDocument.project_id)
+                .filter_by(
+                    id=document_id,
+                    user_id=owner,
+                    deleted_at=None,
+                    mime_type=structured_store.MIME,
+                )
+                .scalar()
+            )
+            if not project_id or (selection and selection.project_id != project_id):
+                raise PermissionError
+            structured_store.require_project(session, owner, project_id)
+            rows = retrieval._links(session, owner, project_id).filter(
+                UploadedDocument.id == document_id
+            )
+            withdraw = selection is not None and not selection.enabled
+            row = (rows.with_for_update() if withdraw else rows).one_or_none()
+            if not row:
+                raise PermissionError
+            doc, link, _ = row
+            if withdraw:
+                link.is_enabled = False
+            state = DocumentAccess(
+                document_id=doc.id,
+                project_id=project_id,
+                project_name=session.get(Project, project_id).name,
+                enabled=link.is_enabled,
+                embedding_status=doc.embedding_status,
+            )
+            if withdraw:
+                session.commit()
+            return state
+    except PermissionError:
+        raise HTTPException(404, "Document unavailable") from None
+    except ValueError:
+        raise HTTPException(409, "Check current indexing status") from None
+    except HTTPException:
+        raise
+    except Exception:
+        # Queue failure can follow a committed selection. Read back before retrying.
+        logger.exception("Document access operation unavailable")
+        raise HTTPException(
+            503, "Check current document access before retrying"
+        ) from None
+
+
+@access_router.get("/documents/{document_id}/guardian-access")
+def read_document_access(
+    document_id: str, request: Request, response: Response
+) -> DocumentAccess:
+    return _document_access(document_id, request, response)
+
+
+@access_router.put("/documents/{document_id}/guardian-access")
+def select_document_access(
+    document_id: str, selection: AccessSelection, request: Request, response: Response
+) -> DocumentAccess:
+    return _document_access(document_id, request, response, selection)
+
+
+@router.get("/documents/{document_id}/structured")
+def get_structured_document(
+    document_id: str, request: Request, response: Response, offset: int = Query(0, ge=0)
+) -> structured_view.DocumentView:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        if getattr(request.app.state, "structured_access", False):
+            response.headers["X-Guardian-Document-Access"] = "available"
+        return structured_view.view(request, _get_db(), storage, document_id, offset)
+    except (PermissionError, ValueError, OSError, LookupError):
+        raise HTTPException(404, "Structured document unavailable") from None
+
+
+@router.get("/documents/{document_id}/structured/attachments/{key}")
+def get_structured_attachment(document_id: str, key: str, request: Request) -> Response:
+    try:
+        data, mime = structured_view.attachment(
+            request, _get_db(), storage, document_id, key
+        )
+    except (PermissionError, ValueError, OSError, LookupError):
+        raise HTTPException(404, "Attachment unavailable") from None
+    return Response(
+        data,
+        media_type=mime,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "attachment",
+        },
+    )
 
 
 @router.get(

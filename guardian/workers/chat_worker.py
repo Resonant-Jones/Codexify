@@ -119,6 +119,7 @@ from guardian.queue.redis_queue import (
     redis_operation_scope,
 )
 from guardian.queue.turn_lock import release_terminal_attempt_turn_lock
+from guardian.services.structured_content_retrieval import SelectionError
 from guardian.tasks.chat_deadline import (
     DEADLINE_FIELDS,
     AcceptedChatTaskDeadlineExceeded,
@@ -2193,6 +2194,9 @@ def _run_chat_completion_task_compat(
         completion_truth["attempted"] = True
         assistant_text = _execute_completion(provider, model)
         completion_truth["executed"] = True
+    except SelectionError:
+        # An authority or evidence failure is never a provider outage.
+        raise
     except Exception as exc:
         if _is_accepted_chat_deadline_failure(exc):
             _add_deadline_failure_context(exc)

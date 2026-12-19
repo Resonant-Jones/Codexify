@@ -189,21 +189,21 @@ def test_late_native_connection_return_is_closed(monkeypatch):
     clock = [time.monotonic()]
     closed = []
 
-    class LateConnection:
-        def close(self):
+    class LatePGConn:
+        def finish(self):
             closed.append(True)
 
-    def late_gen(cls, *args, **kwargs):
+    def late_connect(conninfo, *args, **kwargs):
         clock[0] += 1
         if False:
             yield
-        return LateConnection()
+        return LatePGConn()
 
     monkeypatch.setattr(bounds.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(psycopg.Connection, "_connect_gen", classmethod(late_gen))
+    monkeypatch.setattr(bounds.generators, "connect", late_connect)
     with bounds.accepted_postgres_query_scope(snapshot()):
         with pytest.raises(AcceptedChatTaskDeadlineExceeded):
-            next(bounds.AcceptedDeadlineConnection._connect_gen())
+            bounds.AcceptedDeadlineConnection._connect_attempt("", timeout=0)
     assert closed == [True]
 
 
@@ -212,7 +212,16 @@ def test_native_socket_replacement_reusing_descriptor_is_observed(monkeypatch):
     second_reader, second_writer = socket.socketpair()
     result = object()
 
-    def replacing_gen(cls, *args, **kwargs):
+    class FakeConnection(bounds.AcceptedDeadlineConnection):
+        def __new__(cls, pgconn):
+            obj = object.__new__(cls)
+            obj.pgconn = pgconn
+            return obj
+
+        def __init__(self, pgconn):
+            pass
+
+    def replacing_connect(conninfo, *args, **kwargs):
         fd = first_reader.fileno()
         first_writer.sendall(b"first")
         yield fd, bounds.waiting.WAIT_R
@@ -225,12 +234,11 @@ def test_native_socket_replacement_reusing_descriptor_is_observed(monkeypatch):
         assert first_reader.recv(16) == b"second"
         return result
 
-    monkeypatch.setattr(psycopg.Connection, "_connect_gen", classmethod(replacing_gen))
+    monkeypatch.setattr(bounds.generators, "connect", replacing_connect)
     try:
         with bounds.accepted_postgres_query_scope(snapshot(1)):
-            with pytest.raises(StopIteration) as completed:
-                next(bounds.AcceptedDeadlineConnection._connect_gen())
-        assert completed.value.value is result
+            completed = FakeConnection._connect_attempt("", timeout=0)
+        assert completed.pgconn is result
     finally:
         for peer in [first_reader, first_writer, second_reader, second_writer]:
             peer.close()

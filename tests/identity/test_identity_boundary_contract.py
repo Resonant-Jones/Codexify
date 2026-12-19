@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from copy import deepcopy
 from unittest.mock import MagicMock
 
 import pytest
@@ -104,6 +103,71 @@ def _semantic_thread_ids(context: dict[str, Any]) -> list[int]:
     return [int(item["metadata"]["thread_id"]) for item in context["semantic"]]
 
 
+class _IdentityBoundaryQuery:
+    def __init__(self, *, one_or_none=None, first=None, rows=()):
+        self._one_or_none = one_or_none
+        self._first = first
+        self._rows = list(rows)
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def filter_by(self, *_args, **_kwargs):
+        return self
+
+    def join(self, *_args, **_kwargs):
+        return self
+
+    def order_by(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def exists(self):
+        return False
+
+    def all(self):
+        return list(self._rows)
+
+    def first(self):
+        return self._first
+
+    def one_or_none(self):
+        return self._one_or_none
+
+
+class _IdentityBoundarySession:
+    """Model an active thread with no eligible structured Project links."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self):
+        return None
+
+    def query(self, *models):
+        from guardian.db.models import (
+            ChatThread,
+            ProjectDocumentLink,
+            StructuredDocumentMapping,
+            UploadedDocument,
+        )
+
+        if models == (ChatThread.id,):
+            return _IdentityBoundaryQuery(one_or_none=1)
+        if len(models) == 3 and set(models) == {
+            UploadedDocument,
+            ProjectDocumentLink,
+            StructuredDocumentMapping,
+        }:
+            return _IdentityBoundaryQuery(first=None)
+        return _IdentityBoundaryQuery(rows=(), first=None)
+
+
 @pytest.fixture
 def identity_boundary_broker():
     search_results: dict[str | None, list[dict[str, Any]]] = {}
@@ -119,6 +183,7 @@ def identity_boundary_broker():
     ]
     chatlog_db.list_chat_threads.return_value = list(THREAD_ROWS)
     chatlog_db.get_connector_config.return_value = None
+    chatlog_db.get_session.return_value = _IdentityBoundarySession()
 
     vector_store = MagicMock()
 
@@ -269,9 +334,7 @@ async def test_identity_boundary_personal_knowledge_widening_is_explicit(
         22,
         11,
     ]
-    assert all(
-        item["metadata"]["user_id"] == "user-1" for item in context["semantic"]
-    )
+    assert all(item["metadata"]["user_id"] == "user-1" for item in context["semantic"])
     assert _document_titles(trace) == [
         "cross-project.md",
         "project-sibling.md",
@@ -378,9 +441,7 @@ async def test_identity_boundary_excludes_archived_and_other_user_threads(
         2,
         3,
     }
-    assert {item["metadata"]["user_id"] for item in context["semantic"]} == {
-        "user-1"
-    }
+    assert {item["metadata"]["user_id"] for item in context["semantic"]} == {"user-1"}
     assert _document_titles(trace) == [
         "cross-project.md",
         "project-sibling.md",
@@ -441,9 +502,7 @@ async def test_identity_boundary_active_thread_first_contract(
         user_id="user-1",
     )
 
-    assert _searched_namespaces(
-        identity_boundary_broker.vector_store.search
-    ) == [
+    assert _searched_namespaces(identity_boundary_broker.vector_store.search) == [
         "thread:1",
     ]
     assert identity_boundary_broker.chatlog_db.list_chat_threads.call_count == 0

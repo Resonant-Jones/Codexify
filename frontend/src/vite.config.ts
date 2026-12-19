@@ -65,6 +65,18 @@ export default defineConfig({
 
   envPrefix: ['VITE_'],
 
+  // Both reading surfaces share this static chunk. Keep the web entry below
+  // Workbox's 2 MiB per-file precache limit without dropping offline assets.
+  build: IS_TAURI_BUILD ? undefined : {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'structured-document': [resolve(__dirname, 'features/workspace/components/StructuredDocument.tsx')],
+        },
+      },
+    },
+  },
+
   plugins: [
     react(),
     {

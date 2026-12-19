@@ -242,6 +242,7 @@ export function Composer({
   isSending,
   isTurnInFlight,
   draftValue,
+  question,
   draftScopeKey,
   draftSyncDebounceMs,
   onDraftValueChange,
@@ -287,6 +288,7 @@ export function Composer({
   isSending?: boolean;
   isTurnInFlight?: boolean;
   draftValue?: string;
+  question?: import("@/features/workspace/structuredDocument").QuestionSelection;
   draftScopeKey?: string;
   draftSyncDebounceMs?: number;
   onDraftValueChange?: (value: string) => void;
@@ -757,6 +759,8 @@ export function Composer({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onPrefillConsumed, prefill, value]);
+  const draftOwner = useRef(draftScopeKey);
+  useLayoutEffect(() => { draftOwner.current = draftScopeKey; }, [draftScopeKey]);
   async function send() {
     if (transportBusy) return;
     if (turnLocked) {
@@ -776,6 +780,10 @@ export function Composer({
     const { messageText, slashIntent } = buildSlashCommandSendPayload(value, commands);
     const bodyText = messageText.trim();
     const hasAttachments = draftAttachments.length > 0;
+    if (question && (hasAttachments || slashIntent || imageGeneration)) {
+      showToast("Use a plain question or remove the document selection.");
+      return;
+    }
     if (!bodyText && !hasAttachments) return;
 
     setInternalSending(true);
@@ -821,6 +829,7 @@ export function Composer({
         ...(imageGeneration ? { imageGeneration } : {}),
       });
 
+      if (question && (draftOwner.current !== draftScopeKey || !question.current())) return;
       // Clear the draft after a successful send.
       setValue("");
       valueRef.current = "";
@@ -1498,6 +1507,34 @@ export function Composer({
               : "gap-2"
           )}
         >
+          {question && (
+            <section
+              aria-label="Selected for this question"
+              className="flex min-w-0 items-center gap-3 rounded-xl border border-[var(--panel-border)] px-3 py-2 text-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <div
+                  className="truncate font-semibold"
+                  title={question.title + " · " + question.projectName}
+                >
+                  {question.title} · {question.projectName}
+                </div>
+                <p className="text-xs">
+                  Selected for this question. Guardian may use relevant excerpts and other allowed
+                  context.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="min-h-10 px-2 underline focus-visible:outline-2"
+                disabled={transportBusy}
+                onClick={question.clear}
+                aria-label="Remove selected document"
+              >
+                Remove
+              </button>
+            </section>
+          )}
           {commandPaletteOpen ? (
             <div
               data-testid="composer-command-palette"

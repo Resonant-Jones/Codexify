@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import DocumentsView from "@/components/documents/DocumentsView";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import type { ExtColors } from "@/types/ui";
 
 const { requestWorkspaceOpenMock, uploaderMocks } = vi.hoisted(() => ({
@@ -85,6 +86,21 @@ describe("DocumentsView interactions", () => {
     uploaderMocks.onDragOver.mockReset();
     uploaderMocks.pick.mockReset();
     vi.restoreAllMocks();
+  });
+
+  it("uses the existing tile menu only for eligible Library documents", async () => {
+    const onOpen = vi.fn();
+    const native = { ...DOCUMENT, artifactType: "uploaded" as const, mime_type: STRUCTURED_MIME };
+    render(<DocumentsView documents={[
+      native, { ...native, id: "gen", name: "Generated", artifactType: "generated" },
+      { ...DOCUMENT, id: "plain", name: "Plain" },
+    ]} extColors={EXT_COLORS} onOpenInSpaces={onOpen} />);
+    expect(screen.getAllByRole("button", { name: "Open in Spaces" })).toHaveLength(1);
+    const tile = screen.getByLabelText("Quarterly Plan");
+    fireEvent.contextMenu(tile);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in Spaces" }));
+    expect(onOpen).toHaveBeenCalledWith("doc-1", tile);
+    expect(requestWorkspaceOpenMock).not.toHaveBeenCalled();
   });
 
   it("keeps DocumentsView focused on the center lane without a route-local rail", () => {

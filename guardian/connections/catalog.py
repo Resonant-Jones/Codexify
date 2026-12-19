@@ -305,9 +305,9 @@ def _notion_knowledge_entry() -> ConnectionCatalogEntry:
         display_name="Notion",
         category=ConnectionCategory.KNOWLEDGE.value,
         description=(
-            "Read-only search and page reading for content shared with a "
-            "user-authorized Notion integration. Results remain external "
-            "evidence; this connection does not sync, ingest, or write."
+            "Read-only access to content shared with your Notion integration. "
+            "Where enabled, you can explicitly import a local snapshot into a Project. "
+            "There is no live sync, writing to Notion or automatic cognitive indexing."
         ),
         auth_methods=(_OAUTH_BROWSER,) if knowledge_oauth_enabled() else (_TOKEN,),
         capabilities=frozenset({_CONTENT_SEARCH, _CONTENT_READ}),
@@ -316,16 +316,20 @@ def _notion_knowledge_entry() -> ConnectionCatalogEntry:
         runtime_binding=ConnectionRuntimeBinding(
             subsystem="guardian.connections.notion",
             adapter="guardian.connections.notion.service.NotionClient",
-            setup_route="/api/connect/notion/oauth/start"
-            if knowledge_oauth_enabled()
-            else "/api/connect/notion/configure",
-        ),
-        required_fields=()
-        if knowledge_oauth_enabled()
-        else (
-            ConnectionFieldSpec(
-                "integration_token", "Notion integration token", "password", True
+            setup_route=(
+                "/api/connect/notion/oauth/start"
+                if knowledge_oauth_enabled()
+                else "/api/connect/notion/configure"
             ),
+        ),
+        required_fields=(
+            ()
+            if knowledge_oauth_enabled()
+            else (
+                ConnectionFieldSpec(
+                    "integration_token", "Notion integration token", "password", True
+                ),
+            )
         ),
         scopes=("content_read",),
         setup_help=(

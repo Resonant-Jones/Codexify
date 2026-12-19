@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Optional
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -15,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 
-from guardian.protocol_tokens import AccountImportErrorCode
+from guardian.protocol_tokens import AccountImportErrorCode, AccountImportStatus
 from guardian.services.account_import_chunks import (
     CHUNK_BYTES, CHUNK_REQUEST_BYTES, stage_account_import_chunk,
 )
@@ -556,6 +557,134 @@ def _raise_account_import_error(exc: AccountImportError) -> None:
         status_code=exc.status_code,
         detail={"code": exc.code, "message": str(exc)},
     ) from exc
+
+
+# Share the strict account gate used for imported history. Neither debug
+# identity hints nor mixed credentials select an import owner.
+_ImportPrincipal = Annotated[
+    dependencies.RequestUserScope, Depends(_history_inspection_principal)
+]
+
+
+class NotionImportRoot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["page", "database"]
+    object_id: UUID
+
+
+class NotionImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    admission_key: UUID
+    project_id: _CanonicalId
+    source: str = Field(pattern=r"^notion:[a-f0-9]{64}$")
+    query: str = Field(min_length=1, max_length=500)
+    cursor: str | None = Field(default=None, max_length=1024)
+    roots: list[NotionImportRoot] = Field(min_length=1, max_length=25)
+
+
+# Mounted under the migration label only for the structured qualification profile.
+notion_import_router = APIRouter(tags=["Migration"])
+
+
+# Human account actions only. Keep these out of the OpenAPI-derived tool
+# manifest. The trusted worker alone dispatches structured acquisition.
+@notion_import_router.post("/api/imports/notion", include_in_schema=False)
+def start_notion_import(
+    request: Request,
+    payload: NotionImportRequest,
+    principal: _ImportPrincipal,
+):
+    from guardian.connections.notion.acquisition import Root
+    from guardian.connections.notion.credentials import AcquisitionRefreshPending
+    from guardian.connections.notion.service import NotionError
+    from guardian.services import structured_content_ingestion as ingestion
+
+    roots = tuple(Root(item.kind, str(item.object_id)) for item in payload.roots)
+    if len(set(roots)) != len(roots):
+        raise HTTPException(422, detail="Duplicate source selection")
+    service = _get_account_import_service()
+    try:
+        accepted = ingestion.admit_notion_structured_import(
+            request,
+            service.db,
+            ingestion.NotionSelection(payload.project_id, payload.source, roots),
+            str(payload.admission_key),
+            discovery=ingestion.DiscoveryPage(payload.query, payload.cursor),
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, detail="Source or destination unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail="Import selection conflict") from exc
+    except (AcquisitionRefreshPending, NotionError) as exc:
+        raise HTTPException(503, detail="Could not verify source selection") from exc
+
+    if accepted["status"] == AccountImportStatus.QUEUED.value:
+        try:
+            service.enqueue_task(accepted["job_id"], user_id=principal.user_id)
+        except Exception as exc:
+            # The durable job still exists. Replay the same key after a
+            # failed or ambiguous Redis acknowledgement.
+            raise HTTPException(503, detail="Import queued. Retry delivery.") from exc
+    return JSONResponse(
+        accepted, status_code=202, headers={"Cache-Control": "no-store"}
+    )
+
+
+@notion_import_router.get("/api/imports/notion", include_in_schema=False)
+def read_notion_import(
+    request: Request,
+    principal: _ImportPrincipal,
+    job_id: UUID | None = None,
+):
+    from guardian.core.project_ownership import classify_project_ownership
+    from guardian.db.models import Project
+    from guardian.services.structured_content_ingestion import (
+        notion_import_available,
+        notion_import_status,
+    )
+
+    db = _get_account_import_service().db
+
+    try:
+        status = notion_import_status(request, db, str(job_id) if job_id else None)
+    except PermissionError as exc:
+        raise HTTPException(404, detail="Import unavailable") from exc
+    response = {"job": status, "available": notion_import_available(request)}
+    if job_id is None and response["available"]:
+        with db.get_session() as session:
+            projects = (
+                session.query(Project)
+                .filter_by(user_id=principal.user_id, archived_at=None)
+                .order_by(Project.name, Project.id)
+            )
+            response["projects"] = [
+                {"id": project.id, "name": project.name}
+                for project in projects
+                if not classify_project_ownership(project).has_authority_conflict
+            ]
+    return JSONResponse(response, headers={"Cache-Control": "private, no-store"})
+
+
+@notion_import_router.post(
+    "/api/imports/notion/{job_id}/cancel", include_in_schema=False
+)
+def cancel_notion_import(
+    job_id: UUID,
+    principal: _ImportPrincipal,
+):
+    from guardian.services.structured_content_ingestion import (
+        cancel_notion_structured_import,
+    )
+
+    try:
+        cancel_notion_structured_import(
+            _get_account_import_service().db,
+            job_id=str(job_id),
+            owner=principal.user_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(409, detail="Import unavailable for cancellation") from exc
+    return Response(status_code=204)
 
 
 @router.get("/api/imports/openai-account/sources")

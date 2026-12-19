@@ -46,11 +46,12 @@ def _get_db() -> GuardianDB:
 
 def _load_message(db: GuardianDB, message_id: str) -> dict[str, Any] | None:
     with db.get_session() as session:
-        message = session.query(ChatMessage).filter_by(id=message_id).first()
+        message = session.query(ChatMessage).filter_by(id=int(message_id)).first()
         if not message:
             return None
         return {
             "id": message.id,
+            "user_id": message.user_id,
             "thread_id": message.thread_id,
             "role": message.role,
             "content": message.content,
@@ -68,7 +69,7 @@ def _update_embedding_status(
     completed_at: datetime | None,
 ) -> None:
     with db.get_session() as session:
-        message = session.query(ChatMessage).filter_by(id=message_id).first()
+        message = session.query(ChatMessage).filter_by(id=int(message_id)).first()
         if not message:
             return
         meta = dict(message.extra_meta or {})
@@ -111,6 +112,18 @@ def process_chat_embed_task(
                 stored_message.get("thread_id"),
             )
             return True
+
+    # A shared service cannot infer an account from the worker default.
+    # Resolve the queued locator against canonical message custody.
+    if "CODEXIFY_CHROMA_HOST" in os.environ:
+        if not stored_message or not stored_message.get("user_id"):
+            return False
+        payload = {
+            **payload,
+            "thread_id": stored_message["thread_id"],
+            "role": stored_message["role"],
+            "content": stored_message["content"],
+        }
 
     content = payload.get("content")
     if not isinstance(content, str) or not content.strip():
@@ -165,6 +178,8 @@ def process_chat_embed_task(
             continue
         if key not in meta:
             meta[key] = value
+    if stored_message and stored_message.get("user_id"):
+        meta["user_id"] = stored_message["user_id"]
     meta["embedding_status"] = "processing"
 
     store = vector_store or VectorStore()

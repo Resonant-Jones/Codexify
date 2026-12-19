@@ -271,6 +271,7 @@ def embed_and_persist(
             "text": m.content,
             "meta": {
                 "message_id": m.id,
+                "user_id": m.user_id,
                 "thread_id": m.thread_id,
                 "namespace": f"thread:{m.thread_id}",
                 "role": m.role,
