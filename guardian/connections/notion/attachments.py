@@ -21,10 +21,8 @@ from queue import Empty, Queue
 from urllib.parse import urlsplit
 
 from guardian.connections.notion import service
-from guardian.protocol_tokens import (
-    AttachmentCustodyReason as Reason,
-    AttachmentCustodyState as State,
-)
+from guardian.protocol_tokens import AttachmentCustodyReason as Reason
+from guardian.protocol_tokens import AttachmentCustodyState as State
 
 # Add only live-qualified exact (TLS hostname, private bucket/path prefix) pairs.
 QUALIFIED_ORIGINS = ()
@@ -495,8 +493,8 @@ def acquire(candidate, path: Path, authorize, budget):
     asserted = _assertions(candidate.descriptor)
     expiry = data.get("expiry_time")
     try:
-        expired = expiry is not None and datetime.fromisoformat(expiry) <= datetime.now(
-            timezone.utc
+        expired = expiry is not None and datetime.fromisoformat(expiry) <= (
+            datetime.now(timezone.utc)
         )
     except (ValueError, TypeError):
         raise Refusal(Reason.SOURCE, State.UNAVAILABLE) from None
