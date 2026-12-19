@@ -19,8 +19,8 @@ from guardian.queue import redis_queue
 from guardian.queue.document_embed_queue import enqueue_document_embed
 from guardian.queue.turn_lock import turn_lock_key
 from guardian.services import structured_attachment_store as custody
-from tests.command_bus.test_structured_import_dispatch import (
-    authority_env,  # noqa: F401
+from tests.command_bus.test_structured_import_dispatch import (  # noqa: F401
+    authority_env,
 )
 from tests.migration.test_persona_profile_manifest_binding_migration import (
     temporary_postgres as postgres,
@@ -241,10 +241,14 @@ def _bind_redis(monkeypatch, address, database):
     assert redis_queue.get_request_redis_client().ping()
 
 
-@pytest.fixture
-def deployment(tmp_path, monkeypatch, request):
+def _require_q3a_deployment():
     if os.getenv("Q3A_DOCKER") != "1":
         pytest.skip("requires explicit disposable Docker deployment")
+
+
+@pytest.fixture
+def deployment(tmp_path, monkeypatch, request):
+    _require_q3a_deployment()
     envfile = tmp_path / "proof.env"
     envfile.write_text(
         "GUARDIAN_API_KEY=disposable\nNEO4J_PASS=disposable\nLOCAL_CHAT_MODEL=mock-model\n"
@@ -365,6 +369,7 @@ def test_owner(deployment, tmp_path, monkeypatch):
 
 
 def test_unavailable(monkeypatch, tmp_path):
+    _require_q3a_deployment()
     monkeypatch.setenv("CODEXIFY_CHROMA_HOST", "127.0.0.1")
     monkeypatch.setenv("CODEXIFY_CHROMA_PORT", "1")
     with pytest.raises(ValueError, match="connect|Connect"):
@@ -1185,12 +1190,12 @@ def _focused_proof(root, engine, queue, *, continuity=False):
                 and row.thread_id == proof["id"]
             )
             assert row.content == ("Quasar?" if i == 2 else "What is South count?")
-            (event,) = [
+            (event,) = (
                 fields
                 for _, fields in queue.xrange(_stream_key(task))
                 if fields[b"type"]
                 in (b"task.completed", b"task.failed", b"task.cancelled")
-            ]
+            )
             data = json.loads(event[b"data"])
             receipt["terminal"] = event[b"type"].decode()
             receipt["assistant"] = row.completed_message_id
