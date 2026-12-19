@@ -238,7 +238,7 @@ describe("SettingsView", () => {
     ).toBeInTheDocument();
   });
 
-  test("keeps the import surface scoped to the Data tab and isolates the scroll body", async () => {
+  test("keeps the import surface scoped to My Profile and isolates the scroll body", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
 
@@ -278,7 +278,7 @@ describe("SettingsView", () => {
       expect(tabButton).toHaveStyle({ minWidth: "7.5rem" });
     }
 
-    await user.click(screen.getByRole("tab", { name: "Data" }));
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
     expect(
       screen.getByRole("button", { name: "Import Conversation History" })
     ).toBeInTheDocument();
@@ -289,7 +289,7 @@ describe("SettingsView", () => {
       screen.queryByRole("button", { name: "Import Conversation History" })
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Data" }));
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
     expect(
       screen.getByRole("button", { name: "Import Conversation History" })
     ).toBeInTheDocument();
@@ -303,13 +303,13 @@ describe("SettingsView", () => {
     }
   });
 
-  test("shows the System Docs boundary copy without turning Data into a project corpus lane", async () => {
+  test("shows the System Docs boundary copy within My Profile", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
 
     render(<SettingsView {...props} />);
 
-    await user.click(screen.getByRole("tab", { name: "Data" }));
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
 
     expect(
       screen.getByTestId("settings-system-docs-surface")
@@ -395,8 +395,8 @@ describe("SettingsView", () => {
       "full"
     );
 
-    await user.click(screen.getByRole("tab", { name: "Data" }));
-    expect(screen.getByTestId("settings-data-surface")).toHaveAttribute(
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
+    expect(screen.getByTestId("settings-profile-surface")).toHaveAttribute(
       "data-layout-span",
       "full"
     );
@@ -501,11 +501,12 @@ describe("SettingsView", () => {
     setAccountAppearanceFixture({ deviceLocal: true, ready: true, greetingReady: false });
     render(<SettingsView {...createSettingsViewProps()} />);
 
-    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /choose image/i })).toBeEnabled();
     expect(screen.getByTestId("material-controls-section")).toBeEnabled();
     expect(screen.queryByLabelText("Greeting name")).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Keep this workspace/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "My Profile" }));
+    expect(screen.getByText(/Appearance changes stay on this device/)).toBeInTheDocument();
   });
 
   test("retains card treatment on My Guardian and other non-Appearance tabs", async () => {
@@ -521,14 +522,15 @@ describe("SettingsView", () => {
     expect(imprintSurface).not.toHaveStyle({ borderColor: "transparent" });
     expect(imprintSurface).not.toHaveStyle({ background: "transparent" });
 
-    // Data tab
-    await user.click(screen.getByRole("tab", { name: "Data" }));
-    const dataSurface = screen.getByTestId("settings-data-surface");
-    expect(dataSurface).toHaveAttribute("data-variant", "card");
-    expect(dataSurface).not.toHaveStyle({ borderColor: "transparent" });
+    // My Profile tab, with nested Data controls
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
+    const profileSurface = screen.getByTestId("settings-profile-surface");
+    expect(profileSurface).toHaveAttribute("data-variant", "card");
+    expect(profileSurface).not.toHaveStyle({ borderColor: "transparent" });
+    expect(within(profileSurface).getByTestId("settings-data-surface")).toBeInTheDocument();
   });
 
-  test("preserves Data-tab import scoping with canvas variant active", async () => {
+  test("preserves My Profile import scoping with canvas variant active", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();
 
@@ -539,7 +541,7 @@ describe("SettingsView", () => {
       screen.queryByRole("button", { name: "Import Conversation History" })
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Data" }));
+    await user.click(screen.getByRole("tab", { name: "My Profile" }));
     expect(
       screen.getByRole("button", { name: "Import Conversation History" })
     ).toBeInTheDocument();

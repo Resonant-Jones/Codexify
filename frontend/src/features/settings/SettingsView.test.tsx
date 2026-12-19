@@ -196,6 +196,14 @@ describe("SettingsView save flow", () => {
     expect(window.sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe("system");
   });
 
+  it("restores legacy Data settings directly into My Profile", () => {
+    window.sessionStorage.setItem(SETTINGS_TAB_STORAGE_KEY, "data");
+    renderSettingsView();
+    expect(screen.getByRole("tab", { name: "My Profile" })).toHaveAttribute("aria-selected", "true");
+    expect(window.sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe("profile");
+    expect(screen.getByTestId("settings-data-surface")).toBeInTheDocument();
+  });
+
   it("keeps device preferences separate from the character prompt", async () => {
     const setSystemPrompt = vi.fn();
     renderSettingsView({ setSystemPrompt });
@@ -298,7 +306,9 @@ describe("SettingsView save flow", () => {
       ["ArrowUp", "Appearance"],
       ["End", "Operator"],
       ["ArrowUp", "Personal Facts"],
-      ["ArrowUp", "Data"],
+      ["ArrowUp", "Connectors"],
+      ["ArrowUp", "My Profile"],
+      ["ArrowDown", "Connectors"],
       ["ArrowDown", "Personal Facts"],
       ["ArrowDown", "Operator"],
       ["ArrowDown", "Appearance"],
@@ -319,11 +329,11 @@ describe("SettingsView save flow", () => {
   it("persists the selected tab and restores it on remount", async () => {
     const { unmount } = renderSettingsView();
 
-    fireEvent.click(screen.getByRole("tab", { name: /^data$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^my profile$/i }));
 
     await waitFor(() => {
       expect(window.sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe(
-        "data"
+        "profile"
       );
     });
 
@@ -334,7 +344,7 @@ describe("SettingsView save flow", () => {
     unmount();
     renderSettingsView();
 
-    expect(screen.getByRole("tab", { name: /^data$/i })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: /^my profile$/i })).toHaveAttribute(
       "aria-selected",
       "true"
     );
@@ -355,10 +365,10 @@ describe("SettingsView save flow", () => {
     });
   });
 
-  it("frames System Docs as constitutional overlays on the Data tab", async () => {
+  it("frames System Docs as constitutional overlays within My Profile data", async () => {
     renderSettingsView();
 
-    fireEvent.click(screen.getByRole("tab", { name: /^data$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^my profile$/i }));
 
     expect(
       screen.getByTestId("settings-system-docs-surface")
@@ -435,7 +445,7 @@ describe("SettingsView save flow", () => {
       renderSettingsView();
 
       await act(async () => {
-        fireEvent.click(screen.getByRole("tab", { name: /^data$/i }));
+        fireEvent.click(screen.getByRole("tab", { name: /^my profile$/i }));
       });
 
       await waitFor(() => {
@@ -473,7 +483,7 @@ describe("SettingsView save flow", () => {
       });
 
       await act(async () => {
-        fireEvent.click(screen.getByRole("tab", { name: /^data$/i }));
+        fireEvent.click(screen.getByRole("tab", { name: /^my profile$/i }));
       });
 
       await waitFor(() => {
