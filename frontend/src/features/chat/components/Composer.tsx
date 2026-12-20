@@ -1561,10 +1561,10 @@ export function Composer({
                     ? "Composer commands"
                     : `${control?.label} values`
                 }
-                className="overflow-y-auto p-[var(--guardian-composer-compact-gap)]"
+                className="min-h-0 overflow-y-auto overscroll-contain p-[var(--guardian-composer-compact-gap)]"
                 style={{
                   maxHeight:
-                    "var(--guardian-composer-command-palette-max-height)",
+                    "min(var(--guardian-composer-command-palette-max-height, calc(var(--radius-tile) * 10)), 50dvh)",
                 }}
               >
                 {commandSuggestions.map((suggestion, index) => {
