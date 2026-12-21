@@ -329,20 +329,44 @@ class AcceptedDeadlineConnection(psycopg.Connection):
         return params
 
     @classmethod
+    def _connect_attempt(cls, conninfo, *, timeout):
+        # Psycopg 3.3.10+ calls this per host instead of _connect_gen.
+        # Leave ordinary connections and upstream multi-host policy alone.
+        parent = super()
+        budget = _budget.get()
+        if budget is None:
+            return parent._connect_attempt(conninfo, timeout=timeout)
+
+        def connect():
+            pgconn = yield from generators.connect(conninfo)
+            try:
+                return cls(pgconn)
+            except BaseException:
+                pgconn.finish()
+                raise
+
+        return cls._drive_bounded_connection(connect(), budget, timeout)
+
+    @classmethod
     def _connect_gen(cls, conninfo="", **kwargs):
-        # Driver 3.2 passes its timeout into this generator; 3.3 applies it in
-        # the outer wait_conn. Retain the driver's policy and final connection
-        # setup without copying connect() or changing library-global waiting.
+        # Older Psycopg versions drive this generator directly. 3.2 passes
+        # the driver's timeout here; 3.3 through 3.3.9 sets it on its waiter.
         gen = super()._connect_gen(conninfo, **kwargs)
         budget = _budget.get()
         if budget is None:
             return (yield from gen)
+        policy = kwargs.get("timeout")
+        if policy is None:
+            policy = timeout_from_conninfo(conninfo_to_dict(conninfo))
+        return cls._drive_bounded_connection(gen, budget, policy)
+
+    @staticmethod
+    def _drive_bounded_connection(gen, budget, policy):
+        # This generator drains the native wait itself; the outer driver
+        # waiter receives only the result or the original timeout disposition.
         result = None
         try:
             budget.remaining()
-            policy = kwargs.get("timeout")
-            if policy is None:
-                policy = timeout_from_conninfo(conninfo_to_dict(conninfo))
             policy_end = time.monotonic() + policy if policy > 0 else None
             try:
                 with selectors.DefaultSelector() as selector:
@@ -395,72 +419,6 @@ class AcceptedDeadlineConnection(psycopg.Connection):
         finally:
             # Closing the suspended native generator releases its partial
             # PGconn/socket. No background connection operation survives.
-            gen.close()
-
-    @classmethod
-    def _connect_attempt(cls, conninfo="", *, timeout=0.0):
-        # psycopg 3.3.10 replaced _connect_gen() with a synchronous
-        # _connect_attempt() that waits directly via wait_connect(). Preserve
-        # the same accepted budget and driver-policy bounds before delegating
-        # the final native connection setup.
-        base_attempt = getattr(super(), "_connect_attempt", None)
-        budget = _budget.get()
-        if budget is None and base_attempt is not None:
-            return base_attempt(conninfo, timeout=timeout)
-        gen = generators.connect(conninfo)
-        pgconn = None
-        try:
-            if budget is None:
-                return waiting.wait_conn(gen, interval=0.1)
-            budget.remaining()
-            policy = timeout
-            policy_end = time.monotonic() + policy if policy > 0 else None
-            try:
-                with selectors.DefaultSelector() as selector:
-                    fd, wanted = next(gen)
-                    while True:
-                        remaining = budget.remaining()
-                        if policy_end is not None:
-                            policy_remaining = policy_end - time.monotonic()
-                            if policy_remaining <= 0:
-                                raise psycopg.errors.ConnectionTimeout(
-                                    "connection timeout expired"
-                                )
-                            remaining = min(remaining, policy_remaining)
-                        mask = 0
-                        if wanted & waiting.WAIT_R:
-                            mask |= selectors.EVENT_READ
-                        if wanted & waiting.WAIT_W:
-                            mask |= selectors.EVENT_WRITE
-                        if not mask:
-                            raise RuntimeError(
-                                "PostgreSQL connection yielded no I/O interest"
-                            )
-                        selector.register(fd, mask)
-                        ready = 0
-                        try:
-                            for _key, events in selector.select(remaining):
-                                if events & selectors.EVENT_READ:
-                                    ready |= waiting.READY_R
-                                if events & selectors.EVENT_WRITE:
-                                    ready |= waiting.READY_W
-                        finally:
-                            selector.unregister(fd)
-                        budget.remaining()
-                        if policy_end is not None and time.monotonic() >= policy_end:
-                            raise psycopg.errors.ConnectionTimeout(
-                                "connection timeout expired"
-                            )
-                        fd, wanted = gen.send(ready)
-            except StopIteration as completed:
-                pgconn = completed.value
-            budget.remaining()
-            return cls(pgconn)
-        except BaseException:
-            if pgconn is not None:
-                pgconn.finish()
-            raise
-        finally:
             gen.close()
 
     def wait(self, gen, interval=0.1):

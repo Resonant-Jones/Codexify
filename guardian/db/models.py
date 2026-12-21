@@ -1707,6 +1707,12 @@ class ChatCompletionAttempt(Base):
     )
 
     __table_args__ = (
+        Index(
+            "ix_chat_completion_attempts_recall_witness",
+            "completed_message_id",
+            postgresql_where=text("completed_message_id IS NOT NULL"),
+            sqlite_where=text("completed_message_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "terminal_event_type IS NULL OR terminal_event_type IN "
             "('task.failed', 'task.cancelled')",
