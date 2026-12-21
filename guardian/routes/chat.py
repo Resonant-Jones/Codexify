@@ -159,7 +159,7 @@ from guardian.slash_commands import (
     SlashCommandRetrievalHint,
     search_slash_commands,
 )
-from guardian.tasks.types import ChatCompletionTask, StructuredDocumentSelection
+from guardian.tasks.types import ChatCompletionTask
 from guardian.utils.log_safety import install_safe_logging
 from guardian.voice.audio_assets import list_message_audio_assets
 
@@ -669,12 +669,6 @@ class ThreadMoveRequest(BaseModel):
         return value
 
 
-class StructuredDocumentRequest(BaseModel, extra="forbid"):
-    document_id: str = Field(
-        strict=True, pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
-    )
-
-
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -685,7 +679,6 @@ class ChatCompletionRequest(BaseModel):
     thinking_effort: (
         Literal["default", "low", "medium", "high", "xhigh", "max"] | None
     ) = None
-    structured_document: StructuredDocumentRequest | None = None
     expected_message_id: int | None = Field(default=None, strict=True, gt=0)
     system_override: Optional[str] = None
     preferred_name: Optional[str] = None
@@ -2989,9 +2982,7 @@ async def chat_complete(
 
     account_id = _request_account_id(request_user_scope)
     has_receipt = body.expected_message_id is not None
-    if (
-        body.thinking_effort is not None or body.structured_document is not None
-    ) and not has_receipt:
+    if body.thinking_effort is not None and not has_receipt:
         raise _stale_authored_turn()
     latest_turn = chatlog_db.resolve_authored_chat_turn(
         thread_id, user_id=account_id, message_id=body.expected_message_id
@@ -3123,57 +3114,11 @@ async def chat_complete(
     internal_depth_mode = map_internal_depth_mode(
         requested_depth_raw, effective_depth_mode
     )
-    selection = None
-    if body.structured_document is not None:
-        from guardian.services import structured_content_retrieval as structured
-
-        profile = (
-            getattr(request.app.state, "supported_profile_manifest", None)
-            if request
-            else None
-        )
-        if not profile or not profile.structured_qualification:
-            raise HTTPException(status_code=403, detail=structured.EXCLUDED)
-        if not request_user_scope.account_id:
-            raise HTTPException(status_code=403, detail=structured.UNAVAILABLE)
-        # The legacy normalizer maps even unknown modes to Project. Never use
-        # that compatibility default to widen a selected request.
-        try:
-            structured.require_policy(
-                provider, (body.source_mode or source_mode).strip().lower()
-            )
-            structured.require_policy(provider, source_mode)
-            with chatlog_db._sa_session() as session:
-                snapshot_id = structured.eligible_snapshot(
-                    session,
-                    account_id,
-                    thread_project_id,
-                    thread_id,
-                    body.structured_document.document_id,
-                )
-        except structured.SelectionError as exc:
-            raise HTTPException(
-                status_code=403 if str(exc) == structured.EXCLUDED else 404,
-                detail=str(exc),
-            ) from None
-        selection = StructuredDocumentSelection(
-            document_id=body.structured_document.document_id,
-            snapshot_id=snapshot_id,
-            project_id=thread_project_id,
-            request_id=root_request_id,
-            message_id=latest_turn["id"],
-        )
-
-    # Selected requests use only the worker's live, budgeted document lane.
-    doc_context_override = (
-        None
-        if selection
-        else await _build_doc_context_override(
-            thread_id=thread_id,
-            depth_mode=internal_depth_mode,
-            project_id=thread_project_id,
-            user_id=account_id,
-        )
+    doc_context_override = await _build_doc_context_override(
+        thread_id=thread_id,
+        depth_mode=internal_depth_mode,
+        project_id=thread_project_id,
+        user_id=account_id,
     )
     merged_system_override = user_system_override
     if doc_context_override:
@@ -3209,7 +3154,6 @@ async def chat_complete(
         request_id=root_request_id,
         user_id=account_id,
         thread_id=thread_id,
-        structured_document=selection,
         latest_turn_message_id=latest_turn["id"],
         latest_turn_messages=_detect_structured_latest_turn(latest_turn),
         provider=provider,

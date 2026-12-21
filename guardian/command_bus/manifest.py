@@ -20,10 +20,8 @@ from guardian.native_tools.command_specs import build_native_command_specs
 _HTTP_METHODS = {"get", "head", "post", "put", "patch", "delete", "options"}
 
 
-def build_manifest(
-    app: FastAPI, *, include_trusted_worker_commands: bool = False
-) -> ManifestResponse:
-    schema = app.openapi() if app is not None else {"components": {}, "paths": {}}
+def build_manifest(app: FastAPI) -> ManifestResponse:
+    schema = app.openapi()
     components = schema.get("components", {})
     paths = schema.get("paths", {})
 
@@ -64,12 +62,6 @@ def build_manifest(
 
     commands.extend(build_guardian_bridge_command_specs())
     commands.extend(build_native_command_specs())
-    if include_trusted_worker_commands:
-        from guardian.command_bus.trusted_worker_structured_import import (
-            build_command_specs,
-        )
-
-        commands.extend(build_command_specs())
     _validate_command_collisions(commands)
 
     generated_at = datetime.now(tz=timezone.utc).isoformat()
@@ -81,11 +73,9 @@ def build_manifest(
 
 
 def build_command_index(
-    app: FastAPI, *, include_trusted_worker_commands: bool = False
+    app: FastAPI,
 ) -> tuple[dict[str, CommandSpec], ManifestResponse]:
-    manifest = build_manifest(
-        app, include_trusted_worker_commands=include_trusted_worker_commands
-    )
+    manifest = build_manifest(app)
     index: dict[str, CommandSpec] = {}
     for command in manifest.commands:
         _register_command(index, command)
@@ -98,7 +88,9 @@ def _validate_command_collisions(commands: list[CommandSpec]) -> None:
         _register_command(index, command)
 
 
-def _register_command(index: dict[str, CommandSpec], command: CommandSpec) -> None:
+def _register_command(
+    index: dict[str, CommandSpec], command: CommandSpec
+) -> None:
     keys = [command.command_id, *command.aliases]
     normalized_keys = [str(key).strip() for key in keys]
     if any(not key for key in normalized_keys):
@@ -129,7 +121,8 @@ def _build_command_spec(
 ) -> CommandSpec:
     operation_id = operation.get("operationId")
     unique_operation_id = (
-        isinstance(operation_id, str) and operation_id_counts.get(operation_id, 0) == 1
+        isinstance(operation_id, str)
+        and operation_id_counts.get(operation_id, 0) == 1
     )
 
     route_fallback_id = f"route::{method}::{path_template}"
@@ -145,7 +138,9 @@ def _build_command_spec(
     idempotency = "safe" if effect == "read" else "unsafe"
     approval_mode = "none" if effect == "read" else "blocked_phase1"
 
-    input_schema = _build_input_schema(operation=operation, components=components)
+    input_schema = _build_input_schema(
+        operation=operation, components=components
+    )
     return CommandSpec(
         command_id=command_id,
         aliases=aliases,
@@ -247,9 +242,15 @@ def _resolve_schema(schema: Any, components: dict[str, Any]) -> Any:
     if "items" in resolved:
         resolved["items"] = _resolve_schema(resolved["items"], components)
     if "allOf" in resolved and isinstance(resolved["allOf"], list):
-        resolved["allOf"] = [_resolve_schema(v, components) for v in resolved["allOf"]]
+        resolved["allOf"] = [
+            _resolve_schema(v, components) for v in resolved["allOf"]
+        ]
     if "oneOf" in resolved and isinstance(resolved["oneOf"], list):
-        resolved["oneOf"] = [_resolve_schema(v, components) for v in resolved["oneOf"]]
+        resolved["oneOf"] = [
+            _resolve_schema(v, components) for v in resolved["oneOf"]
+        ]
     if "anyOf" in resolved and isinstance(resolved["anyOf"], list):
-        resolved["anyOf"] = [_resolve_schema(v, components) for v in resolved["anyOf"]]
+        resolved["anyOf"] = [
+            _resolve_schema(v, components) for v in resolved["anyOf"]
+        ]
     return resolved

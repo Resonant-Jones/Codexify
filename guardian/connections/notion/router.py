@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from guardian.connections.credential_routes import CredentialSetupRoute
@@ -164,16 +164,11 @@ def _valid_object_id(object_id: str) -> str:
 
 @operations_router.get("/search", operation_id="notion_content_search")
 def notion_content_search(
-    request: Request,
-    for_import: bool = False,
     query: str = Query(min_length=1, max_length=500),
     cursor: str | None = Query(default=None, max_length=1024),
     limit: int = Query(default=25, ge=1, le=50),
     user_id: str = Depends(get_request_user_id),
 ) -> dict[str, Any]:
-    profile = getattr(request.app.state, "supported_profile_manifest", None)
-    if for_import != bool(profile and profile.structured_qualification):
-        raise HTTPException(404, detail="Search mode unavailable")
     query = query.strip()
     if not query:
         raise HTTPException(
@@ -181,19 +176,9 @@ def notion_content_search(
         )
     db = _get_db()
     try:
-        if for_import:
-            from guardian.services.structured_content_ingestion import (
-                discover_import_roots,
-            )
-
-            return discover_import_roots(request, db, query, cursor, limit)
         return _configured_client(db, user_id).search(
             query=query, cursor=cursor, limit=limit
         )
-    except PermissionError as exc:
-        raise HTTPException(403, detail="Connection unavailable") from exc
-    except credentials.AcquisitionRefreshPending as exc:
-        raise HTTPException(503, detail="Connection refresh pending") from exc
     except NotionNotConfiguredError as exc:
         raise HTTPException(status_code=409, detail={"error": exc.error_code}) from exc
     except NotionError as exc:
@@ -202,15 +187,9 @@ def notion_content_search(
 
 @operations_router.get("/read/{object_id}", operation_id="notion_content_read")
 def notion_content_read(
-    request: Request,
     object_id: str,
     user_id: str = Depends(get_request_user_id),
 ) -> dict[str, Any]:
-    # The worker revalidates this mounted operation before dispatch.
-    # Q5A delegates acquisition only through an admitted job.
-    profile = getattr(request.app.state, "supported_profile_manifest", None)
-    if profile and profile.structured_qualification:
-        raise HTTPException(404, detail="Direct page reading unavailable")
     object_id = _valid_object_id(object_id)
     db = _get_db()
     try:

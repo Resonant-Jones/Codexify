@@ -1229,7 +1229,6 @@ class ContextBroker:
         n_messages: int = 6,
         k_semantic: int = 4,
         k_memory: int = 5,
-        structured_document=None,
         k_project_docs: int = 4,
         k_thread_docs: int = 4,
         doc_excerpt_chars: int = 420,
@@ -1615,33 +1614,6 @@ class ContextBroker:
             context["semantic"] = []
             context["obsidian"] = []
 
-        selected = None
-        if structured_document is not None:
-            from guardian.services import structured_content_retrieval as structured
-
-            if (
-                not allow_project_docs
-                or normalized_source_mode
-                not in (SOURCE_MODE_PROJECT, SOURCE_MODE_WORKSPACE)
-                or normalized_depth not in ("normal", "deep", "diagnostic")
-                or k_project_docs <= 0
-            ):
-                raise structured.SelectionError(structured.EXCLUDED)
-            provider = self._resolve_session_provider()
-            if not provider:
-                raise structured.SelectionError(structured.UNAVAILABLE)
-            with provider() as session:
-                selected = structured.selected_record(
-                    session,
-                    structured_document,
-                    owner=resolved_user_id,
-                    project_id=resolved_project_id,
-                    thread_id=thread_id,
-                    query=query,
-                    budget=doc_excerpt_chars,
-                )
-
-        remaining_slots = k_project_docs - int(selected is not None)
         context["docs"] = {"project": [], "thread": [], "global": []}
         if not conversation_only and normalized_depth in (
             "normal",
@@ -1653,7 +1625,7 @@ class ContextBroker:
                     thread_id=thread_id,
                     project_id=resolved_project_id,
                     user_id=resolved_user_id,
-                    k_project_docs=remaining_slots,
+                    k_project_docs=k_project_docs,
                     k_thread_docs=k_thread_docs,
                     doc_excerpt_chars=doc_excerpt_chars,
                     include_project_docs=allow_project_docs,
@@ -1661,41 +1633,12 @@ class ContextBroker:
                     retrieval_policy=effective_context_policy,
                 )
                 context["docs"] = scoped_docs
-                if allow_project_docs and resolved_project_id and remaining_slots > 0:
-                    from guardian.services.structured_content_retrieval import ranked
-
-                    provider = self._resolve_session_provider()
-                    if provider and self.vector is not None:
-                        with provider() as session:
-                            passages = ranked(
-                                session,
-                                self.vector,
-                                owner=resolved_user_id,
-                                project_id=resolved_project_id,
-                                thread_id=thread_id,
-                                query=query,
-                                limit=remaining_slots,
-                                budget=doc_excerpt_chars,
-                                minimum_score=_LOW_CONFIDENCE_SCORE_THRESHOLD,
-                            )
-                        if passages:
-                            ordinary = scoped_docs.get("project", [])
-                            scoped_docs["project"] = (passages + ordinary)[
-                                :remaining_slots
-                            ]
             except AcceptedChatTaskDeadlineExceeded:
                 raise
             except Exception as e:
                 logger.warning(
                     "[ContextBroker] Failed to fetch scoped documents: %s", e
                 )
-
-        if selected is not None:
-            project_docs = context["docs"].get("project", [])
-            context["docs"]["project"] = [
-                selected,
-                *(item for item in project_docs if item.get("id") != selected["id"]),
-            ][:k_project_docs]
 
         personal_facts_trace: Dict[str, Any] = {
             "attempted": False,
@@ -2303,13 +2246,8 @@ class ContextBroker:
 
     @staticmethod
     def _uploaded_document_row_is_ready(row: Any) -> bool:
-        from guardian.services.structured_content_store import MIME as STRUCTURED_MIME
-
-        # Structured hits require live Project links and a verified passage.
-        # Never expose their raw index text via thread/semantic fallbacks.
         return (
-            getattr(row, "mime_type", None) != STRUCTURED_MIME
-            and str(getattr(row, "embedding_status", "") or "").strip().lower()
+            str(getattr(row, "embedding_status", "") or "").strip().lower()
             == EmbeddingLifecycleStatus.READY.value
         )
 
@@ -2421,7 +2359,7 @@ class ContextBroker:
             for item in result:
                 if not isinstance(item, dict):
                     continue
-                metadata_value = item.get("metadata") or item.get("meta")
+                metadata_value = item.get("metadata")
                 metadata = (
                     dict(metadata_value)
                     if isinstance(metadata_value, dict)
@@ -2439,8 +2377,6 @@ class ContextBroker:
                     )
                     or ""
                 ).strip()
-                if "structured_path" in metadata:
-                    continue
                 if doc_id and not _document_is_ready(doc_id, item_user_id):
                     continue
                 if item_user_id == normalized_user_id:
@@ -3640,20 +3576,8 @@ class ContextBroker:
         if project_id is None or k_docs <= 0:
             return []
 
-        from guardian.services.structured_content_store import MIME
-
-        # Structured documents use the same Project budget after ranking.
-        # Do not let them crowd ordinary excerpts out of the candidate window.
         links = (
             session.query(project_link_model)
-            .filter(
-                ~session.query(uploaded_model)
-                .filter(
-                    uploaded_model.id == project_link_model.document_id,
-                    uploaded_model.mime_type == MIME,
-                )
-                .exists()
-            )
             .filter(project_link_model.project_id == project_id)
             .filter(project_link_model.is_enabled.is_(True))
             .order_by(project_link_model.attached_at.desc())

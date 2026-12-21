@@ -295,14 +295,14 @@ def core_health_ready(health, chat):
 
 
 def core_services_running(compose):
-    output = run(compose + ['ps', '--format', 'json', 'db', 'redis', 'chroma', 'backend', 'worker-chat', 'worker-document-embed', 'frontend'])
+    output = run(compose + ['ps', '--format', 'json', 'db', 'redis', 'backend', 'worker-chat', 'worker-document-embed', 'frontend'])
     try:
         rows = json.loads(output) if output.lstrip().startswith('[') else [json.loads(line) for line in output.splitlines() if line.strip()]
     except ValueError:
         return False
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
-    required = {'db', 'redis', 'chroma', 'backend', 'worker-chat', 'worker-document-embed', 'frontend'}
+    required = {'db', 'redis', 'backend', 'worker-chat', 'worker-document-embed', 'frontend'}
     running = {row.get('Service') for row in rows if row.get('State') == 'running' and row.get('Health') not in {'unhealthy', 'starting'}}
     return required <= running
 
@@ -333,11 +333,11 @@ def main():
     compose = [docker, 'compose', '--project-name', args.project_name, '--env-file', str(env_path), '-f', str(root / 'docker-compose.yml')]
     run(compose + ['config', '--quiet'])
     emit(Workflow.DOWNLOADING, 'Acquiring required application images and dependencies. Inference runtimes and models are deferred.')
-    run(compose + ['pull', '--policy', 'missing', 'db', 'redis', 'chroma', 'frontend'], retry=True, failure_action=Action.NETWORK_UNAVAILABLE)
+    run(compose + ['pull', '--policy', 'missing', 'db', 'redis', 'frontend'], retry=True, failure_action=Action.NETWORK_UNAVAILABLE)
     # The backend image is shared by the existing migration and worker services.
     run(compose + ['build', 'backend'], retry=True, failure_action=Action.NETWORK_UNAVAILABLE)
     emit(Workflow.STARTING, 'Starting database and queue infrastructure.')
-    run(compose + ['up', '-d', '--wait', '--wait-timeout', str(int(args.timeout)), 'db', 'redis', 'chroma'])
+    run(compose + ['up', '-d', '--wait', '--wait-timeout', str(int(args.timeout)), 'db', 'redis'])
     emit(Workflow.MIGRATING, 'Running the existing database migration path.')
     run(compose + ['run', '--rm', '--no-deps', 'migrator'])
     emit(Workflow.STARTING, 'Starting existing core services. Model preparation remains deferred.')

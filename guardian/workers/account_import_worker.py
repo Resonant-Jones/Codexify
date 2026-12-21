@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import os
@@ -27,20 +26,6 @@ from backend.rag.openai_export_adapter import (
 from backend.rag.openai_export_conversation_import import (
     import_openai_export_conversations,
 )
-from guardian.command_bus.contracts import (
-    ActorSpec,
-    InvokeArguments,
-    InvokePermissionProfile,
-    InvokeRequest,
-)
-from guardian.command_bus.invoke import execute_invoke
-from guardian.command_bus.store import CommandBusStore
-from guardian.command_bus.trusted_worker_structured_import import (
-    COMMAND_ID as STRUCTURED_IMPORT_COMMAND_ID,
-)
-from guardian.command_bus.trusted_worker_structured_import import (
-    StructuredImportWorkerContext,
-)
 from guardian.config.db_defaults import DEFAULT_PG_DSN
 from guardian.core import event_bus
 from guardian.core.chatlog_postgres import PostgresChatLogDB
@@ -61,10 +46,6 @@ from guardian.services.openai_account_import import (
     AccountImportLimits,
     OpenAIAccountImportService,
     normalize_import_relative_path,
-)
-from guardian.services.structured_content_ingestion import (
-    AcquiredContent,
-    begin_notion_structured_import_attempt,
 )
 
 logger = logging.getLogger(__name__)
@@ -268,41 +249,7 @@ def process_account_import_task(
         return False
 
     service = service or _get_service()
-    structured_attempt = None
-    structured_owner = None
     try:
-        # Queue fields locate the accepted job only. For structured content,
-        # Guardian resolves the owner, selection and attempt from the durable
-        # job before dispatch; the queue's user_id is not authority.
-        service_db = getattr(service, "db", None)
-        if service_db is not None:
-            with service_db.get_session() as session:
-                from guardian.db.models import OpenAIAccountImportJob
-
-                queued_job = (
-                    session.query(OpenAIAccountImportJob)
-                    .filter_by(id=job_id)
-                    .one_or_none()
-                )
-                source_system = str(queued_job.source_system) if queued_job else ""
-                structured_owner = (
-                    str(queued_job.user_id)
-                    if queued_job is not None and source_system == "notion"
-                    else None
-                )
-            if source_system == "notion":
-                attempt = begin_notion_structured_import_attempt(service_db, job_id)
-                structured_attempt = attempt
-                captured = dispatch_structured_import_acquisition(
-                    db=service_db,
-                    job_id=attempt["job_id"],
-                    owner=attempt["user_id"],
-                    attempt_generation=attempt["attempt_generation"],
-                    project_id=attempt["project_id"],
-                    publish=True,
-                )
-                return captured is not None
-
         snapshot = service.mark_running(job_id=job_id, user_id=user_id)
         if snapshot["status"] in {"completed", "completed_with_warnings"}:
             return True
@@ -720,109 +667,18 @@ def process_account_import_task(
             else "account_import_worker_failed"
         )
         try:
-            if structured_attempt is not None:
-                service.fail_structured_import_attempt(
-                    job_id=structured_attempt["job_id"],
-                    user_id=structured_attempt["user_id"],
-                    attempt_generation=structured_attempt["attempt_generation"],
-                    code=code,
-                    message=str(exc) or exc.__class__.__name__,
-                )
-            else:
-                service.fail_job(
-                    job_id=job_id,
-                    user_id=structured_owner or user_id,
-                    code=code,
-                    message=str(exc) or exc.__class__.__name__,
-                )
+            service.fail_job(
+                job_id=job_id,
+                user_id=user_id,
+                code=code,
+                message=str(exc) or exc.__class__.__name__,
+            )
         except Exception:
             logger.exception(
                 "[account-import] failed to persist terminal failure job_id=%s",
                 job_id,
             )
         return False
-
-
-def dispatch_structured_import_acquisition(
-    *,
-    db: Any,
-    job_id: str,
-    owner: str,
-    attempt_generation: int,
-    project_id: int,
-    app: Any = None,
-    publish: bool = False,
-) -> AcquiredContent:
-    """Use the Command Bus for one already claimed structured-import attempt."""
-    if app is None:
-        from guardian.guardian_api import app as guardian_app
-
-        app = guardian_app
-    context = StructuredImportWorkerContext(
-        db=db,
-        app=app,
-        job_id=str(job_id),
-        attempt_generation=attempt_generation,
-        stage_for_publication=publish,
-    )
-    payload = InvokeRequest(
-        invoke_version="1.0",
-        command_id=STRUCTURED_IMPORT_COMMAND_ID,
-        actor=ActorSpec(kind="system", id=str(owner)),
-        arguments=InvokeArguments(
-            body={
-                "job_id": str(job_id),
-                "attempt_generation": attempt_generation,
-            }
-        ),
-        idempotency_key=f"structured-import:{job_id}:{attempt_generation}",
-        permission_profile=InvokePermissionProfile(
-            profile_id="structured-import-worker",
-            actor_id=str(owner),
-            subject_id=str(owner),
-            task_id=str(job_id),
-            allowed_command_ids=(STRUCTURED_IMPORT_COMMAND_ID,),
-            network_allowed=True,
-            connector_allowed=True,
-            request_task_id=str(job_id),
-            request_project_id=str(project_id),
-            request_command_class="read",
-            uses_network=True,
-            uses_connector=True,
-        ),
-    )
-    result = asyncio.run(
-        execute_invoke(
-            payload=payload,
-            auth_subject=str(owner),
-            inbound_headers={},
-            store=CommandBusStore(db=db),
-            app=app,
-            execution_lane="tools",
-            allow_write_execution=False,
-            trusted_worker_context=context,
-        )
-    )
-    if result.get("status") != "completed" or context.acquired is None:
-        raise PermissionError("Structured import acquisition was not authorized")
-    if publish:
-        from guardian.core.storage import (
-            create_import_staging_storage_from_env,
-            create_storage_from_env,
-        )
-        from guardian.services.structured_content_store import (
-            publish_staged_worker_import,
-        )
-
-        publish_staged_worker_import(
-            db=db,
-            job_id=str(job_id),
-            attempt_generation=attempt_generation,
-            app=app,
-            stage_storage=create_import_staging_storage_from_env(),
-            storage=create_storage_from_env(),
-        )
-    return context.acquired
 
 
 def run_forever() -> None:

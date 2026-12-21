@@ -5,28 +5,6 @@ from __future__ import annotations
 from enum import Enum
 
 
-class AttachmentCustodyState(str, Enum):
-    OUTSTANDING = "outstanding"
-    VERIFIED = "verified"
-    UNAVAILABLE = "unavailable"
-    POLICY_EXCLUDED = "policy_excluded"
-    FAILED = "failed"
-
-
-class AttachmentCustodyReason(str, Enum):
-    EXTERNAL = "external_source"
-    ORIGIN = "unqualified_origin"
-    SOURCE = "source_unavailable"
-    CONTINUITY = "source_continuity_unverified"
-    DENIED = "provider_denied"
-    THROTTLED = "provider_throttled"
-    TRANSPORT = "transfer_failed"
-    INTEGRITY = "integrity_failed"
-    MEDIA = "unsupported_media"
-    LIMIT = "budget_exhausted"
-    STORAGE = "storage_failed"
-
-
 class AcceptanceStatus(str, Enum):
     ACCEPTED = "accepted"
     ACCEPTED_DEGRADED = "accepted_degraded"
@@ -960,8 +938,6 @@ CONNECTION_CAPABILITIES: frozenset[str] = frozenset(
 )
 
 __all__ = [
-    "AttachmentCustodyState",
-    "AttachmentCustodyReason",
     "AcceptanceStatus",
     "GuardianDelegationInteractionMode",
     "GuardianDelegationApprovalMode",

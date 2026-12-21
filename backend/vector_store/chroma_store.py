@@ -106,10 +106,6 @@ class ChromaVectorStore(VectorStore):
 
 def _default_client() -> ClientAPI:
     persist_directory = os.getenv("CHROMA_PERSIST_DIRECTORY")
-    if "CODEXIFY_CHROMA_HOST" in os.environ:
-        from backend.rag.embedder import _create_chroma_client
-
-        return _create_chroma_client(persist_directory or "./.chroma")
     if persist_directory:
         return chromadb.PersistentClient(
             path=persist_directory,

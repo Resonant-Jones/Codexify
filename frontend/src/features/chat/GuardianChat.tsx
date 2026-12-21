@@ -135,7 +135,6 @@ import {
   forwardLegacyDocumentOpenToWorkspace,
   LEGACY_DOCUMENT_OPEN_EVENT,
 } from "@/features/workspace/state/useWorkspaceState";
-import { documentAccess, type QuestionSelection } from "@/features/workspace/structuredDocument";
 import {
   loadDocumentContentById,
   serializeDocumentContextMessage,
@@ -929,24 +928,6 @@ function isTerminalInferencePhase(phase: string): boolean {
   return phase === "completed" || phase === "failed" || phase === "cancelled";
 }
 
-const unconfirmedEvidence =
-  "Guardian could not confirm use of the document. Check the conversation before retrying.";
-
-function questionFailure(error: unknown) {
-  switch (error) {
-    case "Insufficient relevant selected evidence within the document budget.":
-      return "No relevant passage fit the document limit. Try a specific field or phrase.";
-    case "Selected structured evidence lost during final revalidation.":
-      return "The selected evidence changed or became unavailable before delivery.";
-    case "Selected structured document excluded by current policy.":
-      return "Current source or provider policy excludes this document.";
-    case "Selected structured document unavailable or ineligible.":
-      return "The document or its Guardian access is unavailable.";
-    default:
-      return undefined;
-  }
-}
-
 function documentTileScopeKey(tabId: TabId | null | undefined): string {
   return tabId ? String(tabId) : "global";
 }
@@ -980,8 +961,6 @@ export function GuardianChat({
   userProfession = "",
   prefill,
   onPrefillConsumed,
-  question,
-  onReturnToDocument,
   pendingDocumentTiles,
   onPendingDocumentTilesConsumed,
   onWorkspaceToggle: _onWorkspaceToggle,
@@ -1025,8 +1004,6 @@ export function GuardianChat({
   userProfession?: string;
   prefill?: string;
   onPrefillConsumed?: () => void;
-  question?: QuestionSelection;
-  onReturnToDocument?: () => void;
   pendingDocumentTiles?: DocumentContextTile[];
   onPendingDocumentTilesConsumed?: () => void;
   onWorkspaceToggle?: () => void;
@@ -1123,17 +1100,6 @@ export function GuardianChat({
   const onTaskCancelled = useCallback((threadId: number, taskId: string) => {
     onTaskCancelledRef.current?.(threadId, taskId);
   }, []);
-  const [questionNotice, setQuestionNotice] = useState<string>();
-  const questionAttempt = useRef<string | null>(null);
-  const submittingQuestion = useRef(false);
-  const mountedQuestionOwner = useRef(false);
-  useLayoutEffect(() => {
-    mountedQuestionOwner.current = true;
-    return () => {
-      mountedQuestionOwner.current = false;
-    };
-  }, []);
-  const liveQuestion = useRef<QuestionSelection | undefined>(undefined);
   const inferenceRequest = useInferenceRequestState({ onTaskCancelled });
   const {
     providers: catalogProviders,
@@ -1520,8 +1486,6 @@ export function GuardianChat({
   const effortRoute = useMemo(() => ({ key: effortRouteKey }), [effortRouteKey]);
   const currentEffortRoute = useRef(effortRoute);
   useLayoutEffect(() => { currentEffortRoute.current = effortRoute; }, [effortRoute]);
-  const currentSourceMode = useRef(sourceMode);
-  useLayoutEffect(() => { currentSourceMode.current = sourceMode; }, [sourceMode]);
   const effortScope = JSON.stringify([activeThread.id, effortRouteKey]);
   const [effortSelection, setEffortSelection] = useState({ scope: effortScope, level: "default" });
   const consumedEffort = useRef<typeof effortSelection | null>(null);
@@ -2018,10 +1982,9 @@ export function GuardianChat({
     options: CompletionRequestOptions = {},
     thinkingEffort?: string,
     messageId?: number | void,
-    target?: QuestionSelection,
   ): Promise<CompletionOutcome> => {
     const selection = resolveCompletionSelection(options);
-    if ((target || thinkingEffort !== undefined) && (currentEffortRoute.current !== effortRoute ||
+    if (thinkingEffort !== undefined && (currentEffortRoute.current !== effortRoute ||
         typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0)) {
       inferenceRequest.markFailed("Could not confirm the authored turn and model. Review the chat and retry.");
       return "failed";
@@ -2046,7 +2009,6 @@ export function GuardianChat({
         contextDirectives,
       }),
       ...(thinkingEffort !== undefined ? { thinking_effort: thinkingEffort, expected_message_id: messageId } : {}),
-      ...(target && { expected_message_id: messageId, structured_document: { document_id: target.id } }),
       source_mode: completionSourceMode,
       ...(completionSlashIntent ? { slashIntent: completionSlashIntent } : {}),
     };
@@ -2055,9 +2017,6 @@ export function GuardianChat({
     startCompletion(tid, provisionalTaskId);
     try {
       const response = await api.post(buildChatCompletePath(tid), payload);
-      // A late admission still belongs to its original durable attempt.
-      // Never subscribe to it using a new conversation or account.
-      if (target && (!mountedQuestionOwner.current || !target.current())) return "ok";
       console.log(`[guardian] Completing with depth=${depth}`);
 
       if (effectiveThreadIdRef.current === tid) {
@@ -2086,42 +2045,7 @@ export function GuardianChat({
       if (taskId) {
         console.debug(`[guardian] Starting completion tracking: task=${taskId}`);
         updateCompletionTaskId(taskId);
-        if (target) {
-          questionAttempt.current = taskId;
-          inferenceRequest.attachTask(taskId, (type, payload) => {
-            if (questionAttempt.current !== taskId || !target.current()) return;
-            questionAttempt.current = null;
-            const provenance = payload.retrieval_provenance as
-              | {
-                  structured_document?: {
-                    document_id?: string;
-                    snapshot_id?: string;
-                    location?: string;
-                    chunk_id?: string;
-                  };
-                }
-              | undefined;
-            const admitted = provenance?.structured_document;
-            if (
-              type === "task.completed" &&
-              payload.latest_turn_message_id === messageId &&
-              admitted?.document_id === target.id &&
-              admitted.snapshot_id &&
-              admitted.chunk_id &&
-              typeof admitted.location === "string"
-            ) {
-              setQuestionNotice("Evidence used · " + target.title + " · " + admitted.location);
-            } else {
-              setQuestionNotice(
-                type === "task.cancelled"
-                  ? "Question cancelled."
-                  : questionFailure(payload.error) ?? unconfirmedEvidence
-              );
-            }
-          });
-        } else {
-          inferenceRequest.attachTask(taskId);
-        }
+        inferenceRequest.attachTask(taskId);
       }
 
       const turnId =
@@ -2147,24 +2071,6 @@ export function GuardianChat({
         detail && typeof detail === "object"
           ? String(detail?.error || detail?.reason || "")
           : String(detail || "");
-      if (target) {
-        const message =
-          statusCode === 409
-            ? "The authored turn changed. Review the conversation."
-            : statusCode === 403
-              ? "Document access or disclosure is restricted."
-              : statusCode === 404
-                ? "The document or its Guardian access is unavailable."
-                : questionFailure(reason) ?? unconfirmedEvidence;
-        if (mountedQuestionOwner.current && target.current()) {
-          setQuestionNotice(message);
-          releaseTurnLease(tid);
-          inferenceRequest.markFailed(message, { detailText: message });
-        } else {
-          setCompletionInFlight(tid, false);
-        }
-        return "failed";
-      }
       if (statusCode === 429) {
         logOnce("complete:turn-lock", 5_000, () => {
           console.warn("[guardian] completion hit turn-lock (429) — waiting for prior turn");
@@ -2269,60 +2175,6 @@ export function GuardianChat({
   }, [numericThreadId]);
 
   const effectiveThreadId = currentThreadId ?? numericThreadId ?? null;
-  const selectedQuestion =
-    question &&
-    question.threadId === effectiveThreadId &&
-    String(question.threadId) === activeThread.id &&
-    activeSessionTabId === question.tabId &&
-    (!workspaceProjectId || Number(workspaceProjectId) === question.projectId) &&
-    (!activeThread.projectId || Number(activeThread.projectId) === question.projectId) &&
-    authCanSend &&
-    question.current()
-      ? question
-      : undefined;
-
-  useLayoutEffect(() => {
-    liveQuestion.current = selectedQuestion;
-    if (question && !selectedQuestion && activeSessionTabId) question.clear();
-    return () => {
-      liveQuestion.current = undefined;
-    };
-  }, [selectedQuestion, question, activeSessionTabId]);
-
-  useLayoutEffect(() => {
-    questionAttempt.current = null;
-    setQuestionNotice(undefined);
-  }, [effectiveThreadId, activeSessionTabId, auth.status, auth.token, workspaceProjectId]);
-
-  useEffect(() => {
-    if (!selectedQuestion) return;
-    const controller = new AbortController();
-    async function check(target: QuestionSelection) {
-      try {
-        const state = await documentAccess(target.id, controller.signal);
-        if (
-          state.enabled &&
-          state.embedding_status === "ready" &&
-          state.project_id === target.projectId
-        )
-          return;
-      } catch {
-        /* An inaccessible document is no longer a usable selection. */
-      }
-      if (!controller.signal.aborted && liveQuestion.current === target && target.current()) {
-        setQuestionNotice("Guardian access is no longer available. The selection was removed.");
-        target.clear();
-      }
-    }
-    const refresh = () => void check(selectedQuestion);
-    window.addEventListener("focus", refresh);
-    refresh();
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", refresh);
-    };
-  }, [selectedQuestion]);
-
   // GuardianChat owns thread mechanics. The shell owns the visual landing mode
   // and passes it here; the fallback keeps isolated component consumers on the
   // existing no-thread presentation contract.
@@ -3863,94 +3715,6 @@ export function GuardianChat({
     text: string,
     options?: ComposerSendOptions
   ) => {
-    if (question) {
-      const target = selectedQuestion;
-      if (!target || submittingQuestion.current)
-        throw new Error("Review the current conversation.");
-      const tid = target.threadId;
-      const mode = resolveCompletionSelection(options);
-      if (mode.providerId !== "local") throw new Error("This document requires a local provider.");
-      if (sourceMode !== "project")
-        throw new Error("Choose Project sources before asking about this document.");
-      if (
-        options?.slashIntent ||
-        options?.executionMode === "coding" ||
-        options?.imageGeneration ||
-        resolveImageGenerationIntent(text) ||
-        options?.threadIdOverride ||
-        activeDocumentTiles.length
-      )
-        throw new Error("Use a plain question or remove the document selection.");
-      if (
-        getRuntimeConfigHydrationState() !== "ready" ||
-        isTurnLocked(tid) ||
-        isCompletionInFlight(tid)
-      )
-        throw new Error("Wait for this conversation to be ready.");
-      const bound = () =>
-        liveQuestion.current === target &&
-        target.current() &&
-        currentEffortRoute.current === effortRoute &&
-        currentSourceMode.current === sourceMode;
-      submittingQuestion.current = true;
-      try {
-        const state = await documentAccess(target.id, new AbortController().signal).catch(
-          () => null
-        );
-        if (!bound()) throw new Error("The conversation changed. Review your question.");
-        if (
-          !state?.enabled ||
-          state.embedding_status !== "ready" ||
-          state.project_id !== target.projectId
-        ) {
-          target.clear();
-          setQuestionNotice("Guardian access is no longer available. The selection was removed.");
-          throw new Error("Document unavailable. Your question was not sent.");
-        }
-        setTurnLockForThread(tid, true);
-        try {
-          if (!(await syncThreadConfigBeforeSend(tid)) || !bound())
-            throw new Error("Conversation settings changed. Review your question.");
-          const receipt = await onSendMessage(text, options);
-          if (!bound()) {
-            if (target.current())
-              setQuestionNotice(
-                "Conversation settings changed. Check the saved message before retrying."
-              );
-            target.clear();
-            return;
-          }
-          if (typeof receipt !== "number" || !Number.isSafeInteger(receipt) || receipt <= 0) {
-            setQuestionNotice(
-              "Could not confirm the authored turn. Check the conversation before retrying."
-            );
-            target.clear();
-            return;
-          }
-          const effort = effortLevels?.length
-            ? consumedEffort.current === effortSelection
-              ? "default"
-              : effortSelection.level
-            : undefined;
-          if (effort && effort !== "default") {
-            consumedEffort.current = effortSelection;
-            setEffortSelection({ scope: effortScope, level: "default" });
-          }
-          setQuestionNotice(undefined);
-          target.clear();
-          void refreshSnapshot(tid, "user-send");
-          startInferenceForThread(tid);
-          await completeThread(tid, options, effort, receipt, target);
-        } finally {
-          if (!isCompletionInFlight(tid)) setTurnLockForThread(tid, false);
-        }
-      } finally {
-        submittingQuestion.current = false;
-      }
-      return;
-    }
-    setQuestionNotice(undefined);
-    questionAttempt.current = null;
     const codingLoopMode = options?.executionMode === "coding";
     const imageIntent = codingLoopMode || text.includes("<!-- cfy-media:")
       ? null : options?.imageGeneration ?? resolveImageGenerationIntent(text);
@@ -4284,15 +4048,11 @@ export function GuardianChat({
     label: depthLabels[mode],
     description: depthDescriptions[mode],
   }));
-  const composerInferenceState = useMemo(() => {
-    const state = inferenceRequest.state;
-    if (numericThreadId == null || state.threadId !== numericThreadId)
-      return createIdleInferenceRequestState();
-    // A selected-evidence refusal happens before generation. The generic
-    // provider hint would incorrectly recommend changing model settings.
-    const refusal = state.phase === "failed" && questionFailure(state.errorText);
-    return refusal ? { ...state, detailText: refusal } : state;
-  }, [numericThreadId, inferenceRequest.state]);
+  const composerInferenceState =
+    numericThreadId != null &&
+    inferenceRequest.state.threadId === numericThreadId
+      ? inferenceRequest.state
+      : createIdleInferenceRequestState();
   const composerInferenceSnapshot = useMemo(
     () => describeInferenceRequestState(composerInferenceState),
     [composerInferenceState]
@@ -4307,10 +4067,6 @@ export function GuardianChat({
     if (effectiveThreadId == null || !inferenceRequest.state.taskId ||
         inferenceRequest.state.threadId !== effectiveThreadId ||
         !isActiveInferencePhase(inferenceRequest.state.phase)) return;
-    if (questionAttempt.current === inferenceRequest.state.taskId) {
-      showToast("Cancel and select the document again to ask with a different mode.");
-      return;
-    }
     onSessionInferenceModeChange?.("no_think");
     const selection = resolveCompletionSelection({
       reasoningMode: "no_think",
@@ -5073,23 +4829,7 @@ export function GuardianChat({
                 reloadSignal={chatReloadVersion}
                 threadId={effectiveThreadId ?? undefined}
               />
-              {onReturnToDocument && (
-                <button
-                  type="button"
-                  className="mx-2 min-h-10 rounded-full border border-[var(--panel-border)] px-3 text-sm hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                  onClick={() => {
-                    // An in-flight authored send owns its selection until
-                    // receipt. Otherwise leave only the independent tab draft.
-                    if (!submittingQuestion.current) selectedQuestion?.clear();
-                    onReturnToDocument();
-                  }}
-                >
-                  ← Return to document
-                </button>
-              )}
-              {questionNotice && <p role="status" className="px-3 py-1 text-sm break-words">{questionNotice}</p>}
               <Composer
-                question={selectedQuestion}
                 slashCommandLibrary={slashCommandLibrary}
                 presentationMode={
                   isLandingPresentation ? "landing" : "conversation"

@@ -15,39 +15,7 @@ x-postgres-env: &postgres_env
   GUARDIAN_DB_DSN: postgresql://${POSTGRES_USER:-codexify}:${POSTGRES_PASSWORD:-codexify}@db:5432/${POSTGRES_DB:-Codexify}
   GUARDIAN_CHATLOG_DSN: postgresql://${POSTGRES_USER:-codexify}:${POSTGRES_PASSWORD:-codexify}@db:5432/${POSTGRES_DB:-Codexify}
 
-x-chroma-client: &chroma_client
-  CODEXIFY_CHROMA_HOST: chroma
-  CODEXIFY_CHROMA_PORT: "8000"
-  NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,backend},chroma"
-  no_proxy: "${no_proxy:-${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,backend}},chroma"
-  CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-  CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-  CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
-
 services:
-  # ADR-067. Only this process opens the derived store.
-  chroma:
-    image: chromadb/chroma:1.0.15
-    command: ["run", "--host", "0.0.0.0", "--path", "/app/.chroma"]
-    restart: unless-stopped
-    environment:
-      ANONYMIZED_TELEMETRY: "FALSE"
-    volumes:
-      - codexify_chroma:/app/.chroma
-    healthcheck:
-      test:
-        - CMD
-        - bash
-        - -ec
-        - >-
-          exec 3<>/dev/tcp/127.0.0.1/8000;
-          printf 'GET /api/v2/heartbeat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
-          read -r status <&3;
-          [[ "$$status" == "HTTP/1.1 200 "* ]]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   db:
     image: postgres:15
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
@@ -202,9 +170,10 @@ services:
       - codexify_cli_home:/home/codexify
       - hf_cache:/root/.cache/huggingface
       - codexify_models:/models
+      - codexify_chroma:/app/.chroma
       - codexify_media:/app/data/media
     environment:
-      <<: [*postgres_env, *chroma_client]
+      <<: *postgres_env
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -229,6 +198,9 @@ services:
       HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
+      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
+      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
+      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       LOCAL_BASE_URL: "${LOCAL_BASE_URL:-http://host.docker.internal:8000}"
       CODEXIFY_LOCAL_VOICE_BASE_URL: "${CODEXIFY_LOCAL_VOICE_BASE_URL:-http://host.docker.internal:8000}"
       LOCAL_API_KEY: "local"
@@ -249,8 +221,6 @@ services:
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_CHAT_MODEL: "${GEMINI_CHAT_MODEL:-gemini-1.5-flash}"
     depends_on:
-      chroma:
-        condition: service_healthy
       db:
         condition: service_healthy
       migrator:
@@ -312,8 +282,6 @@ services:
     image: ${CODEXIFY_IMAGE_REGISTRY:-ghcr.io/resonant-jones}/codexify-runtime:${CODEXIFY_IMAGE_TAG:-local-beta}
     working_dir: /app
     depends_on:
-      chroma:
-        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -322,13 +290,12 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     volumes:
-      - codexify_media:/app/data/media:ro
       - codexify_cli_home:/home/codexify
       - hf_cache:/root/.cache/huggingface
       - codexify_models:/models
+      - codexify_chroma:/app/.chroma
     environment:
-      STORAGE_BASE_PATH: /app/data/media
-      <<: [*postgres_env, *chroma_client]
+      <<: *postgres_env
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -397,8 +364,6 @@ services:
     image: ${CODEXIFY_IMAGE_REGISTRY:-ghcr.io/resonant-jones}/codexify-runtime:${CODEXIFY_IMAGE_TAG:-local-beta}
     working_dir: /app
     depends_on:
-      chroma:
-        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -407,13 +372,12 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     volumes:
-      - codexify_media:/app/data/media:ro
       - codexify_cli_home:/home/codexify
       - hf_cache:/root/.cache/huggingface
       - codexify_models:/models
+      - codexify_chroma:/app/.chroma
     environment:
-      STORAGE_BASE_PATH: /app/data/media
-      <<: [*postgres_env, *chroma_client]
+      <<: *postgres_env
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -437,6 +401,9 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
+      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
+      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
+      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       NEO4J_BOLT_URL: bolt://neo4j:7687
     restart: unless-stopped
     entrypoint: ["/app/runtime/codexify-runtime"]
@@ -446,8 +413,6 @@ services:
     image: ${CODEXIFY_IMAGE_REGISTRY:-ghcr.io/resonant-jones}/codexify-runtime:${CODEXIFY_IMAGE_TAG:-local-beta}
     working_dir: /app
     depends_on:
-      chroma:
-        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -459,8 +424,9 @@ services:
       - codexify_cli_home:/home/codexify
       - hf_cache:/root/.cache/huggingface
       - codexify_models:/models
+      - codexify_chroma:/app/.chroma
     environment:
-      <<: [*postgres_env, *chroma_client]
+      <<: *postgres_env
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -484,6 +450,9 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
+      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
+      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
+      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       NEO4J_BOLT_URL: bolt://neo4j:7687
     restart: unless-stopped
     entrypoint: ["/app/runtime/codexify-runtime"]

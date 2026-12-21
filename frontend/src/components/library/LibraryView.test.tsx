@@ -3,7 +3,6 @@ import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import type { GalleryItem } from "@/components/gallery/GalleryView";
 import LibraryView from "@/components/library/LibraryView";
 import type { LibraryResourceProjection } from "@/components/library/libraryResourceProjection";
-import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 
 const buildProjection = vi.fn();
 const loadNextPage = vi.fn();
@@ -161,34 +160,6 @@ describe("LibraryView", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
-
-  it("opens only a structured upload and preserves the Library origin", async () => {
-    const onOpen = vi.fn();
-    const native = { ...document, mimeType: STRUCTURED_MIME, raw: { mime_type: STRUCTURED_MIME } };
-    buildProjection.mockResolvedValue({
-      ...projection("all"),
-      resources: [
-        native,
-        { ...native, presentationKey: "generated_document:doc-1", sourceFamily: "generated_document" },
-        { ...document, presentationKey: "uploaded_document:ordinary", sourceId: "ordinary" },
-      ],
-    });
-    const { rerender } = render(<LibraryView scope={scope} extColors={extColors} onOpenInSpaces={onOpen} />);
-    const button = await screen.findByRole("button", { name: "Open in Spaces" });
-    const scroller = screen.getByTestId("library-all-surface");
-    scroller.scrollTop = 91;
-    fireEvent.click(button);
-    const origin = { id: "doc-1", filter: "all" as const, scrollTop: 91, fromMenu: false };
-    expect(onOpen).toHaveBeenCalledWith(origin);
-    scroller.scrollTop = 0;
-    const restored = vi.fn();
-    rerender(<LibraryView scope={scope} extColors={extColors} onOpenInSpaces={onOpen}
-      focusOrigin={origin} onFocusReturned={restored} />);
-    expect(button).toHaveFocus();
-    expect(scroller.scrollTop).toBe(91);
-    expect(restored).toHaveBeenCalledOnce();
-    expect(screen.getByTestId("library-filter-all")).toHaveAttribute("aria-selected", "true");
-  });
 
   it("retries a failed initial load in the selected filter without showing a false empty state", async () => {
     const failed = projection("images");

@@ -5,10 +5,9 @@ import io
 import json
 import logging
 import os
-from pathlib import PurePosixPath
 import zipfile
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from guardian.cognition.system_profiles.manifest import (
@@ -29,10 +28,12 @@ from guardian.extensions.tokens import (
 # restore and purge cannot drift into disagreeing about what a tombstone means.
 from guardian.services.account_export import (  # noqa: E402
     EXPORT_KIND,
-    IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS,
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     LIFECYCLE_REVISION_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION,
     OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
+    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION,
     PAYLOAD_FAMILIES,
     PAYLOAD_ORDER,
     PAYLOAD_ORDER_BY_SCHEMA,
@@ -40,7 +41,6 @@ from guardian.services.account_export import (  # noqa: E402
     REVIEW_REVISION_MANIFEST_SCHEMA_VERSION,
     REVISION_MANIFEST_SCHEMA_VERSION,
     STAGED_MANIFEST_SCHEMA_VERSION,
-    STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION,
     STAGED_PAYLOAD_FAMILIES,
     _archive_message_has_imported_origin,
     _archive_message_has_native_origin_claim,
@@ -49,9 +49,6 @@ from guardian.services.account_export import (  # noqa: E402
     _validate_imported_origin_archive,
     _validate_openai_import_archive,
 )
-from guardian.core.media_signing import extract_media_path
-from guardian.core.storage import FileNotFoundError as StorageFileNotFoundError
-from guardian.core.storage import StorageError, create_storage_from_env
 from guardian.services.memory_purge import (  # noqa: E402
     purged_record_fingerprint,
     source_atom_fingerprint,
@@ -124,11 +121,6 @@ RESTORE_ORDER = (
     "persona_profile_bindings",
     *HISTORICAL_RESTORE_ORDER,
 )
-STRUCTURED_CONTENT_RESTORE_ORDER = (
-    "structured_snapshots",
-    "structured_document_mappings",
-    "structured_attachment_custody",
-)
 
 OPENAI_IMPORT_RESTORE_ORDER = (
     *RESTORE_ORDER[:4],
@@ -137,8 +129,7 @@ OPENAI_IMPORT_RESTORE_ORDER = (
     *RESTORE_ORDER[4:],
 )
 RESTORE_METHODS = {
-    family: f"restore_account_export_{family}"
-    for family in (*OPENAI_IMPORT_RESTORE_ORDER, *STRUCTURED_CONTENT_RESTORE_ORDER)
+    family: f"restore_account_export_{family}" for family in OPENAI_IMPORT_RESTORE_ORDER
 }
 
 PAYLOAD_PATHS = {family: path for family, path, _ in PAYLOAD_ORDER}
@@ -239,8 +230,6 @@ def _empty_blob_coverage() -> dict[str, Any]:
 
 
 def _restore_order_for_schema(schema_version: str | None) -> tuple[str, ...]:
-    if schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-        return (*OPENAI_IMPORT_RESTORE_ORDER, *STRUCTURED_CONTENT_RESTORE_ORDER)
     if schema_version in OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS:
         return OPENAI_IMPORT_RESTORE_ORDER
     if schema_version == MANIFEST_SCHEMA_VERSION:
@@ -409,7 +398,6 @@ class ParsedArchive:
     schema_version: str
     export_kind: str
     user_id: str
-    bundled_blobs: dict[str, bytes] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -511,11 +499,9 @@ class AccountRestoreService:
         db: Any,
         *,
         limits: AccountRestoreLimits | None = None,
-        storage: Any | None = None,
     ):
         self.db = db
         self.limits = limits or AccountRestoreLimits.from_env()
-        self.storage = storage
 
     def restore_from_zip(
         self,
@@ -533,130 +519,8 @@ class AccountRestoreService:
                 },
             )
         parsed = self._parse_and_validate_archive(archive_bytes, user_id=user_id)
-        if parsed.schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-            self._restore_archive_binaries(parsed)
         families, counts = self._rehydrate(parsed)
         return self._build_success_report(parsed, families, counts)
-
-    def _restore_archive_binaries(self, parsed: ParsedArchive) -> None:
-        storage = self.storage or create_storage_from_env()
-        rows_by_family = parsed.payload_rows
-        required_assets: set[str] = set()
-        for row in rows_by_family.get("uploaded_documents", []):
-            if str(row.get("src_url") or "").startswith("documents/structured/"):
-                required_assets.add(str(row.get("asset_id") or row.get("id")))
-        for row in rows_by_family.get("structured_attachment_custody", []):
-            if row.get("state") == "verified" and row.get("asset_id"):
-                required_assets.add(str(row["asset_id"]))
-
-        binary_rows = [
-            row
-            for family in (
-                "uploaded_documents",
-                "generated_documents",
-                "uploaded_images",
-                "generated_images",
-                "media_assets",
-            )
-            for row in rows_by_family.get(family, [])
-            if isinstance(row.get("export"), dict)
-        ]
-        bundled_by_asset: dict[str, bytes] = {}
-        restored_keys: dict[str, bytes] = {}
-        for row in binary_rows:
-            blob = row.get("export", {}).get("blob", {})
-            if blob.get("status") != "bundled":
-                continue
-            archive_path = str(blob.get("bundle_path") or "")
-            body = parsed.bundled_blobs.get(archive_path)
-            if body is None:
-                raise self._validation_error(
-                    "binary_payload_missing",
-                    "A bundled archive binary is missing from validated payloads",
-                    manifest=parsed.manifest,
-                    details={"bundle_path": archive_path},
-                )
-            digest = hashlib.sha256(body).hexdigest()
-            if digest != str(blob.get("sha256") or ""):
-                raise self._validation_error(
-                    "binary_integrity_invalid",
-                    "A bundled archive binary does not match its declared digest",
-                    manifest=parsed.manifest,
-                    details={"bundle_path": archive_path},
-                )
-            asset_id = str(blob.get("asset_id") or row.get("asset_id") or "")
-            if asset_id:
-                bundled_by_asset[asset_id] = body
-            locator = str(row.get("src_url") or "").strip()
-            if not locator:
-                prefix = str(row.get("storage_prefix") or "").strip("/")
-                name = str(row.get("system_name") or "").strip("/")
-                locator = f"{prefix}/{name}" if prefix and name else ""
-            if not locator or locator.startswith(("http://", "https://")):
-                continue
-            key = extract_media_path(locator).strip("/")
-            key = key.removeprefix("media/")
-            path = PurePosixPath(key)
-            if not key or path.is_absolute() or ".." in path.parts:
-                raise self._validation_error(
-                    "binary_destination_invalid",
-                    "Archive binary has an unsafe canonical storage locator",
-                    manifest=parsed.manifest,
-                )
-            previous = restored_keys.get(key)
-            if previous is not None:
-                if previous != body:
-                    raise self._validation_error(
-                        "binary_destination_conflict",
-                        "Archive maps different binary content to one storage locator",
-                        manifest=parsed.manifest,
-                    )
-                continue
-            try:
-                try:
-                    existing = storage.download_file(key)
-                except (StorageFileNotFoundError, FileNotFoundError):
-                    existing = None
-                if (
-                    existing is not None
-                    and hashlib.sha256(existing).hexdigest() != digest
-                ):
-                    raise self._validation_error(
-                        "binary_destination_conflict",
-                        "Destination storage already contains different bytes at a canonical locator",
-                        manifest=parsed.manifest,
-                        details={"storage_key": key},
-                    )
-                if existing is None:
-                    storage.upload_file(
-                        body,
-                        key,
-                        str(blob.get("mime_type") or "application/octet-stream"),
-                    )
-                restored_keys[key] = body
-            except AccountRestoreError:
-                raise
-            except (StorageError, OSError) as exc:
-                raise AccountRestoreError(
-                    "Destination binary storage could not persist a verified archive object",
-                    code="binary_restore_failed",
-                    status_code=500,
-                    validated=True,
-                    schema_version=parsed.schema_version,
-                    export_kind=parsed.export_kind,
-                    details={"storage_key": key, "reason": str(exc)},
-                ) from exc
-
-        missing = sorted(
-            asset_id for asset_id in required_assets if asset_id not in bundled_by_asset
-        )
-        if missing:
-            raise self._validation_error(
-                "structured_binary_missing",
-                "Structured content archive is missing required verified binary payloads",
-                manifest=parsed.manifest,
-                details={"asset_ids": missing},
-            )
 
     def _limit_error(
         self,
@@ -1076,7 +940,6 @@ class AccountRestoreService:
                     )
 
                 payload_rows: dict[str, list[dict[str, Any]]] = {}
-                bundled_blobs: dict[str, bytes] = {}
                 validated_integrity_paths: set[str] = set()
                 total_payload_rows = 0
                 for family, path, _reader_name in schema_payload_order:
@@ -1215,13 +1078,11 @@ class AccountRestoreService:
                             manifest=manifest,
                             details={"path": path},
                         )
-                    body, actual_digest, actual_size = self._read_archive_member(
+                    _body, actual_digest, actual_size = self._read_archive_member(
                         archive,
                         info_by_name[path],
                         expanded_bytes_read=expanded_bytes_read,
-                        collect=(
-                            schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
-                        ),
+                        collect=False,
                         manifest=manifest,
                     )
                     expanded_bytes_read += actual_size
@@ -1232,15 +1093,13 @@ class AccountRestoreService:
                         size_bytes=actual_size,
                         expected=expected,
                     )
-                    if body is not None:
-                        bundled_blobs[path] = body
 
                 self._validate_message_origin_claims(
                     manifest=manifest,
                     payload_rows=payload_rows,
                 )
 
-                if schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS:
+                if schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
                     try:
                         _validate_imported_origin_archive(
                             payload_rows, user_id=manifest_user_id
@@ -1290,13 +1149,6 @@ class AccountRestoreService:
                     payload_rows=payload_rows,
                     user_id=manifest_user_id,
                 )
-                if schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-                    self._validate_structured_content_archive(
-                        manifest=manifest,
-                        payload_rows=payload_rows,
-                        user_id=manifest_user_id,
-                        bundled_blobs=bundled_blobs,
-                    )
 
                 return ParsedArchive(
                     manifest=manifest,
@@ -1308,7 +1160,6 @@ class AccountRestoreService:
                     schema_version=schema_version,
                     export_kind=export_kind,
                     user_id=manifest_user_id,
-                    bundled_blobs=bundled_blobs,
                 )
         except zipfile.BadZipFile as exc:
             raise self._validation_error(
@@ -1383,242 +1234,6 @@ class AccountRestoreService:
                     "message_id": row.get("id"),
                 },
             )
-
-    def _validate_structured_content_archive(
-        self,
-        *,
-        manifest: dict[str, Any],
-        payload_rows: dict[str, list[dict[str, Any]]],
-        user_id: str,
-        bundled_blobs: dict[str, bytes],
-    ) -> None:
-        snapshots = self._index_rows(
-            payload_rows.get("structured_snapshots", []), "id", manifest
-        )
-        documents = self._index_rows(
-            payload_rows.get("uploaded_documents", []), "id", manifest
-        )
-        assets = self._index_rows(payload_rows.get("media_assets", []), "id", manifest)
-        projects = self._index_rows(payload_rows.get("projects", []), "id", manifest)
-        for row in snapshots.values():
-            if str(row.get("user_id") or "") != user_id:
-                raise self._validation_error(
-                    "structured_content_owner_invalid",
-                    "Structured snapshot is outside the archive account scope",
-                    manifest=manifest,
-                )
-            receipt = row.get("receipt")
-            if (
-                not isinstance(receipt, dict)
-                or str(receipt.get("account_id") or "") != user_id
-                or receipt.get("project_id") != row.get("project_id")
-                or type(row.get("document_count")) is not int
-                or row.get("document_count", 0) < 1
-            ):
-                raise self._validation_error(
-                    "structured_content_receipt_invalid",
-                    "Structured snapshot receipt does not match its account and Project scope",
-                    manifest=manifest,
-                )
-            if row.get("project_id") not in projects and str(
-                row.get("project_id")
-            ) not in {str(value) for value in projects}:
-                raise self._validation_error(
-                    "structured_content_project_missing",
-                    "Structured snapshot references a missing Project",
-                    manifest=manifest,
-                )
-        mappings = self._index_rows(
-            payload_rows.get("structured_document_mappings", []),
-            "document_id",
-            manifest,
-        )
-        source_keys: set[tuple[str, str, str]] = set()
-        for row in mappings.values():
-            if str(row.get("user_id") or "") != user_id:
-                raise self._validation_error(
-                    "structured_content_owner_invalid",
-                    "Structured mapping is outside the archive account scope",
-                    manifest=manifest,
-                )
-            document_id = str(row.get("document_id") or "")
-            snapshot_id = str(row.get("snapshot_id") or "")
-            if document_id not in documents or snapshot_id not in snapshots:
-                raise self._validation_error(
-                    "structured_content_relationship_invalid",
-                    "Structured mapping has a missing document or snapshot endpoint",
-                    manifest=manifest,
-                    details={"document_id": document_id, "snapshot_id": snapshot_id},
-                )
-            if row.get("project_id") != snapshots[snapshot_id].get("project_id"):
-                raise self._validation_error(
-                    "structured_content_scope_invalid",
-                    "Structured mapping Project does not match its snapshot",
-                    manifest=manifest,
-                )
-            if (
-                str(documents[document_id].get("user_id") or "") != user_id
-                or documents[document_id].get("project_id") != row.get("project_id")
-                or not isinstance(row.get("source_kind"), str)
-                or not row.get("source_kind")
-                or not isinstance(row.get("source_id"), str)
-                or not row.get("source_id")
-            ):
-                raise self._validation_error(
-                    "structured_content_scope_invalid",
-                    "Structured mapping does not match document ownership and Project scope",
-                    manifest=manifest,
-                )
-            source_key = (
-                snapshot_id,
-                str(row.get("source_kind")),
-                str(row.get("source_id")),
-            )
-            if source_key in source_keys:
-                raise self._validation_error(
-                    "structured_content_relationship_invalid",
-                    "Structured mappings contain a duplicate source identity",
-                    manifest=manifest,
-                )
-            source_keys.add(source_key)
-        seen_occurrences: set[tuple[str, str]] = set()
-        for row in payload_rows.get("structured_attachment_custody", []):
-            if str(row.get("user_id") or "") != user_id:
-                raise self._validation_error(
-                    "structured_content_owner_invalid",
-                    "Attachment custody is outside the archive account scope",
-                    manifest=manifest,
-                )
-            document_id = str(row.get("document_id") or "")
-            path_hash = str(row.get("path_hash") or "")
-            occurrence_key = (document_id, path_hash)
-            if (
-                not document_id
-                or not path_hash
-                or occurrence_key in seen_occurrences
-                or not isinstance(row.get("occurrence_path"), list)
-                or not isinstance(row.get("source_evidence"), dict)
-                or not isinstance(row.get("retryable"), bool)
-            ):
-                raise self._validation_error(
-                    "structured_content_occurrence_invalid",
-                    "Attachment custody occurrence identity or evidence is invalid",
-                    manifest=manifest,
-                )
-            seen_occurrences.add(occurrence_key)
-            if document_id not in mappings:
-                raise self._validation_error(
-                    "structured_content_relationship_invalid",
-                    "Attachment custody references a missing structured document",
-                    manifest=manifest,
-                )
-            if row.get("project_id") != mappings[document_id].get(
-                "project_id"
-            ) or row.get("state") not in {
-                "verified",
-                "unavailable",
-                "policy_excluded",
-                "failed",
-            }:
-                raise self._validation_error(
-                    "structured_content_scope_invalid",
-                    "Attachment custody has an invalid scope or outcome token",
-                    manifest=manifest,
-                )
-            asset_id = row.get("asset_id")
-            valid_reasons = {
-                "external_source",
-                "unqualified_origin",
-                "source_unavailable",
-                "source_continuity_unverified",
-                "provider_denied",
-                "provider_throttled",
-                "transfer_failed",
-                "integrity_failed",
-                "unsupported_media",
-                "budget_exhausted",
-                "storage_failed",
-            }
-            custody_valid = (
-                asset_id is not None
-                and row.get("verified_at") is not None
-                and row.get("reason") is None
-                and row.get("retryable") is False
-                if row.get("state") == "verified"
-                else asset_id is None
-                and row.get("verified_at") is None
-                and row.get("reason") in valid_reasons
-            )
-            if not custody_valid:
-                raise self._validation_error(
-                    "structured_content_custody_invalid",
-                    "Attachment custody outcome contradicts its verified-byte evidence",
-                    manifest=manifest,
-                )
-            if asset_id is not None and str(asset_id) not in assets:
-                raise self._validation_error(
-                    "structured_content_relationship_invalid",
-                    "Attachment custody references a missing media asset",
-                    manifest=manifest,
-                )
-            if asset_id is not None and (
-                str(assets[str(asset_id)].get("user_id") or "") != user_id
-                or assets[str(asset_id)].get("project_id") != row.get("project_id")
-            ):
-                raise self._validation_error(
-                    "structured_content_scope_invalid",
-                    "Attachment custody asset does not match its account and Project scope",
-                    manifest=manifest,
-                )
-        mapping_by_doc = mappings
-        media_by_asset = assets
-        for doc_id, document in documents.items():
-            if not str(document.get("src_url") or "").startswith(
-                "documents/structured/"
-            ):
-                continue
-            mapping = mapping_by_doc.get(doc_id)
-            asset_id = str(document.get("asset_id") or "")
-            asset = media_by_asset.get(asset_id)
-            blob = document.get("export", {}).get("blob", {})
-            payload = bundled_blobs.get(str(blob.get("bundle_path") or ""))
-            if (
-                mapping is None
-                or asset is None
-                or payload is None
-                or blob.get("status") != "bundled"
-            ):
-                raise self._validation_error(
-                    "structured_body_missing",
-                    "Structured document body, asset, or source mapping is missing from the archive",
-                    manifest=manifest,
-                    details={"document_id": doc_id},
-                )
-            try:
-                body = json.loads(payload.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise self._validation_error(
-                    "structured_body_invalid",
-                    "Structured document body is not valid UTF-8 JSON",
-                    manifest=manifest,
-                    details={"document_id": doc_id},
-                ) from exc
-            native = body.get("document") if isinstance(body, dict) else None
-            if (
-                not isinstance(body, dict)
-                or body.get("format_version") != 1
-                or body.get("document_id") != doc_id
-                or body.get("snapshot_id") != mapping.get("snapshot_id")
-                or not isinstance(native, dict)
-                or native.get("source_id") != mapping.get("source_id")
-                or native.get("kind") != mapping.get("source_kind")
-            ):
-                raise self._validation_error(
-                    "structured_body_schema_unsupported",
-                    "Structured document body identity or schema is not supported",
-                    manifest=manifest,
-                    details={"document_id": doc_id},
-                )
 
     def _validate_relationships(
         self,
@@ -2744,8 +2359,6 @@ class AccountRestoreService:
             if family
         )
 
-        restore_memory = parsed.schema_version in RESTORE_PLAN_FAMILIES_BY_SCHEMA
-
         def _call_restore(
             method_name: str,
             rows: list[dict[str, Any]],
@@ -2770,14 +2383,6 @@ class AccountRestoreService:
                     ],
                 )
             if conn is None:
-                # Even legacy helpers must not commit unrelated rows before
-                # a memory conflict can roll back the entire restore.
-                if restore_memory:
-                    raise self._v4_connection_required_error(
-                        parsed=parsed,
-                        family_reports=family_reports,
-                        counts=counts,
-                    )
                 result = helper(rows, **kwargs)
             else:
                 result = helper(rows, conn=conn, **kwargs)
@@ -2878,26 +2483,6 @@ class AccountRestoreService:
                 parsed.payload_rows["extension_install_bindings"]
             ),
         }
-        if parsed.schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION:
-            ordered_rows.update(
-                {
-                    "structured_snapshots": sorted(
-                        parsed.payload_rows["structured_snapshots"],
-                        key=lambda row: str(row.get("id") or ""),
-                    ),
-                    "structured_document_mappings": sorted(
-                        parsed.payload_rows["structured_document_mappings"],
-                        key=lambda row: str(row.get("document_id") or ""),
-                    ),
-                    "structured_attachment_custody": sorted(
-                        parsed.payload_rows["structured_attachment_custody"],
-                        key=lambda row: (
-                            str(row.get("document_id") or ""),
-                            str(row.get("path_hash") or ""),
-                        ),
-                    ),
-                }
-            )
         if parsed.schema_version in (
             MANIFEST_SCHEMA_VERSION,
             STAGED_MANIFEST_SCHEMA_VERSION,
@@ -2957,7 +2542,7 @@ class AccountRestoreService:
                         elif openai_import_archive and family == "chat_messages":
                             if (
                                 parsed.schema_version
-                                in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS
+                                == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION
                             ):
                                 rows = [
                                     {
@@ -2983,7 +2568,11 @@ class AccountRestoreService:
                         else:
                             result = _call_restore(RESTORE_METHODS[family], rows, conn)
                         _record_family(family, rows, result)
-                    if restore_memory:
+                    if parsed.schema_version in (
+                        STAGED_MANIFEST_SCHEMA_VERSION,
+                        REVISION_MANIFEST_SCHEMA_VERSION,
+                        *OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
+                    ):
                         self._restore_unified_memory(
                             parsed=parsed,
                             conn=conn,
@@ -3003,6 +2592,15 @@ class AccountRestoreService:
                     else:
                         result = _call_restore(RESTORE_METHODS[family], rows, None)
                     _record_family(family, rows, result)
+                if parsed.schema_version in (
+                    STAGED_MANIFEST_SCHEMA_VERSION,
+                    REVISION_MANIFEST_SCHEMA_VERSION,
+                ):
+                    raise self._v4_connection_required_error(
+                        parsed=parsed,
+                        family_reports=family_reports,
+                        counts=counts,
+                    )
         except AccountRestoreError:
             raise
         except UnifiedMemoryRestoreConflictError as exc:
@@ -3015,9 +2613,10 @@ class AccountRestoreService:
                     "code": getattr(exc, "code", None),
                     "canonical_payload": {
                         family: list(getattr(exc, "details", {}).get(family, []) or [])
-                        for family in RESTORE_PLAN_FAMILIES_BY_SCHEMA[
-                            parsed.schema_version
-                        ]
+                        for family in RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
+                            parsed.schema_version,
+                            REVISION_MEMORY_RESTORE_PLAN_FAMILIES,
+                        )
                     },
                     **(
                         {"details": exc.details}
@@ -3147,7 +2746,8 @@ class AccountRestoreService:
         family_reports: list[FamilyRestoreReport],
         counts: dict[str, int],
     ) -> CanonicalMemoryRestoreResult:
-        """Restore canonical memory families in the open transaction.
+        """Restore the v4 unified-memory canonical payload within the open
+        production transaction.
 
         Reuses the existing UMS-04C-A preflight and UMS-04C-B persistence
         executor. Source-to-target identity maps are identity maps because
@@ -3156,7 +2756,14 @@ class AccountRestoreService:
         message mapping therefore reduces to ``{id: id}`` for every row
         restored in the regular pass above.
         """
-        plan_families = RESTORE_PLAN_FAMILIES_BY_SCHEMA[parsed.schema_version]
+        # UMS-05C9: v5 carries a sixth canonical family, memory_revisions.
+        # v4 keeps exactly the five-family set.
+        plan_families = RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
+            parsed.schema_version, REVISION_MEMORY_RESTORE_PLAN_FAMILIES
+        )
+        canonical_payload: dict[str, list[dict[str, Any]]] = {}
+        for family in plan_families:
+            canonical_payload[family] = list(parsed.payload_rows.get(family, []))
 
         project_map = _build_identity_pk_map(
             parsed.payload_rows.get("projects", []), pk="id"
@@ -3176,10 +2783,7 @@ class AccountRestoreService:
             message_map=message_map,
             schema_version=parsed.schema_version,
         )
-        # Let preflight distinguish missing families from explicitly empty ones.
-        plan = preflight.plan(parsed.payload_rows)
-        # Destination erasure applies even to plans predating archived tombstones.
-        _reject_suppressed_replay(conn, plan)
+        plan = preflight.plan(canonical_payload)
         executor = CanonicalMemoryRestoreExecutor(plan)
         result = executor.execute(conn)
 
@@ -3187,7 +2791,7 @@ class AccountRestoreService:
             imported, skipped, failed, unresolved = _canonical_family_counts(
                 family, result
             )
-            payload_rows = len(parsed.payload_rows[family])
+            payload_rows = len(canonical_payload.get(family, []))
             if failed:
                 status = "failed"
             elif payload_rows == 0:
@@ -3250,24 +2854,11 @@ class AccountRestoreService:
         families: list[dict[str, Any]],
         counts: dict[str, int],
     ) -> dict[str, Any]:
-        structured_archive = (
-            parsed.schema_version == STRUCTURED_CONTENT_MANIFEST_SCHEMA_VERSION
-        )
-        notes = (
-            [
-                "Structured content and verified bundled binaries were restored through the canonical account archive.",
-                "Historical import evidence was restored as descriptive data; no import execution authority was restored.",
-            ]
-            if structured_archive
-            else [
-                "Metadata restore only; blob restoration is not implemented for this archive schema.",
-                "Bundled blob files were validated against manifest digests and not written back to storage.",
-            ]
-        )
-        if parsed.schema_version in IMPORTED_ORIGIN_ARCHIVE_SCHEMA_VERSIONS and any(
-            _archive_message_has_imported_origin(row)
-            for row in parsed.payload_rows["chat_messages"]
-        ):
+        notes = [
+            "Metadata restore only; blob restoration is not implemented in this slice.",
+            "Bundled blob files were validated against manifest digests and not written back to storage.",
+        ]
+        if parsed.schema_version == IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION:
             notes.append(
                 "Imported origin assertions were retained as descriptive evidence. "
                 "Trusted local imported verification cannot be restored from this archive."
@@ -3285,12 +2876,12 @@ class AccountRestoreService:
             "schema_version": parsed.schema_version,
             "export_kind": parsed.export_kind,
             "validated": True,
-            "metadata_restore_only": not structured_archive,
-            "blob_restore_supported": structured_archive,
+            "metadata_restore_only": True,
+            "blob_restore_supported": False,
             "archive_includes_blob_coverage": parsed.archive_includes_blob_coverage,
             "blob_coverage": {
                 **parsed.blob_coverage,
-                "validated_only": not structured_archive,
+                "validated_only": True,
             },
             "families": families,
             "counts": counts,
@@ -3600,7 +3191,8 @@ PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES: tuple[str, ...] = (
     "memory_purge_tombstones",
 )
 
-#: v9 and its successors inherit the entire v8 memory and suppression set.
+#: Revision families are only planned for the six-family v5 graph. A v4
+#: archive carries no revision family and keeps exactly v4 semantics.
 RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
     STAGED_MANIFEST_SCHEMA_VERSION: UNIFIED_MEMORY_RESTORE_PLAN_FAMILIES,
     REVISION_MANIFEST_SCHEMA_VERSION: REVISION_MEMORY_RESTORE_PLAN_FAMILIES,
@@ -3613,9 +3205,14 @@ RESTORE_PLAN_FAMILIES_BY_SCHEMA = {
     PURGE_TOMBSTONE_MANIFEST_SCHEMA_VERSION: (
         PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
-    **dict.fromkeys(
-        OPENAI_IMPORT_ARCHIVE_SCHEMA_VERSIONS,
-        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES,
+    OPENAI_IMPORT_SOURCE_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    NATIVE_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
+    ),
+    IMPORTED_ORIGIN_CUSTODY_MANIFEST_SCHEMA_VERSION: (
+        PURGE_TOMBSTONE_MEMORY_RESTORE_PLAN_FAMILIES
     ),
 }
 _UNIFIED_MEMORY_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
@@ -3814,7 +3411,7 @@ class PlannedMemoryRecord:
     held: bool
     review_state: str
     lifecycle_state: str
-    extensions: dict[str, Any] | None
+    extensions: dict[str, Any]
     created_at: str
     updated_at: str
 
@@ -3899,7 +3496,7 @@ class PlannedMemoryProvenance:
     target_memory_id: str
     target_account_id: str
     source_system: str
-    source_record_id: str | None
+    source_record_id: str
     target_source_thread_id: int | None
     target_source_message_id: int | None
     source_import_job_id: str | None
@@ -3907,7 +3504,7 @@ class PlannedMemoryProvenance:
     source_subject_kind: str | None
     source_subject_id: str | None
     is_imported: bool
-    extensions: dict[str, Any] | None
+    extensions: dict[str, Any]
     created_at: str
 
 
@@ -3937,58 +3534,6 @@ class CanonicalMemoryRestorePlan:
     #: Codexify instance: without them a previously purged source atom would
     #: be silently resurrectable on the destination.
     memory_purge_tombstones: tuple[PlannedMemoryPurgeTombstone, ...] = ()
-
-
-def _imported_atom_digest(provenance: PlannedMemoryProvenance) -> str | None:
-    if not provenance.is_imported or not provenance.source_record_id:
-        return None
-    return source_atom_fingerprint(
-        source_system=provenance.source_system,
-        source_entity_kind=provenance.source_subject_kind,
-        source_atom_identity=provenance.source_record_id,
-    )
-
-
-def _reject_suppressed_replay(conn: Any, plan: CanonicalMemoryRestorePlan) -> None:
-    """An older archive may predate a destination purge or use a new local ID."""
-    if not plan.memory_records:
-        return
-    records = [
-        purged_record_fingerprint(m.target_memory_id) for m in plan.memory_records
-    ]
-    atoms = [
-        digest
-        for provenance in plan.memory_provenance
-        if (digest := _imported_atom_digest(provenance)) is not None
-    ]
-    # Source IDs are nullable. An unidentified import cannot be cleared
-    # against a possible source-atom purge on this account.
-    unresolved_sources = [
-        p.source_system
-        for p in plan.memory_provenance
-        if p.is_imported and p.source_record_id is None
-    ]
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT 1 FROM memory_purge_tombstones "
-            "WHERE user_id = %s AND suppress_reimport AND "
-            "(purged_record_fingerprint = ANY(%s) OR source_atom_fingerprint = ANY(%s) "
-            "OR (source_atom_fingerprint IS NOT NULL AND "
-            "(source_system = ANY(%s) OR (source_system IS NULL AND %s)))) "
-            "LIMIT 1",
-            (
-                plan.target_account_id,
-                records,
-                atoms,
-                unresolved_sources,
-                bool(unresolved_sources),
-            ),
-        )
-        if cur.fetchone() is not None:
-            raise UnifiedMemoryRestoreConflictError(
-                message="A destination purge suppresses memory in this archive",
-                code="memory_purge_tombstone_conflict",
-            )
 
 
 def _preflight_identity_str(value: Any, *, field: str) -> str:
@@ -4036,9 +3581,9 @@ def _preflight_optional_int(value: Any, *, field: str) -> int | None:
         ) from exc
 
 
-def _preflight_extensions(value: Any, *, field: str) -> dict[str, Any] | None:
+def _preflight_extensions(value: Any, *, field: str) -> dict[str, Any]:
     if value is None:
-        return None
+        return {}
     if not isinstance(value, dict):
         raise _preflight_error(
             "payload_invalid_required_field",
@@ -4411,9 +3956,11 @@ class UnifiedMemoryRestorePreflight:
         self._project_map: dict[int, int] = dict(project_map or {})
         self._thread_map: dict[int, int] = dict(thread_map or {})
         self._message_map: dict[int, int] = dict(message_map or {})
-        self._plan_families: tuple[str, ...] = RESTORE_PLAN_FAMILIES_BY_SCHEMA[
-            schema_version
-        ]
+        # UMS-05C9: the revision family exists only in the six-family v5
+        # graph. A v4 archive plans exactly the v4 five families.
+        self._plan_families: tuple[str, ...] = RESTORE_PLAN_FAMILIES_BY_SCHEMA.get(
+            schema_version, REVISION_MEMORY_RESTORE_PLAN_FAMILIES
+        )
 
     @property
     def target_account_id(self) -> str:
@@ -4700,12 +4247,6 @@ class UnifiedMemoryRestorePreflight:
         for raw_row in payload_rows["memory_provenance"]:
             row = _preflight_dict_copy(raw_row)
             _preflight_required_fields_present(row, "memory_provenance")
-            if not isinstance(row["is_imported"], bool):
-                raise _preflight_error(
-                    "payload_invalid_required_field",
-                    "memory_provenance.is_imported must be a boolean",
-                    details={"field": "memory_provenance.is_imported"},
-                )
             provenance_id = _preflight_provenance_id(row)
             if provenance_id in seen_provenance_ids:
                 raise _preflight_error(
@@ -4769,13 +4310,9 @@ class UnifiedMemoryRestorePreflight:
                         row.get("source_system"),
                         field="memory_provenance.source_system",
                     ),
-                    source_record_id=(
-                        None
-                        if row["source_record_id"] is None
-                        else _preflight_identity_str(
-                            row["source_record_id"],
-                            field="memory_provenance.source_record_id",
-                        )
+                    source_record_id=_preflight_identity_str(
+                        row.get("source_record_id"),
+                        field="memory_provenance.source_record_id",
                     ),
                     target_source_thread_id=target_source_thread_id,
                     target_source_message_id=target_source_message_id,
@@ -4791,7 +4328,7 @@ class UnifiedMemoryRestorePreflight:
                     source_subject_id=_preflight_optional_str(
                         row.get("source_subject_id")
                     ),
-                    is_imported=row["is_imported"],
+                    is_imported=bool(row.get("is_imported")),
                     extensions=_preflight_extensions(
                         row.get("extensions"),
                         field="memory_provenance.extensions",
@@ -5515,7 +5052,18 @@ class UnifiedMemoryRestorePreflight:
 
             if source_fingerprint is not None:
                 for provenance in planned_provenance:
-                    if _imported_atom_digest(provenance) == source_fingerprint:
+                    if not provenance.is_imported:
+                        continue
+                    identity = (provenance.source_record_id or "").strip()
+                    source_system = (provenance.source_system or "").strip()
+                    if not identity or not source_system:
+                        continue
+                    replayed = source_atom_fingerprint(
+                        source_system=source_system,
+                        source_entity_kind=provenance.source_subject_kind,
+                        source_atom_identity=identity,
+                    )
+                    if replayed == source_fingerprint:
                         raise _preflight_error(
                             "memory_purge_tombstone_conflicts_live_source_atom",
                             "archive carries both a live imported memory and a "
@@ -5885,8 +5433,6 @@ class CanonicalMemoryRestoreExecutor:
     # ------------------------------------------------------------------
 
     def _classify(self, conn: Any) -> CanonicalMemoryRestoreClassification:
-        from psycopg.rows import tuple_row
-
         plan = self._plan
 
         # Subjects
@@ -6144,7 +5690,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_source_fingerprints: dict[str, str] = {}
         if purge_tombstone_ids:
-            with conn.cursor(row_factory=tuple_row) as cur:
+            with conn.cursor() as cur:
                 cur.execute(
                     "SELECT source_atom_fingerprint, purge_receipt_id "
                     "FROM memory_purge_tombstones "
@@ -6220,7 +5766,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_revision_sequences: dict[tuple[str, int], str] = {}
         if existing_revisions:
-            with conn.cursor(row_factory=tuple_row) as cur:
+            with conn.cursor() as cur:
                 cur.execute(
                     "SELECT memory_id, revision_number, revision_id "
                     "FROM memory_revisions WHERE user_id = %s",
@@ -6296,7 +5842,7 @@ class CanonicalMemoryRestoreExecutor:
         )
         existing_review_sequences: dict[tuple[str, int], str] = {}
         if existing_review_revisions:
-            with conn.cursor(row_factory=tuple_row) as cur:
+            with conn.cursor() as cur:
                 cur.execute(
                     "SELECT memory_id, revision_number, review_revision_id "
                     "FROM memory_review_revisions WHERE user_id = %s",
@@ -6377,7 +5923,7 @@ class CanonicalMemoryRestoreExecutor:
         # ID quietly occupy an already-populated (memory_id, revision_number)
         # slot and surface later as a raw database constraint violation
         # instead of a clean conflict.
-        with conn.cursor(row_factory=tuple_row) as cur:
+        with conn.cursor() as cur:
             cur.execute(
                 "SELECT memory_id, revision_number, lifecycle_revision_id "
                 "FROM memory_lifecycle_revisions WHERE user_id = %s",
@@ -6659,7 +6205,7 @@ class CanonicalMemoryRestoreExecutor:
                             m.held,
                             m.review_state,
                             m.lifecycle_state,
-                            Json(m.extensions) if m.extensions is not None else None,
+                            Json(m.extensions),
                             m.created_at,
                             m.updated_at,
                         ),
@@ -6973,7 +6519,7 @@ class CanonicalMemoryRestoreExecutor:
                             p.source_subject_kind,
                             p.source_subject_id,
                             p.is_imported,
-                            Json(p.extensions) if p.extensions is not None else None,
+                            Json(p.extensions),
                             p.created_at,
                         ),
                     )

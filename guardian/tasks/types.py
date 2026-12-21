@@ -763,27 +763,6 @@ class PersonaSelectionSnapshot:
         return cls(**payload)
 
 
-@dataclass(frozen=True, kw_only=True)
-class StructuredDocumentSelection:
-    """Request-local locator and corroboration only. Never grants a read."""
-
-    document_id: str
-    snapshot_id: str
-    project_id: int
-    request_id: str
-    message_id: int
-
-    def __post_init__(self):
-        for key in (self.document_id, self.snapshot_id):
-            if not isinstance(key, str) or str(uuid.UUID(key)) != key:
-                raise ValueError("Invalid structured document identity")
-        for key in (self.project_id, self.message_id):
-            if type(key) is not int or key <= 0:
-                raise ValueError("Invalid structured document scope")
-        if not is_safe_identifier(self.request_id):
-            raise ValueError("Invalid structured document request")
-
-
 @dataclass(kw_only=True)
 class ChatCompletionTask(BaseTask):
     type: str = "chat_completion"
@@ -792,7 +771,6 @@ class ChatCompletionTask(BaseTask):
     # Guardian-assigned authored-turn identity. Accepted chat enqueue replaces
     # any preexisting value with the server-resolved turn before serialization.
     turn_id: str | None = None
-    structured_document: StructuredDocumentSelection | None = None
     latest_turn_message_id: int | None = None
     latest_turn_messages: list[dict[str, Any]] | None = (
         None  # structured multimodal content for latest turn
@@ -830,8 +808,6 @@ class ChatCompletionTask(BaseTask):
 
     def to_dict(self) -> dict[str, Any]:
         payload = super().to_dict()
-        if self.structured_document is None:
-            payload.pop("structured_document", None)
         if self.thinking_effort is None:
             payload.pop("thinking_effort", None)
         if all(payload[name] is None for name in DEADLINE_FIELDS):
@@ -843,20 +819,6 @@ class ChatCompletionTask(BaseTask):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        selection = self.structured_document
-        if selection is not None:
-            if isinstance(selection, dict):
-                try:
-                    selection = StructuredDocumentSelection(**selection)
-                except TypeError as exc:
-                    raise ValueError("Invalid structured document selection") from exc
-                self.structured_document = selection
-            if (
-                not isinstance(selection, StructuredDocumentSelection)
-                or selection.message_id != self.latest_turn_message_id
-                or selection.request_id != self.request_id
-            ):
-                raise ValueError("Structured document request mismatch")
         if self.persona_selection_snapshot is not None and not isinstance(
             self.persona_selection_snapshot, PersonaSelectionSnapshot
         ):
@@ -892,7 +854,6 @@ class ChatCompletionTask(BaseTask):
                 if "turn_id" in payload
                 else payload.get("turnId")
             ),
-            structured_document=payload.get("structured_document"),
             latest_turn_message_id=_coerce_optional_positive_int(
                 payload.get("latest_turn_message_id")
             ),

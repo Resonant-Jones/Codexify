@@ -652,13 +652,9 @@ def health(request: Request):
 
     details: dict[str, object] = {}
     settings = get_settings()
+    details["release_hold"] = cloud_capable_configuration_present(settings)
     supported_profile = getattr(request.app.state, "supported_profile", None)
     supported_profile_posture_state = supported_profile_posture(get_settings())
-    details["release_hold"] = (
-        supported_profile_posture_state["release_hold"]
-        if supported_profile is not None
-        else cloud_capable_configuration_present(settings)
-    )
     if supported_profile is not None:
         details["supported_profile"] = {
             **_sanitize_supported_profile_state(supported_profile),

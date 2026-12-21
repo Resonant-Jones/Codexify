@@ -14,7 +14,6 @@ SUPPORTED_PROFILE_ENV = "CODEXIFY_SUPPORTED_PROFILE"
 SUPPORTED_PROFILE_DIR_ENV = "CODEXIFY_SUPPORTED_PROFILE_DIR"
 DEFAULT_SUPPORTED_PROFILE_NAME = "v1-local-core-web-mcp"
 DEFAULT_SUPPORTED_PROFILE_DIR = "config/supported_profiles"
-STRUCTURED_QUALIFICATION_PROFILE = "v1-structured-content-qualification-web"
 
 
 class SupportedProfileError(ValueError):
@@ -37,10 +36,6 @@ class SupportedProfileManifest:
     criticality: dict[str, dict[str, tuple[str, ...]]]
 
     private_preview_egress_allowlist: str | None = None
-
-    @property
-    def structured_qualification(self) -> bool:
-        return self.name == STRUCTURED_QUALIFICATION_PROFILE
 
     def expected_provider_contract(self) -> dict[str, Any]:
         if (
@@ -346,15 +341,6 @@ def validate_supported_profile_runtime(
             )
 
     auth_mode = _effective_auth_mode()
-    if manifest.structured_qualification:
-        if os.getenv("GUARDIAN_EXPOSURE_MODE", "local_safe") != "local_safe":
-            mismatches.append("Structured qualification requires local_safe exposure")
-        if auth_mode != "remote":
-            mismatches.append(
-                "Structured qualification requires remote account sessions"
-            )
-        if not getattr(settings, "CODEXIFY_MULTI_USER_ENABLED", False):
-            mismatches.append("Structured qualification requires account isolation")
     if auth_mode == "remote" and manifest.route_status("auth") == "quarantined":
         mismatches.append(
             "GUARDIAN_AUTH_MODE='remote' requires an available auth route, "

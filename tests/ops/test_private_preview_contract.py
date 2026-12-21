@@ -44,13 +44,11 @@ EXPECTED_GUARDIAN_POSTURE = {
     "CODEXIFY_MULTI_USER_ENABLED": "true",
 }
 CHROMA_CONSUMERS = (
-    "worker-voice",
     "backend",
     "worker-chat",
     "worker-document-embed",
     "worker-chat-embed",
     "obsidian-ingest",
-    "chatgpt-migrate",
     "embedding-backfill",
 )
 EXPECTED_CHROMA_ENV = {
@@ -59,8 +57,6 @@ EXPECTED_CHROMA_ENV = {
     "CODEXIFY_COLLECTION": "codexify_vault_supported",
 }
 REDIRECTED_CHROMA_ENV = {
-    "CODEXIFY_CHROMA_HOST": "inert-alternate",
-    "CODEXIFY_CHROMA_PORT": "8889",
     "CODEXIFY_VECTOR_STORE": "inert-alternate-store",
     "CODEXIFY_CHROMA_PATH": "/inert/alternate-chroma",
     "CODEXIFY_COLLECTION": "inert_alternate_collection",
@@ -331,21 +327,26 @@ def test_private_preview_chroma_topology_resists_redirection(
         name
         for name, service in config["services"].items()
         if any(
-            mount["target"] == "/app/.chroma" for mount in service.get("volumes", [])
+            mount["target"] == "/app/.chroma"
+            for mount in service.get("volumes", [])
         )
-    } == {"chroma"}
-    assert config["services"]["chroma"]["volumes"] == [
-        {
-            "type": "volume",
-            "source": "private_preview_chroma",
-            "target": "/app/.chroma",
-            "volume": {"nocopy": True},
-        }
-    ]
+    } == set(CHROMA_CONSUMERS)
+
     for service_name in CHROMA_CONSUMERS:
         service = config["services"][service_name]
-        assert service["environment"]["CODEXIFY_CHROMA_HOST"] == "chroma"
-        assert service["environment"]["CODEXIFY_CHROMA_PORT"] == "8000"
+        mounts = [
+            mount for mount in service["volumes"] if mount["target"] == "/app/.chroma"
+        ]
+        # Exact equality rejects duplicate, host-bind, anonymous, subpath,
+        # read-only, or image-seeded alternatives at the canonical target.
+        assert mounts == [
+            {
+                "type": "volume",
+                "source": "private_preview_chroma",
+                "target": "/app/.chroma",
+                "volume": {"nocopy": True},
+            }
+        ], service_name
         assert {
             key: service["environment"][key] for key in EXPECTED_CHROMA_ENV
         } == EXPECTED_CHROMA_ENV, service_name
@@ -361,15 +362,7 @@ def test_private_preview_chroma_topology_resists_redirection(
         assert {
             key: base["services"]["backend"]["environment"][key]
             for key in EXPECTED_CHROMA_ENV
-        } == {key: REDIRECTED_CHROMA_ENV[key] for key in EXPECTED_CHROMA_ENV}
-        # The base service itself pins the private endpoint for every deployment.
-        assert (
-            base["services"]["backend"]["environment"]["CODEXIFY_CHROMA_HOST"]
-            == "chroma"
-        )
-        assert (
-            base["services"]["backend"]["environment"]["CODEXIFY_CHROMA_PORT"] == "8000"
-        )
+        } == REDIRECTED_CHROMA_ENV
 
 
 @pytest.mark.parametrize("profiles", ((), ("cli",), ("backfill",), ("cli", "backfill")))
@@ -408,11 +401,13 @@ def test_private_preview_chroma_preserves_other_mounts_and_volumes() -> None:
         assert [
             mount
             for mount in preview_service.get("volumes", [])
-            if service_name != "chroma" or mount["target"] != "/app/.chroma"
+            if service_name not in CHROMA_CONSUMERS
+            or mount["target"] != "/app/.chroma"
         ] == [
             mount
             for mount in service.get("volumes", [])
-            if service_name != "chroma" or mount["target"] != "/app/.chroma"
+            if service_name not in CHROMA_CONSUMERS
+            or mount["target"] != "/app/.chroma"
         ], service_name
 
 
@@ -436,64 +431,12 @@ def test_private_preview_chroma_does_not_change_default_local_topology(
             for mount in config["services"][service_name]["volumes"]
             if mount["target"] == "/app/.chroma"
         ]
-        assert mounts == []
-    assert config["services"]["chroma"]["volumes"][0]["source"] == str(ROOT / ".chroma")
-
-
-@pytest.mark.parametrize(
-    "filename",
-    [
-        "docker-compose.yml",
-        "docker-compose.runtime.yml",
-        "docker-compose.webui-runtime.yml",
-    ],
-)
-def test_chroma_service_owns_only_persistent_mount(filename: str) -> None:
-    services = _render_compose(compose_files=(ROOT / filename,), profiles=("*",))[
-        "services"
-    ]
-    owner = services["chroma"]
-    assert owner["image"] == "chromadb/chroma:1.0.15"
-    assert not owner.get("ports")
-    assert owner["healthcheck"]["test"]
-    assert owner["restart"] == "unless-stopped"
-    persistent = owner["volumes"][0]
-    assert persistent["target"] == "/app/.chroma"
-    for name, service in services.items():
-        if name == "chroma":
-            continue
-        for mount in service.get("volumes", []):
-            assert mount.get("source") != persistent["source"]
-            if persistent["type"] == mount["type"] == "bind":
-                vector = Path(persistent["source"])
-                source = Path(mount["source"])
-                if vector.is_relative_to(source):
-                    mask = Path(mount["target"]) / vector.relative_to(source)
-                    assert f"{mask}:ro" in service["tmpfs"]
-
-    def media(service):
-        return next(
-            m for m in services[service]["volumes"] if m["target"] == "/app/data/media"
-        )
-
-    for name in ("worker-document-embed", "worker-chat"):
-        assert media(name)["source"] == media("backend")["source"]
-        assert media(name)["read_only"]
-        assert services[name]["environment"]["STORAGE_BASE_PATH"] == "/app/data/media"
-        assert all(
-            m["target"] != "/app/data/imports" for m in services[name]["volumes"]
-        )
-    consumers = {"backend", "worker-chat", "worker-document-embed", "worker-chat-embed"}
-    if filename == "docker-compose.yml":
-        consumers.update(CHROMA_CONSUMERS)
-    for name in consumers:
-        env = services[name]["environment"]
-        assert env["CODEXIFY_CHROMA_HOST"] == "chroma"
-        assert env["CODEXIFY_CHROMA_PORT"] == "8000"
-        assert env["CODEXIFY_COLLECTION"] == "codexify_vault_supported"
-        assert env["CODEXIFY_VECTOR_STORE"] == "chroma"
-        assert "chroma" in env["no_proxy"].split(",")
-        assert services[name]["depends_on"]["chroma"]["condition"] == "service_healthy"
+        if service_name == "worker-chat" and not include_local_override:
+            assert mounts == []
+        else:
+            assert len(mounts) == 1
+            assert mounts[0]["type"] == "bind"
+            assert mounts[0]["source"] == str(ROOT / ".chroma")
 
 
 def test_private_preview_compose_publishes_only_loopback_8081() -> None:

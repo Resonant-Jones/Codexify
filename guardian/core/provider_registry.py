@@ -1546,9 +1546,7 @@ def supported_profile_posture(settings: Settings) -> dict[str, Any]:
         "selected_provider": selected_provider,
         "selected_provider_supported": bool(valid),
         "cloud_capable_configuration_present": cloud_capable,
-        "release_hold": bool(
-            manifest.structured_qualification or not valid or cloud_capable
-        ),
+        "release_hold": bool((not valid) or cloud_capable),
         "expected_provider": expected_provider,
     }
 

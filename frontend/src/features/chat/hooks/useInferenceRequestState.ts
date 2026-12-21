@@ -619,30 +619,12 @@ export function useInferenceRequestState(options: {
     stateRef.current = state;
   }, [state]);
 
-  // A transcript notification can finish the UI before the same task's
-  // provenance arrives. Drain just that receipt, never a second lifecycle.
-  const receiptStream = useRef<GuardianEventSource | null>(null);
-  const drainTimer = useRef<number | undefined>(undefined);
-  const closeTaskStream = useCallback((terminal = false) => {
+  const closeTaskStream = useCallback(() => {
     const stream = taskStreamRef.current;
     taskStreamRef.current = null;
     attachedTaskIdRef.current = null;
     delayedLifecycleKeyRef.current = null;
     cancelRequestRef.current = null;
-    if (terminal && receiptStream.current) {
-      if (drainTimer.current === undefined) {
-        drainTimer.current = window.setTimeout(() => {
-          receiptStream.current?.close();
-          receiptStream.current = null;
-          drainTimer.current = undefined;
-        }, 5000);
-      }
-      return;
-    }
-    window.clearTimeout(drainTimer.current);
-    drainTimer.current = undefined;
-    if (receiptStream.current !== stream) receiptStream.current?.close();
-    receiptStream.current = null;
     stream?.close();
   }, []);
 
@@ -690,7 +672,7 @@ export function useInferenceRequestState(options: {
         timingPatch?: Partial<InferenceRequestState>;
       } = {}
     ) => {
-      closeTaskStream(true);
+      closeTaskStream();
       const orphaned = isAcceptedTaskOrphanFailure({ failure_code: options.failureCode });
       const deadlineExceeded = isAcceptedTaskDeadlineFailure({
         failure_code: options.failureCode,
@@ -767,7 +749,7 @@ export function useInferenceRequestState(options: {
       detailText: string = INFERENCE_DETAIL_TEXT.COMPLETED,
       options: { timingPatch?: Partial<InferenceRequestState> } = {}
     ) => {
-      closeTaskStream(true);
+      closeTaskStream();
       applyPatch({
         ...options.timingPatch,
         phase: "completed",
@@ -786,7 +768,7 @@ export function useInferenceRequestState(options: {
   );
 
   const attachTask = useCallback(
-    (taskId: string, onTerminal?: (type: string, payload: Record<string, unknown>) => void) => {
+    (taskId: string) => {
       if (!taskId) return;
       if (attachedTaskIdRef.current === taskId) return;
 
@@ -947,25 +929,6 @@ export function useInferenceRequestState(options: {
           timingPatch: extractTimingPatch(payload),
         });
       };
-
-      if (onTerminal) {
-        receiptStream.current = stream;
-        const receive = (event: Event) => {
-          if (receiptStream.current !== stream) return;
-          const payload = parseTaskEventPayload(event);
-          if (!payload || getTaskEventThreadId(payload) !== stateRef.current.threadId) return;
-          const id = getTaskEventTaskId(payload);
-          if (id && id !== taskId) return;
-          receiptStream.current = null;
-          window.clearTimeout(drainTimer.current);
-          drainTimer.current = undefined;
-          if (!ownsCurrentStream()) stream.close();
-          onTerminal(event.type, payload);
-        };
-        for (const event of ["task.completed", "task.cancelled", "task.failed"]) {
-          stream.addEventListener(event, receive);
-        }
-      }
 
       stream.addEventListener("task.progress", handleTaskProgress as EventListener);
       stream.addEventListener("task.state", handleTaskState as EventListener);

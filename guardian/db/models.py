@@ -4357,9 +4357,6 @@ class OpenAIAccountImportJob(Base):
         String(32), nullable=False, server_default="openai"
     )
     source_export_fingerprint: Mapped[str | None] = mapped_column(String(64))
-    # Stable idempotency key for an explicitly admitted structured-content
-    # import. Archive jobs retain their existing upload fingerprint path.
-    structured_admission_key: Mapped[str | None] = mapped_column(String(255))
     openai_import_source_id: Mapped[str | None] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(
         String(32),
@@ -4448,20 +4445,8 @@ class OpenAIAccountImportJob(Base):
             name="openai_account_import_jobs_status_check",
         ),
         CheckConstraint(
-            "((source_system IN ('openai','anthropic') AND total_file_count > 0) "
-            "OR (source_system = 'notion' AND total_file_count = 0)) "
-            "AND total_byte_count >= 0",
+            "total_file_count > 0 AND total_byte_count >= 0",
             name="openai_account_import_jobs_declared_counts_check",
-        ),
-        CheckConstraint(
-            "(source_system = 'notion' AND structured_admission_key IS NOT NULL) "
-            "OR (source_system <> 'notion' AND structured_admission_key IS NULL)",
-            name="ck_openai_import_jobs_structured_admission_key",
-        ),
-        UniqueConstraint(
-            "user_id",
-            "structured_admission_key",
-            name="uq_openai_import_jobs_structured_admission_owner_key",
         ),
     )
     __mapper_args__ = {"eager_defaults": True}
@@ -4518,9 +4503,6 @@ class MediaAsset(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
-        UniqueConstraint(
-            "id", "user_id", "project_id", name="uq_media_asset_custody_scope"
-        ),
         CheckConstraint(
             "media_kind IN ('document', 'image', 'audio', 'video', 'other')",
             name="media_assets_media_kind_check",
@@ -4764,122 +4746,12 @@ class UploadedDocument(Base):
     user: Mapped[User] = relationship("User")
 
     __table_args__ = (
-        UniqueConstraint("id", "user_id", "project_id", name="uq_uploaded_doc_scope"),
         CheckConstraint(
             UPLOADED_DOCUMENT_EMBEDDING_STATUS_CHECK,
             name="uploaded_documents_embedding_status_check",
         ),
     )
     __mapper_args__ = {"eager_defaults": True}
-
-
-class StructuredSnapshot(Base):
-    """Immutable admission evidence. The Project and document rows govern access."""
-
-    __tablename__ = "structured_snapshots"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    admission_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
-    document_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    receipt: Mapped[dict] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=False
-    )
-
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["project_id", "user_id"],
-            ["projects.id", "projects.user_id"],
-            ondelete="CASCADE",
-        ),
-        UniqueConstraint("user_id", "admission_key", name="uq_structured_admission"),
-        UniqueConstraint(
-            "id", "user_id", "project_id", name="uq_structured_snapshot_scope"
-        ),
-        CheckConstraint("document_count > 0", name="ck_structured_snapshot_nonempty"),
-    )
-
-
-class StructuredDocumentMapping(Base):
-    __tablename__ = "structured_document_mappings"
-
-    document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    snapshot_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
-    source_id: Mapped[str] = mapped_column(Text, nullable=False)
-
-    __table_args__ = (
-        UniqueConstraint(
-            "document_id", "user_id", "project_id", name="uq_structured_mapping_scope"
-        ),
-        ForeignKeyConstraint(
-            ["snapshot_id", "user_id", "project_id"],
-            [
-                "structured_snapshots.id",
-                "structured_snapshots.user_id",
-                "structured_snapshots.project_id",
-            ],
-            ondelete="CASCADE",
-        ),
-        ForeignKeyConstraint(
-            ["document_id", "user_id", "project_id"],
-            [
-                "uploaded_documents.id",
-                "uploaded_documents.user_id",
-                "uploaded_documents.project_id",
-            ],
-            ondelete="CASCADE",
-        ),
-        UniqueConstraint(
-            "snapshot_id", "source_kind", "source_id", name="uq_structured_source"
-        ),
-    )
-
-
-class StructuredAttachmentCustody(Base):
-    """Current binding of one admitted occurrence. The receipt stays historical."""
-
-    __tablename__ = "structured_attachment_custody"
-
-    document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    path_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    occurrence_path: Mapped[list] = mapped_column(JSON, nullable=False)
-    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    project_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    state: Mapped[str] = mapped_column(String(24), nullable=False)
-    reason: Mapped[str | None] = mapped_column(String(40))
-    retryable: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    asset_id: Mapped[str | None] = mapped_column(String(36))
-    verified_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
-    source_evidence: Mapped[dict] = mapped_column(JSON, nullable=False)
-
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["document_id", "user_id", "project_id"],
-            [
-                "structured_document_mappings.document_id",
-                "structured_document_mappings.user_id",
-                "structured_document_mappings.project_id",
-            ],
-            ondelete="CASCADE",
-        ),
-        ForeignKeyConstraint(
-            ["asset_id", "user_id", "project_id"],
-            ["media_assets.id", "media_assets.user_id", "media_assets.project_id"],
-            ondelete="CASCADE",
-        ),
-        CheckConstraint(
-            "(state = 'verified' AND asset_id IS NOT NULL AND verified_at IS NOT NULL AND reason IS NULL AND NOT retryable) OR "
-            "(state IN ('unavailable','policy_excluded','failed') AND asset_id IS NULL AND verified_at IS NULL AND reason IS NOT NULL AND "
-            "reason IN ('external_source','unqualified_origin','source_unavailable','source_continuity_unverified','provider_denied',"
-            "'provider_throttled','transfer_failed','integrity_failed','unsupported_media','budget_exhausted','storage_failed'))",
-            name="ck_structured_custody_result",
-        ),
-    )
 
 
 class TTSOutput(Base):

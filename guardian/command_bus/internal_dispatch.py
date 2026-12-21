@@ -16,15 +16,6 @@ from typing import Any
 
 from guardian.codex_runner_bridge.command_bus import execute_guardian_bridge_command
 from guardian.command_bus.contracts import InvokeArguments
-from guardian.command_bus.trusted_worker_structured_import import (
-    COMMAND_ID as STRUCTURED_IMPORT_COMMAND_ID,
-)
-from guardian.command_bus.trusted_worker_structured_import import (
-    StructuredImportWorkerContext,
-)
-from guardian.command_bus.trusted_worker_structured_import import (
-    execute as execute_structured_import,
-)
 from guardian.native_tools.dispatch import execute_native_command, is_native_command
 
 __all__ = ["execute_internal_command"]
@@ -35,16 +26,9 @@ def execute_internal_command(
     command_id: str,
     arguments: InvokeArguments,
     auth_subject: str | None,
-    trusted_worker_context: StructuredImportWorkerContext | None = None,
 ) -> dict[str, Any]:
     """Execute one internal command, in process, by family."""
 
-    if command_id == STRUCTURED_IMPORT_COMMAND_ID:
-        return execute_structured_import(
-            arguments=arguments,
-            auth_subject=auth_subject,
-            context=trusted_worker_context,
-        )
     if is_native_command(command_id):
         return execute_native_command(
             command_id=command_id,

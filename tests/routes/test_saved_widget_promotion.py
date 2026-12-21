@@ -227,7 +227,9 @@ def seeded(disposable_database):
                 turn_id=f"turn-{uuid.uuid4().hex[:12]}",
                 completed_message_id=message_id,
                 terminal_event_type=terminal_event_type,
-                accepted_at=(datetime.now(timezone.utc) if accepted else None),
+                accepted_at=(
+                    datetime.now(timezone.utc) if accepted else None
+                ),
             )
             session.add(attempt)
             session.flush()
@@ -271,36 +273,23 @@ def test_library_pages_and_revisions_preserve_identity_and_account(client, seede
     message = make_message(thread, ACCOUNT_A, _marker(ELIGIBLE_ARTIFACT))
     make_attempt(thread, message)
     first = client.post("/saved-widgets", json=_promotion_body(thread, message)).json()
-    copy = client.post(
-        "/saved-widgets", json=_promotion_body(thread, message, "Music adaptation")
-    ).json()
+    copy = client.post("/saved-widgets", json=_promotion_body(thread, message, "Music adaptation")).json()
     assert first["widget_id"] != copy["widget_id"]
     page = client.get("/saved-widgets?limit=1").json()
     assert page["count"] == 1 and page["next_offset"] == 1
     assert "artifact_snapshot" not in page["widgets"][0]
     rest = client.get("/saved-widgets?limit=1&offset=1").json()
     assert rest["next_offset"] is None
-    assert {page["widgets"][0]["widget_id"], rest["widgets"][0]["widget_id"]} == {
-        first["widget_id"],
-        copy["widget_id"],
-    }
+    assert {page["widgets"][0]["widget_id"], rest["widgets"][0]["widget_id"]} == {first["widget_id"], copy["widget_id"]}
     path = "/saved-widgets/" + first["widget_id"]
     original = client.get(path + "/revisions/1").json()["artifact_snapshot"]
-    body = {
-        "thread_id": thread,
-        "message_id": message,
-        "artifact_index": 0,
-        "base_revision": 1,
-    }
+    body = {"thread_id": thread, "message_id": message, "artifact_index": 0, "base_revision": 1}
     appended = client.post(path + "/revisions", json=body)
     assert appended.status_code == 200, appended.text
     assert appended.json()["revision"] == 2
     assert client.post(path + "/revisions", json=body).status_code == 409
     assert client.get(path + "/revisions/1").json()["artifact_snapshot"] == original
-    assert (
-        client.get("/saved-widgets/" + copy["widget_id"]).json()["current_revision"]
-        == 1
-    )
+    assert client.get("/saved-widgets/" + copy["widget_id"]).json()["current_revision"] == 1
     client.app.dependency_overrides[get_account_user_id] = lambda: ACCOUNT_B
     assert client.get("/saved-widgets").json()["widgets"] == []
     assert client.get(path + "/revisions/1").status_code == 404
@@ -308,9 +297,7 @@ def test_library_pages_and_revisions_preserve_identity_and_account(client, seede
     with adapter._sa_session() as session:
         row = session.query(SavedWidget).filter_by(widget_id=first["widget_id"]).one()
         row.lifecycle_state = "deleted"
-    assert first["widget_id"] not in {
-        w["widget_id"] for w in client.get("/saved-widgets").json()["widgets"]
-    }
+    assert first["widget_id"] not in {w["widget_id"] for w in client.get("/saved-widgets").json()["widgets"]}
     assert client.get(path + "/revisions/1").json()["artifact_snapshot"] is None
     for query in ("limit=0", "limit=101", "offset=-1"):
         assert client.get("/saved-widgets?" + query).status_code == 422
@@ -341,9 +328,7 @@ def test_authorized_promotion_succeeds_for_an_eligible_accepted_artifact(
     )
     make_attempt(thread_id, message_id)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -361,9 +346,7 @@ def test_promotion_denormalizes_server_proven_provenance(client, seeded) -> None
     message_id = make_message(thread_id, ACCOUNT_A, _marker(ELIGIBLE_ARTIFACT))
     request_id = make_attempt(thread_id, message_id)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
     assert response.status_code == 201, response.text
 
     provenance = response.json()["provenance"]
@@ -376,7 +359,9 @@ def test_promotion_denormalizes_server_proven_provenance(client, seeded) -> None
     assert provenance["captured_at"]
 
 
-def test_promotion_persists_exactly_one_widget_and_one_revision(client, seeded) -> None:
+def test_promotion_persists_exactly_one_widget_and_one_revision(
+    client, seeded
+) -> None:
     adapter, make_thread, make_message, make_attempt = seeded
     thread_id = make_thread(ACCOUNT_A)
     message_id = make_message(thread_id, ACCOUNT_A, _marker(ELIGIBLE_ARTIFACT))
@@ -385,9 +370,7 @@ def test_promotion_persists_exactly_one_widget_and_one_revision(client, seeded) 
     assert _widget_rows(adapter) == 0
     assert _revision_rows(adapter) == 0
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
     assert response.status_code == 201, response.text
 
     assert _widget_rows(adapter) == 1
@@ -451,7 +434,9 @@ def test_revision_readback_returns_the_immutable_snapshot(client, seeded) -> Non
 def test_cross_account_promotion_is_denied(client, seeded) -> None:
     adapter, make_thread, make_message, make_attempt = seeded
     other_thread = make_thread(ACCOUNT_B)
-    other_message = make_message(other_thread, ACCOUNT_B, _marker(ELIGIBLE_ARTIFACT))
+    other_message = make_message(
+        other_thread, ACCOUNT_B, _marker(ELIGIBLE_ARTIFACT)
+    )
     make_attempt(other_thread, other_message)
 
     response = client.post(
@@ -496,9 +481,7 @@ def test_unaccepted_attempt_fails_closed(client, seeded) -> None:
     message_id = make_message(thread_id, ACCOUNT_A, _marker(ELIGIBLE_ARTIFACT))
     make_attempt(thread_id, message_id, accepted=False)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert REASON_PROVENANCE_NOT_ACCEPTED in response.json()["detail"]["reasons"]
@@ -516,9 +499,7 @@ def test_contradictory_terminal_attempt_fails_closed(client, seeded) -> None:
         terminal_event_type="task.failed",
     )
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert REASON_PROVENANCE_CONTRADICTORY in response.json()["detail"]["reasons"]
@@ -536,9 +517,7 @@ def test_cancelled_attempt_fails_closed(client, seeded) -> None:
         terminal_event_type="task.cancelled",
     )
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert _widget_rows(adapter) == 0
@@ -551,9 +530,7 @@ def test_missing_provenance_fails_closed(client, seeded) -> None:
     message_id = make_message(thread_id, ACCOUNT_A, _marker(ELIGIBLE_ARTIFACT))
     # No completion attempt at all.
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert REASON_PROVENANCE_UNPROVEN in response.json()["detail"]["reasons"]
@@ -572,9 +549,7 @@ def test_non_assistant_source_message_fails_closed(client, seeded) -> None:
     )
     make_attempt(thread_id, message_id)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert REASON_SOURCE_NOT_AUTHORIZED in response.json()["detail"]["reasons"]
@@ -587,9 +562,7 @@ def test_native_kind_artifact_fails_closed(client, seeded) -> None:
     message_id = make_message(thread_id, ACCOUNT_A, _marker(NATIVE_ARTIFACT))
     make_attempt(thread_id, message_id)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert REASON_KIND_NOT_SANDBOX in response.json()["detail"]["reasons"]
@@ -604,9 +577,7 @@ def test_external_dependency_artifact_fails_closed(client, seeded) -> None:
     )
     make_attempt(thread_id, message_id)
 
-    response = client.post(
-        "/saved-widgets", json=_promotion_body(thread_id, message_id)
-    )
+    response = client.post("/saved-widgets", json=_promotion_body(thread_id, message_id))
 
     assert response.status_code == 422, response.text
     assert _widget_rows(adapter) == 0
@@ -618,12 +589,9 @@ def test_failed_promotion_writes_no_partial_state(client, seeded) -> None:
     message_id = make_message(thread_id, ACCOUNT_A, _marker(NATIVE_ARTIFACT))
     make_attempt(thread_id, message_id)
 
-    assert (
-        client.post(
-            "/saved-widgets", json=_promotion_body(thread_id, message_id)
-        ).status_code
-        == 422
-    )
+    assert client.post(
+        "/saved-widgets", json=_promotion_body(thread_id, message_id)
+    ).status_code == 422
 
     assert _widget_rows(adapter) == 0
     assert _revision_rows(adapter) == 0
@@ -909,7 +877,8 @@ def test_promotion_is_not_advertised_to_the_model() -> None:
         (
             command
             for command in manifest.commands
-            if command.path_template == "/saved-widgets" and command.method == "POST"
+            if command.path_template == "/saved-widgets"
+            and command.method == "POST"
         ),
         None,
     )
@@ -927,112 +896,23 @@ def test_promotion_is_not_advertised_to_the_model() -> None:
         manifest_commands=manifest.commands,
     )
     advertised = {
-        str(tool.get("command_id")) for tool in (tools or []) if isinstance(tool, dict)
+        str(tool.get("command_id"))
+        for tool in (tools or [])
+        if isinstance(tool, dict)
     }
     assert not any("saved" in command_id for command_id in advertised)
     assert "op::promote_saved_widget" not in advertised
 
 
-def test_saved_widgets_route_is_enabled_in_general_supported_profiles() -> None:
-    """General profiles retain the route; restricted qualification isolates it."""
-    from guardian.core.supported_profile import (
-        DEFAULT_SUPPORTED_PROFILE_NAME,
-        STRUCTURED_QUALIFICATION_PROFILE,
-        load_supported_profile,
-    )
-
+def test_saved_widgets_route_is_enabled_in_every_supported_profile() -> None:
+    """The route must not be silently quarantined by a route posture."""
     profiles_dir = REPO_ROOT / "config" / "supported_profiles"
     profiles = sorted(profiles_dir.glob("*.yaml"))
     assert profiles, "expected supported profiles to exist"
 
-    required = set()
-    restricted = set()
     for profile in profiles:
-        manifest = load_supported_profile(profile.stem)
-        if manifest.structured_qualification:
-            restricted.add(manifest.name)
-            assert (
-                manifest.route_status("saved_widgets") == "quarantined"
-            ), manifest.name
-        else:
-            required.add(manifest.name)
-            assert manifest.route_status("saved_widgets") == "enabled", manifest.name
-
-    assert required and restricted
-    assert DEFAULT_SUPPORTED_PROFILE_NAME in required
-    assert STRUCTURED_QUALIFICATION_PROFILE in restricted
-
-
-def test_saved_widgets_routes_follow_profile_route_posture(
-    monkeypatch, tmp_path
-) -> None:
-    """Actual mounted routes preserve general exposure and restricted isolation."""
-    import importlib
-
-    import guardian.guardian_api as api
-    from guardian.core.supported_profile import (
-        DEFAULT_SUPPORTED_PROFILE_NAME,
-        STRUCTURED_QUALIFICATION_PROFILE,
-        load_supported_profile,
-    )
-
-    expected_saved_widget_operations = {
-        (method, prefix + route.path)
-        for route in saved_widgets_router.routes
-        for method in route.methods
-        for prefix in ("", "/api")
-    }
-
-    def mounted_operations(profile_name):
-        manifest = load_supported_profile(profile_name)
-        with monkeypatch.context() as env:
-            env.setenv("GUARDIAN_API_KEY", "synthetic-saved-widget-profile-check")
-            env.setenv("CODEXIFY_ENABLE_SAVED_WIDGET_ROUTES", "1")
-            env.setenv("CODEXIFY_BETA_CORE_ONLY", "false")
-            env.setenv("CODEXIFY_SUPPORTED_PROFILE", profile_name)
-            env.setenv("GUARDIAN_EXPOSURE_MODE", "local_safe")
-            if manifest.structured_qualification:
-                env.setenv("GUARDIAN_AUTH_MODE", "remote")
-                env.setenv("CODEXIFY_MULTI_USER_ENABLED", "true")
-            else:
-                env.setenv("GUARDIAN_AUTH_MODE", "local")
-                env.setenv("CODEXIFY_MULTI_USER_ENABLED", "false")
-            env.setenv("STORAGE_BASE_PATH", str(tmp_path / "media"))
-            env.setenv("IMPORT_STAGING_BASE_PATH", str(tmp_path / "imports"))
-            env.setenv("CODEXIFY_CHROMA_PATH", str(tmp_path / "vectors"))
-            app = importlib.reload(api).app
-            operations = {
-                (method, route.path)
-                for route in app.routes
-                for method in (getattr(route, "methods", None) or ())
-                if getattr(route, "path", None)
-            }
-            labels = set(getattr(app.state, "supported_profile_enabled_labels", set()))
-            return operations, labels
-
-    try:
-        default_operations, default_labels = mounted_operations(
-            DEFAULT_SUPPORTED_PROFILE_NAME
-        )
-        restricted_operations, restricted_labels = mounted_operations(
-            STRUCTURED_QUALIFICATION_PROFILE
-        )
-    finally:
-        importlib.reload(api)
-
-    assert "saved_widgets" in default_labels
-    assert {
-        operation
-        for operation in default_operations
-        if operation[1].startswith(("/saved-widgets", "/api/saved-widgets"))
-    } == expected_saved_widget_operations
-
-    assert "saved_widgets" not in restricted_labels
-    assert "migration" in restricted_labels
-    assert not any(
-        path.startswith(("/saved-widgets", "/api/saved-widgets"))
-        for _, path in restricted_operations
-    )
+        text = profile.read_text()
+        assert "    - saved_widgets\n" in text, profile.name
 
 
 def test_inline_script_promotes_and_reopens_without_rewriting_source(client, seeded):

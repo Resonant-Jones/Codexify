@@ -2,25 +2,6 @@
 
 **Status:** Accepted
 
-## Accepted amendment · Single-owner Chroma in Compose
-
-In source, compiled and private-preview deployments, only the internal
-`chroma` service opens the active persistence directory. This amends the
-earlier requirement that each consumer mount the preview volume. It also
-updates startup order for a fresh approved store. Start the owner first,
-verify health, then bring up Guardian clients. A shared filesystem cannot
-provide coherent in-process HNSW state across independent embedded clients.
-Use the pinned HTTP client and server on the private Compose network. Never
-publish the API on a host interface in supported deployments. Only a single
-isolated process may use embedded persistence, with exclusive directory use.
-
-This decision changes who opens the files. It preserves the operator approval,
-identity checks, quiescence, preservation and recovery gates below. It grants
-no authority to activate, discard, seed or restore a historical store. Vectors
-remain derived. Guardian still authorizes canonical evidence, scope and writes.
-See [runtime configuration](../config-and-ops.md#deployed-chroma-ownership)
-for the deployment and compatibility checks.
-
 ## Context
 
 The current Tester Chroma store located at `/Volumes/Dev_SSD/Codexify-main/.chroma` was created by a non‑stock Chroma migration and is incompatible with the canonical runtime `chromadb==1.0.15`. The diagnostic proof `docs/architecture/proofs/2026-08-13-chroma-backend-startup-isolation-proof.md` classifies the failure as a **PERSISTED_STORE_COMPATIBILITY_BOUNDARY** and recommends copy‑first schema reconciliation.
@@ -122,7 +103,7 @@ The execution task will:
 
 ## Private-preview storage-topology refinement — 2026-09-08
 
-**Original topology assessment. The amendment above changes mount ownership. Live recovery remains pending.** This refinement
+**Decision frozen; implementation and live recovery pending.** This refinement
 applies only to the Persona post-C07 private-preview deployment on the diagnosed
 Docker host. C07 remains historically closed. It supplies the persistence
 substrate for this ADR's existing fresh-initialization policy; it does not
@@ -184,13 +165,15 @@ External means operator-managed lifecycle outside Compose, not remote storage.
 The engine-local name is independent of checkout path, image tag, and Compose
 project interpolation. It is a deployment resource name, not a new runtime token.
 
-Only the preview `chroma` service mounts this volume at `/app/.chroma`
-using `type: volume` and `volume.nocopy: true`. Backend, chat and embedding
-workers and optional ingestion/backfill clients use `chroma:8000`. Keep
-optional profiles disabled unless separately authorized. The overlay pins
-`CODEXIFY_VECTOR_STORE=chroma`, `CODEXIFY_COLLECTION=codexify_vault_supported`
-and the compatibility setting `CODEXIFY_CHROMA_PATH=/app/.chroma`. HTTP
-clients never use that path to open a store.
+Every preview Chroma consumer must mount this same volume root at `/app/.chroma`
+using `type: volume` and `volume.nocopy: true`. The consumer set is `backend`,
+`worker-chat`, `worker-document-embed`, `worker-chat-embed`, and the existing
+optional `obsidian-ingest` and `embedding-backfill` services if invoked.
+Keep optional profiles disabled unless separately authorized. Pin the effective
+vector configuration uniformly to `CODEXIFY_VECTOR_STORE=chroma`,
+`CODEXIFY_CHROMA_PATH=/app/.chroma`, and
+`CODEXIFY_COLLECTION=codexify_vault_supported` in this overlay, so inherited
+environment settings cannot redirect one consumer to another store.
 
 Compose's [external/name contract](https://docs.docker.com/reference/compose-file/volumes/)
 provides exact lookup and fails when the external volume is absent; an ordinary
@@ -242,9 +225,9 @@ independent retained storage with a manifest; retention inside Docker alone is
 not a backup. Historical restoration remains separately ADR-gated. No backup,
 retirement, volume creation, or recovery is performed by this refinement.
 
-### Historical preview-only implementation boundary (amended above)
+### Exact follow-on implementation boundary
 
-The original preview slice specified the following scope before the single-owner amendment.
+The separate implementation slice is limited to:
 
 1. `docker-compose.private-preview.yml`: define the external volume, replace
    the five inherited Chroma binds, add the missing chat-worker mount, and pin

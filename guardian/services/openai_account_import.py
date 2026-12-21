@@ -2178,51 +2178,6 @@ class OpenAIAccountImportService:
         )
         return result
 
-    def fail_structured_import_attempt(
-        self,
-        *,
-        job_id: str,
-        user_id: str,
-        attempt_generation: int,
-        code: str,
-        message: str,
-    ) -> bool:
-        """Fail only the still-current structured-import worker attempt."""
-        with self.db.get_session() as session:
-            job = (
-                session.query(OpenAIAccountImportJob)
-                .filter_by(
-                    id=str(job_id),
-                    user_id=str(user_id),
-                    source_system="notion",
-                )
-                .with_for_update()
-                .one_or_none()
-            )
-            if job is None or job.status != AccountImportStatus.RUNNING.value:
-                return False
-            intent = dict((job.checkpoint or {}).get("structured_content") or {})
-            if intent.get("attempt_generation") != attempt_generation:
-                return False
-            details = list(job.error_details or [])
-            details.append(_bounded_detail({"code": code, "message": message}))
-            job.error_details = details[-_DETAIL_LIMIT:]
-            job.failure_count = int(job.failure_count or 0) + 1
-            job.status = AccountImportStatus.FAILED.value
-            job.completed_at = _utcnow()
-            job.updated_at = job.completed_at
-            session.commit()
-        self._emit(
-            AccountImportEventType.FAILED,
-            {
-                "job_id": job_id,
-                "status": AccountImportStatus.FAILED.value,
-                "error_code": str(code)[:100],
-            },
-            user_id,
-        )
-        return True
-
     @staticmethod
     def _is_zero_write_job(job: OpenAIAccountImportJob) -> tuple[bool, str | None]:
         """Return (is_zero_write, reason) for a failed job."""

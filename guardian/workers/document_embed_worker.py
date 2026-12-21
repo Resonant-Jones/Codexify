@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import multiprocessing
@@ -33,8 +32,7 @@ from guardian.queue.document_embed_queue import (
     dequeue_document_embed_bounded as dequeue_document_embed,
 )
 from guardian.protocol_tokens import EmbeddingLifecycleStatus
-from guardian.services.document_chunking import DocumentChunk, chunk_document_text
-from guardian.services.structured_content_store import MIME as STRUCTURED_MIME
+from guardian.services.document_chunking import chunk_document_text
 from guardian.vector.store import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -120,15 +118,9 @@ class _DocumentDB:
         )
 
 
-def _chunks(doc):
-    if "passages" in doc:
-        return [DocumentChunk(i, text) for i, text in enumerate(doc["passages"])]
-    return chunk_document_text(doc["parsed_text"])
-
-
 def _embed_document(doc: dict[str, Any], factory: Callable[[], Any]) -> None:
     vector_writer = factory()
-    chunks = _chunks(doc)
+    chunks = chunk_document_text(doc["parsed_text"])
     if not chunks:
         raise ValueError("no_chunks")
     _write_document_chunks(
@@ -268,22 +260,6 @@ def _load_document(db: GuardianDB, doc_id: str) -> dict[str, Any] | None:
         doc = session.query(UploadedDocument).filter_by(id=doc_id).first()
         if not doc:
             return None
-        derived = {}
-        if getattr(doc, "mime_type", None) == STRUCTURED_MIME:
-            from guardian.services.structured_content_retrieval import Scope
-
-            try:
-                projection = Scope(
-                    session, doc.user_id, doc.project_id, indexing=True
-                ).project(doc.id)
-            except (OSError, ValueError):
-                return None
-            derived = {
-                "snapshot_id": projection.snapshot_id,
-                "passages": projection.texts(),
-                "paths": list(projection.passages),
-                "thread_id": None,
-            }
         return {
             "id": doc.id,
             "asset_id": doc.asset_id,
@@ -293,7 +269,6 @@ def _load_document(db: GuardianDB, doc_id: str) -> dict[str, Any] | None:
             "project_id": doc.project_id,
             "thread_id": doc.thread_id,
             "embedding_status": doc.embedding_status,
-            **derived,
         }
 
 
@@ -474,7 +449,7 @@ def _build_chunk_metadata(
     if "thread_id" in base and base["thread_id"] is not None:
         base["thread_id"] = int(base["thread_id"])
 
-    metas = [
+    return [
         {
             **base,
             "chunk_index": getattr(chunk, "index", index),
@@ -482,21 +457,6 @@ def _build_chunk_metadata(
         }
         for index, chunk in enumerate(chunks)
     ]
-    if "paths" in doc:
-        for meta, path in zip(metas, doc["paths"], strict=True):
-            meta.update(structured_path=path, snapshot_id=doc["snapshot_id"])
-    return metas
-
-
-def _index_item(text, meta):
-    item = {"text": text, "meta": meta}
-    if "structured_path" in meta:
-        # Chroma upserts the same snapshot-local passage on regeneration.
-        identity = [
-            meta[k] for k in ("user_id", "snapshot_id", "doc_id", "structured_path")
-        ]
-        item["id"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    return item
 
 
 def _write_document_chunks(
@@ -506,7 +466,10 @@ def _write_document_chunks(
 ) -> None:
     if hasattr(vector_writer, "add_texts"):
         vector_writer.add_texts(
-            [_index_item(text, meta) for text, meta in zip(chunk_texts, chunk_metas)]
+            [
+                {"text": text, "meta": meta}
+                for text, meta in zip(chunk_texts, chunk_metas)
+            ]
         )
         return
     vector_writer.embed_and_index(chunk_texts, metadatas=chunk_metas)
@@ -538,9 +501,7 @@ def process_document_embed_task(
         return True
 
     parsed_text = doc.get("parsed_text")
-    if "passages" not in doc and (
-        not isinstance(parsed_text, str) or not parsed_text.strip()
-    ):
+    if not isinstance(parsed_text, str) or not parsed_text.strip():
         completed_at = _utc_now()
         _update_status(
             db,
@@ -574,7 +535,7 @@ def process_document_embed_task(
             vector_writer = embedder_factory()
 
         if execution is None:
-            chunks = _chunks(doc)
+            chunks = chunk_document_text(parsed_text)
             chunk_texts = [chunk.text for chunk in chunks]
             if not chunk_texts:
                 raise ValueError("no_chunks")

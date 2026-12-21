@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 
-import StructuredDocument from "./StructuredDocument";
-import { STRUCTURED_MIME } from "../structuredDocument";
 import { buildAuthenticatedFetchInit } from "@/lib/api";
 
 import WorkspaceImageViewerModal, {
@@ -272,7 +270,7 @@ export default function WorkspaceInspectorPanel({ selectedItem }: Props) {
     document !== null && (nonEmptyText(document.content) || nonEmptyText(document.parsed_text));
 
   useEffect(() => {
-    if (!document || !documentKey || alreadyHasText || document.mime_type === STRUCTURED_MIME) return;
+    if (!document || !documentKey || alreadyHasText) return;
     const controller = new AbortController();
     let active = true;
     setLoadingDetailKey(documentKey);
@@ -345,10 +343,6 @@ export default function WorkspaceInspectorPanel({ selectedItem }: Props) {
         parsed_text: detail.parsed_text ?? selectedItem.item.parsed_text,
       }
     : selectedItem.item;
-
-  if (resolvedDocument.mime_type === STRUCTURED_MIME) {
-    return <StructuredDocument id={resolvedDocument.id} />;
-  }
 
   return (
     <DocumentPreview

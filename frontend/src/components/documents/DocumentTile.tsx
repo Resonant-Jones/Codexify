@@ -23,7 +23,6 @@ export type DocumentFile = {
   type?: "file" | "codex_entry";
   artifactType?: "uploaded" | "generated";
   provenanceLabel?: string;
-  structured?: boolean;
   embeddingStatus?: string;
   embeddingError?: string;
 };
@@ -125,8 +124,8 @@ export default function DocumentTile({
   const fileName = file?.name || "Untitled";
   const ext = (file?.ext || getExt(fileName) || "").toLowerCase();
   const { baseName, extLabel } = React.useMemo(
-    () => file.structured ? { baseName: fileName, extLabel: "" } : splitDocumentLabel(fileName, ext),
-    [ext, fileName, file.structured]
+    () => splitDocumentLabel(fileName, ext),
+    [ext, fileName]
   );
   const fileType = file?.type === "codex_entry" ? "codex_entry" : "file";
   const artifactType = file?.artifactType || "uploaded";

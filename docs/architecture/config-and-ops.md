@@ -1,5 +1,5 @@
 Purpose: Give senior engineers the operational truth needed to run, debug, and change Codexify safely, with special attention to config precedence, worker dependencies, and failure signatures.
-Last updated: 2026-12-12
+Last updated: 2026-08-04
 Source anchors:
 - Makefile
 - package.json
@@ -198,61 +198,6 @@ profile route-posture change requires restarting the tester `backend` service.
 It does not require a frontend restart. OpenAPI visibility proves router
 registration only; it does not qualify live Hosted Room invocation, worker
 execution, Guardian provenance, or release support.
-
-### Structured Content qualification
-
-[Version 2 of `v1-structured-content-qualification-web`](../../config/supported_profiles/v1-structured-content-qualification-web.yaml)
-is an internal Q5A and Q5B profile under [ADR-069](./adr/069-codexify-beta-runtime-support-boundary.md#supported-runtime-profile-relationship).
-It uses the existing profile loader and startup validation. It has no public
-extensions and no release promotion. Setup and shipped launchers retain
-their existing selections. Guardian and the import, document embedding and chat workers
-must select the same manifest. Public allowlist mode, Private Preview,
-local-key authentication and disabled account isolation fail validation.
-The health response reports the profile name, surface, validity and release
-hold independently. A valid configuration still reports `release_hold=true`.
-
-The [authenticated test](../../tests/routes/test_notion_import_postgres.py)
-sets `CODEXIFY_SUPPORTED_PROFILE=v1-structured-content-qualification-web`,
-`GUARDIAN_EXPOSURE_MODE=local_safe`, `GUARDIAN_AUTH_MODE=remote` and
-`CODEXIFY_MULTI_USER_ENABLED=true`. It pins local inference, local-only mode,
-cloud providers off and an empty egress allowlist. It removes the profile
-directory override and uses only controlled loopback Notion transport.
-Provide disposable `TEST_DATABASE_URL` and empty loopback `Q5A_REDIS_URL`
-instances, Chromium and the web workspace dependencies. Run
-`python -m pytest -q tests/routes/test_notion_import_postgres.py`.
-The test uses separate processes, a migrated database, a unique queue
-and private per-run storage for media, staging and derived vectors.
-
-Only health is enabled for discovery. The internal route groups support
-account login and onboarding, Project listing, Connection setup, bounded
-Notion discovery, import admission, status and cancellation, and authorized
-Library and Inspector reads. Guardian narrows the mounted method and path
-set because the shared routers also carry unrelated operations. The worker
-checks the mounted Notion read operation and dispatches through the internal
-Command Bus. Direct provider reads, ordinary archive actions, unrelated
-generation, Project mutation, public embedding actions and HTTP Command Bus
-access remain unavailable. Unrelated AppShell probes can return 404.
-
-Version 2 adds the Inspector's per-document Guardian access action and
-authenticated chat thread, message and completion operations, including
-scoped task receipts and event streams. The existing
-Redis queues serve the document embedding and chat workers. Both need
-canonical media read access and the same internal Chroma HTTP endpoint.
-Only the Chroma server opens vector persistence under ADR-067. Each independent
-deployment needs separate database, storage, vector and Redis state, including
-turn leases. Use controlled inference and keep provider downloads closed.
-
-Run `Q3A_DOCKER=1 python -m pytest -q tests/services/test_structured_content_deployed_runtime.py::test_authenticated_access`
-with the disposable test prerequisites above and Docker Compose. The Q5B
-browser trial used PostgreSQL, Redis and Chroma in Compose with separate
-source processes for Guardian and the three workers. A deterministic
-embedding model and controlled model inventory and transport bound the proof.
-
-The [Q5A outcome](./structured-content-contract.md#q5a-authenticated-snapshot-admission)
-and [Q5B controls](./structured-content-contract.md#q5b-explicit-guardian-access)
-apply to this internal profile only. Q5C–Q5E require separate authorization. The
-controlled provider does not qualify live access, production downloads,
-packaged runtimes or a public deployment. Release remains HOLD.
 
 ### Development-only Browser Host attachment adapter
 
@@ -518,56 +463,22 @@ fails the requested provider's proof even when a response persists. Use
 `scripts/private_preview_validate.sh providers` and the focused helper it
 invokes; static or reachability modes are deliberately weaker proof classes.
 
-### Deployed Chroma ownership
-
-[ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md) assigns
-the active derived store exclusively to `chromadb/chroma:1.0.15`. Source
-Compose retains the existing `./.chroma` bind. Compiled Compose and its web
-variant retain `codexify_chroma`. Only `chroma` mounts it at `/app/.chroma`.
-The server has no published port. Keep the Compose network private to
-trusted services. Wait for the v2 heartbeat before starting consumers,
-including when using a launcher with `--no-deps`.
-
-The API, chat, voice, document and chat embedding workers and applicable CLI jobs
-use `chromadb==1.0.15` HttpClient with `CODEXIFY_CHROMA_HOST=chroma`,
-`CODEXIFY_CHROMA_PORT=8000` and proxy bypass for that host. Preserve the
-default tenant and database, matching model and dimensions, collection
-(default `codexify_vault_supported`), namespace filters and collection distance
-settings. A configured endpoint failure must never open a local substitute.
-Only an isolated exclusive owner may omit the host and use
-`CODEXIFY_CHROMA_PATH` for embedded access. Set an explicit, separate
-`OBSIDIAN_DIR` when invoking optional vault ingestion. An unset vault no
-longer mounts the host root, which could expose the active index.
-
-Quiesce previous owners and independently preserve and verify the store
-before a change of owner. Check a disposable copy with the pinned server
-and verify counts and representative filtered queries before cutover.
-Stop on incompatibility and apply ADR-067. Never auto-delete or overwrite
-the original. A successful compatible layout check cannot qualify older
-or non-stock stores. Never run embedded tools against the active directory.
-
-The document embedding and chat workers mount Guardian media read-only at
-`/app/data/media` for current body verification. The API and source import
-worker retain write access. Private import staging is separate. No derived
-index substitutes for missing canonical bytes.
-
-Run `Q3A_DOCKER=1 python -m pytest -q tests/services/test_structured_content_deployed_runtime.py`
-in a dedicated Linux Python 3.12 test environment with Docker Compose v2.24.4+
-and disposable PostgreSQL test configuration. The harness uses isolated
-source Compose projects, temporary loopback ports and read-only test
-dependencies in Python worker containers. Guardian runs in the test process.
-The trial verified a disposable copy of a pinned embedded store, independent
-HTTP clients and restart readback. The official 1.0.15 image reported
-1.0.0 through the server version API. Record the image digest and client
-version separately. Compiled Compose received configuration checks only.
-
 ### Private-preview Chroma topology and lifecycle
 
-`scripts/ops/codexify_private_preview.sh` loads `docker-compose.yml` and
-`docker-compose.private-preview.yml`. The overlay gives the server alone
-the external `private_preview_chroma` volume with engine-local name
-`codexify_private_preview_chroma` and `nocopy: true`. It must use
-Docker-managed local storage without bind-backed driver options.
+The [ADR-067 private-preview refinement](./adr/067-operator-approved-derived-chroma-retirement.md)
+is frozen architecture, not deployed configuration. The existing entry point
+`scripts/ops/codexify_private_preview.sh` explicitly loads `docker-compose.yml`
+and `docker-compose.private-preview.yml`, not `docker-compose.override.yml`.
+The narrow implementation target is the private-preview overlay and
+`tests/ops/test_private_preview_contract.py`; live recovery is a separate task.
+
+The selected engine-local volume is `codexify_private_preview_chroma`, referenced
+by Compose key `private_preview_chroma` with `external: true`. It must use
+Docker-managed local storage without bind-backed driver options. Backend,
+chat and embedding workers, and separately enabled ingestion/backfill consumers
+must resolve the same volume at `/app/.chroma`, with `nocopy: true` and common
+vector backend/path/collection configuration. In particular, the preview must
+add the chat-worker mount currently absent from the explicit Compose pair.
 
 The human operator owns volume identity acceptance, creation, preservation and
 ADR-067 retirement. Service restart, container recreation, reconciliation, image

@@ -39,14 +39,6 @@ Source anchors:
 
 The vector store is a derived retrieval/index artefact, not canonical application authority: Postgres remains the sole source of truth, and semantic retrieval corpus state is never promoted to authority. When a persisted Chroma index cannot be consumed by the supported `chromadb==1.0.15` runtime, [[adr/067-operator-approved-derived-chroma-retirement|ADR-067]] governs the operator-approved preserve-retire-rebuild handling: the historical bytes must be preserved as evidence before the active index is retired, a fresh store is initialised exclusively through the canonical runtime, no records are copied from the retired store into the fresh one, and restoration of the historical store requires a separate ADR-gated task.
 
-Under [amended ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md),
-only the internal Chroma server opens the deployed persistence directory.
-Guardian and the consuming workers use the configured HTTP endpoint at
-`chroma:8000` and fail closed on service failure. Embedded access requires
-an isolated single owner. Document embedding and chat workers read canonical
-bodies from the read-only media mount. Neither the derived index nor private
-import staging substitutes for authorized canonical readback.
-
 ### Private-preview Chroma persistence decision
 
 The [private-preview refinement of ADR-067](./adr/067-operator-approved-derived-chroma-retirement.md)
@@ -57,7 +49,7 @@ host; implementation and live recovery are still pending.
 | --- | --- |
 | Canonical authority | Postgres; no Persona ownership, revision, manifest, binding, or selection change |
 | Derived retrieval state | Chroma, rebuildable only from canonical supported sources or deterministic supported built-ins |
-| Logical runtime path | `/app/.chroma`, mounted only by the `chroma` service |
+| Logical runtime path | `/app/.chroma`, shared by backend and applicable workers/ingestion tools |
 | Physical preview persistence | One Docker-managed local volume, `codexify_private_preview_chroma`, declared external to Compose lifecycle; no host-bind driver options |
 | Identity and lifetime | Operator-owned acceptance/retirement; same volume across service restart, container recreation, reconciliation, image replacement, and host reboot while Docker storage survives |
 | Historical preservation | Immutable, separately retained outside active storage; no historical content or SQLite-byte migration into the fresh store |
@@ -500,19 +492,6 @@ invariant is established.
 
 ## Data Risk Hotspots
 
-### Structured-content account archive and binary custody
-
-Structured pages, databases, and record pages remain in the canonical
-`uploaded_documents` and `media_assets` ownership domain. The account archive
-v12 adds snapshot receipts, source mappings, and attachment occurrence custody
-as explicit payload families. Restore validates archive hashes and references,
-then writes bundled bytes to destination storage before the canonical database
-transaction inserts their asset and document references. PostgreSQL and object
-storage are separate durability systems: a failed restore can leave safe,
-unreferenced staged bytes, but it must not publish a reference to missing or
-unverified data. Archive receipts preserve historical provenance; they do not
-restore Connection, worker-attempt, or import-execution authority.
-
 - PII surfaces:
   - `chat_messages.content`
   - `uploaded_documents.parsed_text`
@@ -552,9 +531,8 @@ Redis currently carries multiple distinct responsibilities for the main chat loo
 - `codexify:queue:chat-embed`
   - background embedding queue for chat messages adjacent to the main completion path
 - `codexify:queue:account-import`
-  - account-import work queue for existing OpenAI account exports and explicitly admitted Notion structured-content imports; payloads contain only job/account identity, while manifests and checkpoints remain in Postgres
-  - startup recovery republishes durable `queued`/`running` jobs after worker restart; structured imports revalidate their fenced attempt, admission, Project and Connection before remote work or publication
-  - recovery is resume support, not exactly-once queue delivery; terminal jobs are not restarted after queue redelivery, and the G2.4c scripted proof does not qualify Redis delivery or acknowledgment behavior
+  - dedicated OpenAI account-export work queue; payloads contain only job/account identity, while file manifests and checkpoints remain in Postgres
+  - startup recovery republishes durable `queued`/`running` jobs after worker restart; this is resume support, not exactly-once queue delivery
 - health-probe queue keys
   - `/health/chat` creates an ephemeral probe queue and performs a bounded push/pop round trip
   - this proves Redis queue operations are reachable for that probe, not end-to-end completion progress

@@ -116,9 +116,6 @@ def test_upgrade_creation_immutability_and_downgrade(database_with_current_orm):
     command.downgrade(config, f"{REVISION}@{PARENT}")
     command.upgrade(config, REVISION)
 
-    # The current Guardian ORM checks the complete table inventory, including
-    # structured content. Exercise it on the integrated schema.
-    command.upgrade(config, "head")
     pg = PgDB(url)
     orm = GuardianDB(migration_url)
     try:
@@ -219,11 +216,6 @@ def test_upgrade_creation_immutability_and_downgrade(database_with_current_orm):
             )
         assert read_message(url, native_message)[0] == "edited"
         assert read_message(url, native_message)[1]["embedding_status"] == "ready"
-        # Return to the exact historical branches before testing the custody
-        # guard. The voice merge also joined the independent import lineage.
-        command.downgrade(config, REVISION)
-        command.downgrade(config, INACTIVE_VOICE_BUDGET)
-        assert read_message(url, orm_message)[1:] == (ASSERTION, "native_user_v1")
         with pytest.raises(
             Exception, match="Cannot remove existing native message origin custody"
         ):
@@ -420,7 +412,6 @@ def test_reader_screens_canonical_custody_before_fetching_excerpts(
     url, migration_url, config = database_with_current_orm
     thread, other_thread, legacy = seed_parent(url)
     command.upgrade(config, REVISION)
-    command.upgrade(config, "head")
     pg = PgDB(url)
     orm = GuardianDB(migration_url)
     try:
