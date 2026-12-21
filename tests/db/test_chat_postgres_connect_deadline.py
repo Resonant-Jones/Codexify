@@ -200,7 +200,7 @@ def test_late_native_connection_return_is_closed(monkeypatch):
         return LateConnection()
 
     monkeypatch.setattr(bounds.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(psycopg.Connection, "_connect_gen", classmethod(late_gen))
+    monkeypatch.setattr(psycopg.Connection, "_connect_gen", classmethod(late_gen), raising=False)
     with bounds.accepted_postgres_query_scope(snapshot()):
         with pytest.raises(AcceptedChatTaskDeadlineExceeded):
             next(bounds.AcceptedDeadlineConnection._connect_gen())
@@ -225,7 +225,9 @@ def test_native_socket_replacement_reusing_descriptor_is_observed(monkeypatch):
         assert first_reader.recv(16) == b"second"
         return result
 
-    monkeypatch.setattr(psycopg.Connection, "_connect_gen", classmethod(replacing_gen))
+    monkeypatch.setattr(
+        psycopg.Connection, "_connect_gen", classmethod(replacing_gen), raising=False
+    )
     try:
         with bounds.accepted_postgres_query_scope(snapshot(1)):
             with pytest.raises(StopIteration) as completed:

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import psycopg
-from psycopg import waiting
+from psycopg import generators, waiting
 from psycopg._conninfo_utils import get_param, is_ip_address, split_attempts
 from psycopg.conninfo import conninfo_to_dict, timeout_from_conninfo
 from sqlalchemy.pool import QueuePool
@@ -329,20 +329,44 @@ class AcceptedDeadlineConnection(psycopg.Connection):
         return params
 
     @classmethod
+    def _connect_attempt(cls, conninfo, *, timeout):
+        # Psycopg 3.3.10+ calls this per host instead of _connect_gen.
+        # Leave ordinary connections and upstream multi-host policy alone.
+        parent = super()
+        budget = _budget.get()
+        if budget is None:
+            return parent._connect_attempt(conninfo, timeout=timeout)
+
+        def connect():
+            pgconn = yield from generators.connect(conninfo)
+            try:
+                return cls(pgconn)
+            except BaseException:
+                pgconn.finish()
+                raise
+
+        return cls._drive_bounded_connection(connect(), budget, timeout)
+
+    @classmethod
     def _connect_gen(cls, conninfo="", **kwargs):
-        # Driver 3.2 passes its timeout into this generator; 3.3 applies it in
-        # the outer wait_conn. Retain the driver's policy and final connection
-        # setup without copying connect() or changing library-global waiting.
+        # Older Psycopg versions drive this generator directly. 3.2 passes
+        # the driver's timeout here; 3.3 through 3.3.9 sets it on its waiter.
         gen = super()._connect_gen(conninfo, **kwargs)
         budget = _budget.get()
         if budget is None:
             return (yield from gen)
+        policy = kwargs.get("timeout")
+        if policy is None:
+            policy = timeout_from_conninfo(conninfo_to_dict(conninfo))
+        return cls._drive_bounded_connection(gen, budget, policy)
+
+    @staticmethod
+    def _drive_bounded_connection(gen, budget, policy):
+        # This generator drains the native wait itself; the outer driver
+        # waiter receives only the result or the original timeout disposition.
         result = None
         try:
             budget.remaining()
-            policy = kwargs.get("timeout")
-            if policy is None:
-                policy = timeout_from_conninfo(conninfo_to_dict(conninfo))
             policy_end = time.monotonic() + policy if policy > 0 else None
             try:
                 with selectors.DefaultSelector() as selector:
