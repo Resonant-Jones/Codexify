@@ -8,6 +8,8 @@ import openaiOfficialSrc from "@/assets/brands/openai/openai-official.png";
 import anthropicOfficialSrc from "@/assets/brands/anthropic/Rusty-Butthole.png";
 import codexifyMarkSrc from "@/assets/brands/codexify/codexify-mark.png";
 
+export const SIDEBAR_ALL_PROJECTS_SCOPE_ID = "__all_projects__";
+
 /* ================================
    Project Normalization (codex)
 ================================ */

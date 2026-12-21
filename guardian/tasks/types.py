@@ -763,6 +763,29 @@ class PersonaSelectionSnapshot:
         return cls(**payload)
 
 
+@dataclass(frozen=True)
+class ProjectInstructionSnapshot:
+    """Pinned Project instruction revision; never carries instruction content."""
+
+    project_id: int
+    revision_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.project_id) is not int or self.project_id < 1:
+            raise ValueError("project_id must be a positive integer")
+        if not isinstance(self.revision_id, str) or not self.revision_id.strip():
+            raise ValueError("revision_id must be a non-blank string")
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ProjectInstructionSnapshot:
+        if not isinstance(payload, dict) or set(payload) != {
+            "project_id",
+            "revision_id",
+        }:
+            raise ValueError("project_instruction_snapshot requires exactly both fields")
+        return cls(**payload)
+
+
 @dataclass(kw_only=True)
 class ChatCompletionTask(BaseTask):
     type: str = "chat_completion"
@@ -802,6 +825,7 @@ class ChatCompletionTask(BaseTask):
     hosted_room_invocation: HostedRoomInvocationMetadata | None = None
     # None is reserved for historical tasks without an acceptance snapshot.
     persona_selection_snapshot: PersonaSelectionSnapshot | None = None
+    project_instruction_snapshot: ProjectInstructionSnapshot | None = None
     accepted_at: str | None = None
     work_deadline_at: str | None = None
     terminal_deadline_at: str | None = None
@@ -824,6 +848,12 @@ class ChatCompletionTask(BaseTask):
         ):
             self.persona_selection_snapshot = PersonaSelectionSnapshot.from_dict(
                 self.persona_selection_snapshot
+            )
+        if self.project_instruction_snapshot is not None and not isinstance(
+            self.project_instruction_snapshot, ProjectInstructionSnapshot
+        ):
+            self.project_instruction_snapshot = ProjectInstructionSnapshot.from_dict(
+                self.project_instruction_snapshot
             )
         self.request_id, _ = normalize_request_id(self.request_id)
         self.task_id = normalize_optional_identifier(self.task_id) or str(uuid.uuid4())
@@ -889,6 +919,7 @@ class ChatCompletionTask(BaseTask):
                 payload.get("hosted_room_invocation")
             ),
             persona_selection_snapshot=payload.get("persona_selection_snapshot"),
+            project_instruction_snapshot=payload.get("project_instruction_snapshot"),
             **{name: payload.get(name) for name in DEADLINE_FIELDS},
             **base,
         )

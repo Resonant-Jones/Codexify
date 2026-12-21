@@ -12,6 +12,7 @@ import {
   resolveSidebarThreadBucketId,
   threadBelongsToGeneral,
   SIDEBAR_ORIGIN_OPTIONS,
+  SIDEBAR_ALL_PROJECTS_SCOPE_ID,
   type SidebarOriginOption,
 } from "./sidebarPresentation";
 
@@ -425,7 +426,9 @@ export function useSidebarThreads({
       resolveSidebarThreadBucketId(thread, projects, generalProjectId);
 
     const base =
-      currentProjectId === null || isGeneralScope
+      currentProjectId === SIDEBAR_ALL_PROJECTS_SCOPE_ID
+        ? threadList.filter((thread) => !thread.archivedAt)
+        : currentProjectId === null || isGeneralScope
         ? threadList.filter((thread) => threadBelongsToGeneral(thread, projects, generalProjectId))
         : threadList.filter((thread) => {
             const bucketId = resolveBucket(thread);
@@ -458,6 +461,7 @@ export function useSidebarThreads({
   }, [originSystem, scopedThreads]);
 
   const scopeLabel = useMemo(() => {
+    if (currentProjectId === SIDEBAR_ALL_PROJECTS_SCOPE_ID) return "All Projects";
     if (currentProjectId === null) return "General";
     if (currentProjectId) {
       const proj = projects.find((p) => String(p.id) === String(currentProjectId));

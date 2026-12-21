@@ -379,10 +379,41 @@ describe("ChatGPTImportModal account export intake", () => {
     expect(coordinator.start).toHaveBeenCalledWith(expect.any(Array), "anthropic");
     const [startFiles, startSource, startOptions] =
       coordinator.start.mock.calls[0];
-    expect(startFiles).toEqual(expect.any(Array));
+    expect(startFiles.map((item: any) => item.relativePath)).toEqual([
+      "conversations.json",
+    ]);
     expect(startSource).toBe("anthropic");
     // Only files and canonical source flow through the seam.
     expect(startOptions).toBeUndefined();
+  });
+
+  it("removes the selected folder name from Claude folder-picker paths", async () => {
+    const user = userEvent.setup();
+    const conversations = new File(["[]"], "conversations.json");
+    const project = new File(["{}"], "project.json");
+    Object.defineProperty(conversations, "webkitRelativePath", {
+      value: "synthetic-export/conversations.json",
+    });
+    Object.defineProperty(project, "webkitRelativePath", {
+      value: "synthetic-export/projects/project.json",
+    });
+    render(<ChatGPTImportModal open onOpenChange={vi.fn()} userName="account-a" />);
+
+    await user.click(screen.getByTestId("account-import-source-anthropic"));
+    const folderInput = document.querySelector(
+      'input[type="file"][webkitdirectory]'
+    ) as HTMLInputElement;
+    fireEvent.change(folderInput, {
+      target: { files: [conversations, project] },
+    });
+
+    await waitFor(() => expect(coordinator.start).toHaveBeenCalledOnce());
+    const [files, sourceSystem] = coordinator.start.mock.calls[0];
+    expect(sourceSystem).toBe("anthropic");
+    expect(files.map((item: any) => item.relativePath)).toEqual([
+      "conversations.json",
+      "projects/project.json",
+    ]);
   });
 
   it("does not stage a fresh OpenAI export before the owner explicitly selects a source", async () => {

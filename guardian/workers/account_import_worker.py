@@ -329,6 +329,23 @@ def process_account_import_task(
                         - anthropic_result.conversations_failed,
                     ),
                     "conversations_failed": anthropic_result.conversations_failed,
+                    "projects_identified": sum(
+                        item.get("record_status") == "identified"
+                        for item in (
+                            anthropic_result.project_preview.projects
+                            if anthropic_result.project_preview
+                            else ()
+                        )
+                    ),
+                    "projects_created": anthropic_result.projects_created,
+                    "projects_reused": anthropic_result.projects_reused,
+                    "instruction_drafts_created": anthropic_result.instruction_drafts_created,
+                    "unresolved_project_memberships": (
+                        anthropic_result.unassigned_chat_count
+                    ),
+                    "copied_extracted_text_count": len(anthropic_result.documents),
+                    "reference_link_count": anthropic_result.reference_link_count,
+                    "unavailable_original_count": anthropic_result.unavailable_original_count,
                     "conversation_transactions_committed": (
                         anthropic_result.conversations_imported > 0
                         or anthropic_result.canonical_duplicate_count > 0
@@ -379,20 +396,22 @@ def process_account_import_task(
                                     source_message_id=item.source_message_id,
                                     source_project_id=item.source_project_id,
                                     source_document_id=item.source_document_id,
+                                    source_project_status=item.source_project_status,
+                                    materialization=item.materialization,
                                 )
                             )
                         except Exception as exc:
                             logger.warning(
-                                "[account-import] Claude text document skipped job_id=%s path=%s error=%s",
+                                "[account-import] Claude text document skipped job_id=%s path=%s error_type=%s",
                                 job_id,
                                 item.path,
-                                exc,
+                                type(exc).__name__,
                             )
                             skipped.append(
                                 {
                                     "path": item.path,
                                     "code": "document_import_failed",
-                                    "message": str(exc) or exc.__class__.__name__,
+                                    "message": "The extracted text could not be saved.",
                                 }
                             )
                     service.record_media_batch(
@@ -401,23 +420,16 @@ def process_account_import_task(
                         results=results,
                         skipped=skipped,
                     )
-                missing_originals = [
-                    {
-                        "path": f"anthropic/reference-only/{index}",
-                        "code": "source_binary_unavailable",
-                        "message": "Source export contained a file reference without original bytes.",
-                    }
-                    for index in range(anthropic_result.reference_only_count)
-                    if f"anthropic/reference-only/{index}" not in completed_media_paths
-                ]
                 for start in range(
-                    0, len(missing_originals), service.limits.media_batch_size
+                    0,
+                    len(anthropic_result.warning_details),
+                    service.limits.media_batch_size,
                 ):
                     service.record_media_batch(
                         job_id=job_id,
                         user_id=user_id,
                         results=[],
-                        skipped=missing_originals[
+                        warnings=anthropic_result.warning_details[
                             start : start + service.limits.media_batch_size
                         ],
                     )

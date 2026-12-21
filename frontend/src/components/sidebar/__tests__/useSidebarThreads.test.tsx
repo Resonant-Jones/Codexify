@@ -379,4 +379,35 @@ describe("useSidebarThreads canonical origin lens", () => {
       "13",
     ]);
   });
+
+  it("shows the same canonical Claude thread ID in its Project and the all-Projects Claude view", () => {
+    const importedThread = createThread("canonical-thread-77", {
+      projectId: "claude-project-1",
+      originSystem: "anthropic",
+    });
+    const projects = [
+      { id: "general-1", name: "General", icon: "📁" },
+      { id: "claude-project-1", name: "Claude Research", icon: "🧭" },
+    ];
+    const { result, rerender } = renderHook(
+      ({ projectId }) => useSidebarThreads({
+        initialThreads: [importedThread],
+        projectId,
+        originSystem: "anthropic",
+        projects,
+      }),
+      { initialProps: { projectId: "claude-project-1" } },
+    );
+
+    expect(result.current.displayThreads.map((thread) => thread.id)).toEqual([
+      "canonical-thread-77",
+    ]);
+    expect(result.current.scopeLabel).toBe("Claude Research");
+
+    rerender({ projectId: "__all_projects__" });
+    expect(result.current.displayThreads.map((thread) => thread.id)).toEqual([
+      "canonical-thread-77",
+    ]);
+    expect(result.current.scopeLabel).toBe("All Projects");
+  });
 });

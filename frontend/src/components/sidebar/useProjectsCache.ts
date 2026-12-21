@@ -217,6 +217,15 @@ export function useProjectsCache({
     };
   }, [auth.ready, auth.status, auth.token, canLoadProjects, enabled, refreshProjectsFromServer, sessionScope]);
 
+  useEffect(() => {
+    if (!enabled || !loadedForCurrentAuth || typeof window === "undefined") return;
+    const refresh = () => {
+      void refreshProjectsFromServer();
+    };
+    window.addEventListener("cfy:projects:refresh", refresh);
+    return () => window.removeEventListener("cfy:projects:refresh", refresh);
+  }, [enabled, loadedForCurrentAuth, refreshProjectsFromServer]);
+
   const looseCount = useMemo(
     () => (threadsForLooseCount || []).filter((t) => !t.projectId).length,
     [threadsForLooseCount]

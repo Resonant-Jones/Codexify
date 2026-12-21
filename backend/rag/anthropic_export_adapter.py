@@ -9,20 +9,22 @@ and preserves Anthropic source provenance via the established
 Invariants (must remain true after any future edit):
 
 1. The adapter is a thin source-detection + conversation-normalization layer.
-   It never writes directly to chat tables, never creates Codexify Projects,
-   never mutates personal-facts / memory / persona state, and never produces
-   media-asset rows.
+   It never writes directly to chat tables or media-asset rows, and never
+   mutates personal-facts, account memory, or persona state. Identified source
+   Projects are resolved through the account-import Project-binding service.
 2. The adapter does not invent a second worker, queue, job table, route, or
    persistence path. It exists to be called from the existing
    ``OpenAIAccountImportService`` / ``account_import_worker`` seams when an
    account-export job declares ``source_system="anthropic"``.
-3. Anthropic ``projects/*.json`` may provide document text, but must not
-   create Codexify Projects. ``users.json`` and ``memories.json`` remain
-   outside this import.
-4. Anthropic ``files[]`` references have no recoverable original bytes in
-   the inspected export. Attachment ``extracted_content`` and project-doc
-   ``content`` are reported as derivative text documents to the worker.
-   The adapter never fabricates original binaries or writes media rows.
+3. Only an exact ``projects/<uuid>.json`` record whose payload UUID matches
+   the basename can identify a source Project. Chats join only through an
+   explicit ``project_uuid``. ``users.json``, memory payloads, and other
+   export files remain outside this import. Only supported chat and Project
+   records are opened.
+4. Extracted attachment/project-document text is materialized only as a
+   derivative text document. File references and missing originals remain
+   distinct metadata-only warnings. The adapter never fabricates original
+   binaries or writes media rows.
 5. Provenance is structural: the adapter stamps
    ``_codexify_import_metadata.anthropic_export_format`` and
    ``_codexify_import_metadata.anthropic_export_source_path`` on every
@@ -34,12 +36,21 @@ Invariants (must remain true after any future edit):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+
+from guardian.core.anthropic_import_routing import (
+    ANTHROPIC_LOGICAL_SOURCE,
+    ANTHROPIC_PROVIDER,
+    AnthropicProjectPlacementConflict,
+    ensure_anthropic_project_binding,
+)
+from guardian.core.project_instructions import create_import_instruction_draft
+from guardian.db.models import ProjectInstructionRevision, User
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +206,15 @@ def _coerce_path(root: str | Path) -> Path:
     return Path(root).expanduser().resolve()
 
 
+def _is_supported_project_record_path(relative_path: str) -> bool:
+    parts = Path(relative_path).parts
+    return (
+        len(parts) == 2
+        and parts[0] == "projects"
+        and Path(relative_path).suffix.lower() == ".json"
+    )
+
+
 def scan_anthropic_export_root(root_path: str | Path) -> AnthropicExportInventory:
     """Walk an extracted Anthropic export root and produce a bounded inventory.
 
@@ -230,6 +250,12 @@ def scan_anthropic_export_root(root_path: str | Path) -> AnthropicExportInventor
             rel = path.resolve().relative_to(relative_root).as_posix()
         except ValueError:
             rel = path.name
+        # Keep memory, user, and unrelated export payloads outside the import
+        # boundary. Do not read or classify them, even for structural sniffing.
+        if rel not in _CANDIDATE_CONVERSATION_FILENAMES and not (
+            _is_supported_project_record_path(rel)
+        ):
+            continue
         try:
             size = path.stat().st_size
         except OSError:
@@ -310,15 +336,276 @@ class AnthropicExtractedTextDocument:
     source_message_id: str | None = None
     source_project_id: str | None = None
     source_document_id: str | None = None
+    source_project_status: str | None = None
+    materialization: str = "copied_extracted_text"
+
+
+@dataclass(frozen=True)
+class AnthropicDocumentAvailability:
+    """Metadata-only report for a reference or original that cannot be copied."""
+
+    path: str
+    availability: str
+    source_thread_id: str | None = None
+    source_message_id: str | None = None
+    source_project_id: str | None = None
+    source_document_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AnthropicProjectPreview:
+    """Metadata-only project inventory; never carries instruction/chat text."""
+
+    projects: tuple[dict[str, Any], ...]
+    chat_memberships: tuple[dict[str, Any], ...]
+    unresolved_chat_count: int
+    warning_count: int
+    warnings: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "projects": [dict(item) for item in self.projects],
+            "chat_memberships": [dict(item) for item in self.chat_memberships],
+            "unresolved_chat_count": self.unresolved_chat_count,
+            "warning_count": self.warning_count,
+            "warnings": [dict(item) for item in self.warnings],
+        }
+
+
+@dataclass(frozen=True)
+class AnthropicProjectRecord:
+    """Supported source Project fields; instruction text stays out of repr/results."""
+
+    source_project_id: str
+    source_path: str
+    display_name: str
+    instruction_text: str | None = field(default=None, repr=False)
+
+
+def extract_anthropic_project_records(
+    inventory: AnthropicExportInventory,
+    preview: AnthropicProjectPreview,
+) -> tuple[AnthropicProjectRecord, ...]:
+    """Read only uniquely identified Project records from the supported shape."""
+    identified_paths = {
+        str(item["source_path"])
+        for item in preview.projects
+        if item.get("record_status") == "identified"
+    }
+    records: list[AnthropicProjectRecord] = []
+    for file_record in inventory.files:
+        if file_record.path not in identified_paths:
+            continue
+        try:
+            payload = json.loads(
+                Path(file_record.absolute_path).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        source_project_id = payload.get("uuid")
+        if (
+            not isinstance(source_project_id, str)
+            or not source_project_id
+            or Path(file_record.path).parts != ("projects", f"{source_project_id}.json")
+        ):
+            continue
+        display_name = payload.get("name")
+        if not isinstance(display_name, str) or not display_name.strip():
+            display_name = f"Claude Project {source_project_id[:8]}"
+        instruction = payload.get("prompt_template")
+        instruction_text = (
+            instruction if isinstance(instruction, str) and instruction.strip() else None
+        )
+        records.append(
+            AnthropicProjectRecord(
+                source_project_id=source_project_id,
+                source_path=file_record.path,
+                display_name=display_name,
+                instruction_text=instruction_text,
+            )
+        )
+    return tuple(records)
+
+
+def preview_anthropic_project_metadata(
+    inventory: AnthropicExportInventory,
+    conversations: list[AnthropicExtractedConversation],
+) -> AnthropicProjectPreview:
+    """Build a metadata-only preview from exact source IDs.
+
+    This is deliberately preview-only. It recognizes the observed
+    ``projects/<uuid>.json`` project-record shape and an explicit string
+    ``project_uuid`` on a conversation. Names, titles, filenames other than
+    the UUID basename, and approximate matches never establish membership.
+    It reads only project metadata and instruction shape, not instruction
+    text. Unknown or ambiguous IDs remain unresolved and increment warnings.
+    """
+
+    project_rows: list[dict[str, Any]] = []
+    project_ids: dict[str, int] = {}
+    warning_count = 0
+    warnings: list[dict[str, Any]] = []
+
+    for record in inventory.files:
+        if (
+            not _is_supported_project_record_path(record.path)
+            or record.detected_kind != "json_object"
+        ):
+            continue
+        try:
+            payload = json.loads(
+                Path(record.absolute_path).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            warning_count += 1
+            warnings.append(
+                {"path": record.path, "code": "project_record_unreadable"}
+            )
+            continue
+        if not isinstance(payload, dict):
+            warning_count += 1
+            warnings.append(
+                {"path": record.path, "code": "project_record_not_object"}
+            )
+            continue
+
+        source_project_id = payload.get("uuid")
+        if (
+            not isinstance(source_project_id, str)
+            or not source_project_id
+            or Path(record.path).stem != source_project_id
+        ):
+            warning_count += 1
+            warnings.append(
+                {"path": record.path, "code": "project_record_identity_unverified"}
+            )
+            continue
+
+        project_ids[source_project_id] = project_ids.get(source_project_id, 0) + 1
+        instruction_value = payload.get("prompt_template")
+        instruction_present = (
+            isinstance(instruction_value, str) and bool(instruction_value.strip())
+        )
+        project_rows.append(
+            {
+                "source_project_id": source_project_id,
+                "source_path": record.path,
+                "instruction_field": "prompt_template"
+                if "prompt_template" in payload
+                else None,
+                "instruction_present": instruction_present,
+                "instruction_characters": len(instruction_value)
+                if isinstance(instruction_value, str)
+                else 0,
+                "instruction_text_included": False,
+            }
+        )
+
+    for row in project_rows:
+        if project_ids[row["source_project_id"]] > 1:
+            row["record_status"] = "duplicate_source_project_id"
+            warning_count += 1
+            warnings.append(
+                {
+                    "path": row["source_path"],
+                    "code": "duplicate_source_project_id",
+                    "source_project_id": row["source_project_id"],
+                }
+            )
+        else:
+            row["record_status"] = "identified"
+
+    memberships: list[dict[str, Any]] = []
+    unresolved_chat_keys: set[tuple[str, str | int]] = set()
+    chat_project_claims: dict[str, set[str | None]] = {}
+    for extracted in conversations:
+        conversation = extracted.conversation
+        chat_id = conversation.get("uuid") or conversation.get("id")
+        if not isinstance(chat_id, str) or not chat_id:
+            continue
+        raw_project_id = conversation.get("project_uuid")
+        project_id = (
+            raw_project_id
+            if isinstance(raw_project_id, str) and raw_project_id
+            else None
+        )
+        chat_project_claims.setdefault(chat_id, set()).add(project_id)
+
+    for record_index, extracted in enumerate(conversations):
+        conversation = extracted.conversation
+        source_chat_id = conversation.get("uuid") or conversation.get("id")
+        source_chat_id = source_chat_id if isinstance(source_chat_id, str) else None
+        source_project_id = conversation.get("project_uuid")
+        if (
+            source_chat_id is not None
+            and len(chat_project_claims.get(source_chat_id, ())) > 1
+        ):
+            status = "unresolved_ambiguous_source_chat_id"
+            source_project_id = (
+                source_project_id if isinstance(source_project_id, str) else None
+            )
+        elif not isinstance(source_project_id, str) or not source_project_id:
+            status = "unresolved_missing_project_uuid"
+            source_project_id = None
+        elif project_ids.get(source_project_id) == 1:
+            status = "verified_explicit_source_id"
+        else:
+            status = "unresolved_unknown_or_ambiguous_project_uuid"
+        if status.startswith("unresolved"):
+            unresolved_chat_keys.add(
+                ("id", source_chat_id)
+                if source_chat_id is not None
+                else (extracted.source_path, record_index)
+            )
+            warning_count += 1
+        memberships.append(
+            {
+                "source_chat_id": source_chat_id,
+                "source_path": extracted.source_path,
+                "source_record_index": record_index,
+                "source_project_id": source_project_id,
+                "status": status,
+            }
+        )
+        if status.startswith("unresolved"):
+            warnings.append(
+                {
+                    "path": extracted.source_path,
+                    "code": status,
+                    "source_chat_id": source_chat_id,
+                    "source_record_index": record_index,
+                    "source_project_id": source_project_id,
+                }
+            )
+
+    return AnthropicProjectPreview(
+        projects=tuple(project_rows),
+        chat_memberships=tuple(memberships),
+        unresolved_chat_count=len(unresolved_chat_keys),
+        warning_count=warning_count,
+        warnings=tuple(warnings),
+    )
 
 
 def extract_anthropic_text_documents(
     inventory: AnthropicExportInventory,
     conversations: list[AnthropicExtractedConversation],
-) -> tuple[list[AnthropicExtractedTextDocument], int]:
-    """Keep only source-provided text; report references lacking recoverable bytes."""
+    preview: AnthropicProjectPreview | None = None,
+) -> tuple[list[AnthropicExtractedTextDocument], list[AnthropicDocumentAvailability]]:
+    """Copy source-provided text and report references/originals without bytes."""
     documents: list[AnthropicExtractedTextDocument] = []
-    reference_only_count = 0
+    unavailable: list[AnthropicDocumentAvailability] = []
+    project_status_by_path = {
+        str(item["source_path"]): str(item.get("record_status") or "unverified")
+        for item in (preview.projects if preview is not None else ())
+    }
+    membership_by_chat = {
+        str(item["source_chat_id"]): item
+        for item in (preview.chat_memberships if preview is not None else ())
+        if item.get("source_chat_id")
+    }
 
     def stable_path(kind: str, *parts: str) -> str:
         digest = hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
@@ -327,13 +614,48 @@ def extract_anthropic_text_documents(
     for extracted in conversations:
         conversation = extracted.conversation
         thread_id = str(conversation.get("uuid") or conversation.get("id") or "") or None
+        membership = membership_by_chat.get(thread_id or "")
+        raw_project_id = conversation.get("project_uuid")
+        source_project_id = (
+            raw_project_id
+            if isinstance(raw_project_id, str) and raw_project_id
+            else None
+        )
+        source_project_status = (
+            str(membership.get("status")) if membership is not None else None
+        )
         for message in conversation.get("chat_messages", []):
             if not isinstance(message, dict):
                 continue
             message_id = str(message.get("uuid") or message.get("id") or "") or None
             files = message.get("files")
             if isinstance(files, list):
-                reference_only_count += sum(isinstance(item, dict) for item in files)
+                for index, item in enumerate(files):
+                    if not isinstance(item, dict):
+                        continue
+                    has_link = any(
+                        isinstance(item.get(key), str) and bool(item[key].strip())
+                        for key in ("url", "uri", "link", "download_url")
+                    )
+                    unavailable.append(
+                        AnthropicDocumentAvailability(
+                            path=stable_path(
+                                "references", extracted.source_path,
+                                thread_id or "", message_id or "", str(index),
+                            ),
+                            availability="reference_link" if has_link else "unavailable_original",
+                            source_thread_id=thread_id,
+                            source_message_id=message_id,
+                            source_document_id=next(
+                                (
+                                    str(item[key])
+                                    for key in ("uuid", "id", "file_id")
+                                    if isinstance(item.get(key), str) and item[key]
+                                ),
+                                None,
+                            ),
+                        )
+                    )
             attachments = message.get("attachments")
             if not isinstance(attachments, list):
                 continue
@@ -342,6 +664,27 @@ def extract_anthropic_text_documents(
                     continue
                 content = attachment.get("extracted_content")
                 if not isinstance(content, str) or not content.strip():
+                    has_link = any(
+                        isinstance(attachment.get(key), str)
+                        and bool(attachment[key].strip())
+                        for key in ("url", "uri", "link", "download_url")
+                    )
+                    unavailable.append(
+                        AnthropicDocumentAvailability(
+                            path=stable_path(
+                                "attachments", extracted.source_path,
+                                thread_id or "", message_id or "", str(index),
+                            ),
+                            availability="reference_link" if has_link else "unavailable_original",
+                            source_thread_id=thread_id,
+                            source_message_id=message_id,
+                            source_document_id=str(
+                                attachment.get("uuid")
+                                or attachment.get("id")
+                                or ""
+                            ) or None,
+                        )
+                    )
                     continue
                 filename = str(attachment.get("file_name") or "attachment")
                 documents.append(AnthropicExtractedTextDocument(
@@ -353,11 +696,13 @@ def extract_anthropic_text_documents(
                     content=content,
                     source_thread_id=thread_id,
                     source_message_id=message_id,
+                    source_project_id=source_project_id,
+                    source_project_status=source_project_status,
                 ))
 
     for record in inventory.files:
         if (
-            "projects" not in Path(record.path).parts[:-1]
+            not _is_supported_project_record_path(record.path)
             or record.detected_kind != "json_object"
         ):
             continue
@@ -367,24 +712,54 @@ def extract_anthropic_text_documents(
             continue
         if not isinstance(payload, dict) or not isinstance(payload.get("docs"), list):
             continue
-        project_id = str(payload.get("uuid") or "") or None
+        raw_project_id = payload.get("uuid")
+        project_id = raw_project_id if isinstance(raw_project_id, str) and raw_project_id else None
+        project_identity_matches_path = (
+            project_id is not None and Path(record.path).stem == project_id
+        )
+        project_status = project_status_by_path.get(
+            record.path,
+            "identified" if project_identity_matches_path else "unverified",
+        )
+        if not project_identity_matches_path:
+            project_status = "unverified"
         for index, document in enumerate(payload["docs"]):
             if not isinstance(document, dict):
                 continue
             content = document.get("content")
             if not isinstance(content, str) or not content.strip():
+                has_link = any(
+                    isinstance(document.get(key), str)
+                    and bool(document[key].strip())
+                    for key in ("url", "uri", "link", "download_url")
+                )
+                document_id = str(document.get("uuid") or "") or None
+                unavailable.append(
+                    AnthropicDocumentAvailability(
+                        path=stable_path(
+                            "project-doc-references", record.path,
+                            document_id or str(index),
+                        ),
+                        availability="reference_link" if has_link else "unavailable_original",
+                        source_project_id=project_id,
+                        source_document_id=document_id,
+                    )
+                )
                 continue
             document_id = str(document.get("uuid") or "") or None
-            documents.append(AnthropicExtractedTextDocument(
-                path=stable_path(
-                    "project-docs", record.path, document_id or str(index),
-                ),
-                source_filename=str(document.get("filename") or "project-document"),
-                content=content,
-                source_project_id=project_id,
-                source_document_id=document_id,
-            ))
-    return documents, reference_only_count
+            documents.append(
+                AnthropicExtractedTextDocument(
+                    path=stable_path(
+                        "project-docs", record.path, document_id or str(index),
+                    ),
+                    source_filename=str(document.get("filename") or "project-document"),
+                    content=content,
+                    source_project_id=project_id,
+                    source_document_id=document_id,
+                    source_project_status=project_status,
+                )
+            )
+    return documents, unavailable
 
 
 @dataclass
@@ -406,8 +781,49 @@ class AnthropicImportResult:
     canonical_duplicate_count: int = 0
     conversations_failed: int = 0
     reference_only_count: int = 0
+    projects_created: int = 0
+    projects_reused: int = 0
+    instruction_drafts_created: int = 0
+    project_preview: AnthropicProjectPreview | None = None
     documents: list[AnthropicExtractedTextDocument] = field(default_factory=list, repr=False)
+    document_availability: list[AnthropicDocumentAvailability] = field(
+        default_factory=list, repr=False
+    )
+    warning_details: list[dict[str, Any]] = field(default_factory=list, repr=False)
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def reference_link_count(self) -> int:
+        return sum(
+            item.availability == "reference_link"
+            for item in self.document_availability
+        )
+
+    @property
+    def unavailable_original_count(self) -> int:
+        return sum(
+            item.availability == "unavailable_original"
+            for item in self.document_availability
+        )
+
+    @property
+    def unassigned_chat_count(self) -> int:
+        unresolved = [
+            item
+            for item in self.warning_details
+            if str(item.get("code", "")).startswith("project_membership_")
+        ]
+        return len(
+            {
+                ("id", str(item["source_chat_id"]))
+                if item.get("source_chat_id")
+                else (
+                    str(item.get("path", "")),
+                    int(item.get("source_record_index", index)),
+                )
+                for index, item in enumerate(unresolved)
+            }
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -417,8 +833,18 @@ class AnthropicImportResult:
             "messages_imported": self.messages_imported,
             "canonical_duplicate_count": self.canonical_duplicate_count,
             "conversations_failed": self.conversations_failed,
-            "reference_only_count": self.reference_only_count,
+            "projects_created": self.projects_created,
+            "projects_reused": self.projects_reused,
+            "instruction_drafts_created": self.instruction_drafts_created,
+            "project_preview": (
+                self.project_preview.to_dict() if self.project_preview else None
+            ),
             "documents_discovered": len(self.documents),
+            "copied_extracted_text_count": len(self.documents),
+            "reference_link_count": self.reference_link_count,
+            "unavailable_original_count": self.unavailable_original_count,
+            "unassigned_chat_count": self.unassigned_chat_count,
+            "warning_count": len(self.warning_details),
             "errors": list(self.errors),
         }
 
@@ -465,9 +891,9 @@ def extract_anthropic_conversations(
     """Read every positively-detected conversation corpus file and return the
     conversation records inside it, each tagged with its source path.
 
-    The function is read-only: it does not write anywhere. ``projects/``,
-    ``users.json``, and ``memories.json`` are not part of the inventory's
-    ``conversation_files`` and are therefore ignored here.
+    The function is read-only: it does not write anywhere. Project records are
+    inventoried separately; user and memory payloads are excluded by the
+    scanner and never opened.
 
     Records are returned in the natural file-order of the inventory so the
     caller can preserve deterministic ordering.
@@ -512,6 +938,103 @@ def extract_anthropic_conversations(
     return results
 
 
+def _persist_anthropic_project_records(
+    chatlog_db,
+    *,
+    user_id: str,
+    project_records: tuple[AnthropicProjectRecord, ...],
+    result: AnthropicImportResult,
+) -> dict[str, str]:
+    statuses: dict[str, str] = {}
+    for source_project in project_records:
+        binding = ensure_anthropic_project_binding(
+            chatlog_db,
+            user_id=user_id,
+            logical_source=ANTHROPIC_LOGICAL_SOURCE,
+            source_project_id=source_project.source_project_id,
+            display_name=source_project.display_name,
+        )
+        statuses[source_project.source_project_id] = binding.status
+        result.projects_created += int(binding.created)
+        result.projects_reused += int(not binding.created and binding.status == "active")
+
+        if binding.status in {"archived", "deleted"}:
+            result.warning_details.append(
+                {
+                    "path": source_project.source_path,
+                    "code": f"mapped_project_{binding.status}",
+                    "source_project_id": source_project.source_project_id,
+                    "message": (
+                        "The mapped Claude Project is archived; new source threads remain in Imports."
+                        if binding.status == "archived"
+                        else "The mapped Claude Project was deleted; replay will not recreate it."
+                    ),
+                }
+            )
+
+        if source_project.instruction_text is None:
+            continue
+        if binding.project_id is None or binding.status != "active":
+            result.warning_details.append(
+                {
+                    "path": source_project.source_path,
+                    "code": "instruction_draft_project_unavailable",
+                    "source_project_id": source_project.source_project_id,
+                    "message": "Claude Project Instructions could not be stored on an archived or deleted Project.",
+                }
+            )
+            continue
+
+        with chatlog_db._sa_session() as session:
+            owner = (
+                session.query(User.id)
+                .filter(User.id == user_id)
+                .with_for_update()
+                .first()
+            )
+            if owner is None:
+                raise AnthropicProjectPlacementConflict("Import account does not exist")
+            existing = (
+                session.query(ProjectInstructionRevision)
+                .filter_by(
+                    project_id=binding.project_id,
+                    user_id=user_id,
+                    source_provider=ANTHROPIC_PROVIDER,
+                    logical_source=ANTHROPIC_LOGICAL_SOURCE,
+                    source_project_id=source_project.source_project_id,
+                )
+                .with_for_update()
+                .one_or_none()
+            )
+            if (
+                existing is not None
+                and existing.content != source_project.instruction_text.strip()
+            ):
+                result.warning_details.append(
+                    {
+                        "path": source_project.source_path,
+                        "code": "source_instruction_changed_existing_preserved",
+                        "source_project_id": source_project.source_project_id,
+                        "message": (
+                            "The source instructions changed; the prior review draft "
+                            "or active revision was preserved."
+                        ),
+                    }
+                )
+            draft = create_import_instruction_draft(
+                session,
+                account_id=user_id,
+                project_id=binding.project_id,
+                provider=ANTHROPIC_PROVIDER,
+                logical_source=ANTHROPIC_LOGICAL_SOURCE,
+                source_project_id=source_project.source_project_id,
+                content=source_project.instruction_text,
+            )
+            if existing is None and draft.get("status") == "draft":
+                result.instruction_drafts_created += 1
+    return statuses
+
+
 def import_anthropic_export_path(
     root_path: str | Path,
     *,
@@ -520,11 +1043,9 @@ def import_anthropic_export_path(
     """Detect, extract, and persist an Anthropic account-export conversation
     corpus through the existing Claude ingestion entrypoint.
 
-    The function never writes to the chat / thread / message tables directly.
-    It delegates persistence to ``backend.rag.chatgpt_migration.ingest_claude_export``,
-    which is the authoritative Claude normalization + canonical writer. The
-    adapter's only responsibility is to feed that writer with the conversation
-    records it expects, with provenance attached.
+    Chat and message persistence remains delegated to the canonical Claude
+    writer. Project identity is created only from supported exact source
+    records, through the account-scoped Project binding service.
 
     Returns an ``AnthropicImportResult`` describing bounded per-job outcomes
     suitable for the worker to translate into ``source_summary`` evidence.
@@ -557,12 +1078,64 @@ def import_anthropic_export_path(
             ],
         )
 
-    # Defer the import to avoid an import cycle at module load (the
-    # chatgpt_migration module imports backend.rag.* helpers). The import is
-    # cheap and only happens on actual invocation.
-    from backend.rag.chatgpt_migration import ingest_claude_export
-
     result = AnthropicImportResult(conversations_discovered=len(extracted))
+    preview = preview_anthropic_project_metadata(inventory, extracted)
+    result.project_preview = preview
+    result.warning_details.extend(
+        dict(item)
+        for item in preview.warnings
+        if not str(item.get("code", "")).startswith("unresolved")
+    )
+    result.documents, result.document_availability = extract_anthropic_text_documents(
+        inventory, extracted, preview
+    )
+    result.reference_only_count = len(result.document_availability)
+    result.warning_details.extend(
+        {
+            "path": item.path,
+            "code": item.availability,
+            "message": (
+                "The export exposed a reference link without recoverable original bytes."
+                if item.availability == "reference_link"
+                else "The export did not include recoverable original bytes."
+            ),
+            "source_thread_id": item.source_thread_id,
+            "source_message_id": item.source_message_id,
+            "source_project_id": item.source_project_id,
+            "source_document_id": item.source_document_id,
+        }
+        for item in result.document_availability
+    )
+
+    # Defer imports to avoid the adapter/canonical-writer cycle at module load.
+    from backend.rag.chatgpt_migration import dependencies, ingest_claude_export
+
+    project_records = extract_anthropic_project_records(inventory, preview)
+    binding_statuses: dict[str, str] = {}
+    try:
+        if project_records:
+            chatlog_db = dependencies.chatlog_db
+            if not chatlog_db:
+                chatlog_db = dependencies.init_database()
+            if not chatlog_db:
+                raise AnthropicProjectPlacementConflict(
+                    "Database not available for account-owned Claude Projects"
+                )
+            binding_statuses = _persist_anthropic_project_records(
+                chatlog_db,
+                user_id=user_id,
+                project_records=project_records,
+                result=result,
+            )
+    except Exception as exc:
+        logger.error(
+            "anthropic_export_adapter: source Project preparation failed user_id=%s error_type=%s",
+            user_id,
+            type(exc).__name__,
+        )
+        result.errors.append("Account-owned Claude Project preparation failed.")
+        result.conversations_failed = len(extracted)
+        return result
 
     # The Claude ingestion entrypoint expects the full ``[conversations]``
     # payload shape in raw bytes (it re-parses internally). Round-tripping
@@ -577,15 +1150,29 @@ def import_anthropic_export_path(
         ],
         ensure_ascii=False,
     ).encode("utf-8")
+    verified_memberships = {
+        str(item["source_chat_id"]): str(item["source_project_id"])
+        for item in preview.chat_memberships
+        if item.get("status") == "verified_explicit_source_id"
+        and item.get("source_chat_id")
+        and binding_statuses.get(str(item.get("source_project_id"))) == "active"
+    }
 
     try:
-        stats = ingest_claude_export(payload_bytes, user_id=user_id)
+        stats = ingest_claude_export(
+            payload_bytes,
+            user_id=user_id,
+            logical_source=ANTHROPIC_LOGICAL_SOURCE,
+            verified_project_memberships=verified_memberships,
+        )
     except Exception as exc:  # pragma: no cover - adapter contract surface
-        logger.exception(
-            "anthropic_export_adapter: ingest_claude_export failed user_id=%s", user_id
+        logger.error(
+            "anthropic_export_adapter: ingest_claude_export failed user_id=%s error_type=%s",
+            user_id,
+            type(exc).__name__,
         )
         result.conversations_failed = len(extracted)
-        result.errors.append(f"ingest_claude_export_failed: {exc}")
+        result.errors.append("ingest_claude_export_failed")
         return result
 
     result.conversations_imported = _non_negative_int(
@@ -601,9 +1188,33 @@ def import_anthropic_export_path(
     result.canonical_duplicate_count = _non_negative_int(
         stats.get("canonical_duplicate_count", 0)
     )
-    result.documents, result.reference_only_count = extract_anthropic_text_documents(
-        inventory, extracted
-    )
+    for membership in preview.chat_memberships:
+        if membership["status"] == "verified_explicit_source_id":
+            binding_status = binding_statuses.get(
+                str(membership.get("source_project_id")), "unresolved"
+            )
+            if binding_status == "active":
+                continue
+        else:
+            binding_status = "unresolved"
+        result.warning_details.append(
+            {
+                "path": membership["source_path"],
+                "code": f"project_membership_{binding_status}",
+                "source_chat_id": membership.get("source_chat_id"),
+                "source_record_index": membership.get("source_record_index"),
+                "source_project_id": membership.get("source_project_id"),
+                "message": (
+                    "The mapped Claude Project is archived; this conversation remains in Imports."
+                    if binding_status == "archived"
+                    else (
+                        "The mapped Claude Project was deleted; this conversation remains in Imports."
+                        if binding_status == "deleted"
+                        else "No exact active source Project mapping was proven; this conversation remains in Imports."
+                    )
+                ),
+            }
+        )
     if result.conversations_failed:
         result.errors.append(
             f"Canonical Claude ingestion failed for {result.conversations_failed} conversation(s)."

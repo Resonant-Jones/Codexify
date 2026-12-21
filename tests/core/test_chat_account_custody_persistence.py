@@ -14,10 +14,14 @@ from guardian.core.db import (
 
 def _db(owner="account-a", account="account-a"):
     session = Mock()
-    session.query.return_value.filter_by.return_value.with_for_update.return_value.scalar.side_effect = [
-        owner,
-        account,
-    ]
+    locked_query = (
+        session.query.return_value.filter_by.return_value.with_for_update.return_value
+    )
+    locked_query.one_or_none.return_value = SimpleNamespace(
+        user_id=owner,
+        project_id=None,
+    )
+    locked_query.scalar.side_effect = [account]
 
     @contextmanager
     def scope():
@@ -131,7 +135,6 @@ def test_source_eligibility_is_checked_under_lock_on_insert(source_meta, expecte
     db, session = _db()
     query = session.query.return_value.filter_by.return_value
     query.with_for_update.return_value.scalar.side_effect = [
-        "account-a",
         "account-a",
         source_meta,
     ]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,7 +33,7 @@ def mock_db():
         "user_id": "test_user",
         "title": "Test Thread",
         "summary": "",
-        "project_id": 1,
+        "project_id": None,
         "active_profile_id": None,
         "active_profile_revision": None,
     }
@@ -41,6 +42,9 @@ def mock_db():
     session = mock._sa_session.return_value.__enter__.return_value
     session.query.return_value.filter_by.return_value.with_for_update.return_value.scalar.return_value = (
         "test_user"
+    )
+    session.query.return_value.filter_by.return_value.with_for_update.return_value.one_or_none.return_value = (
+        SimpleNamespace(user_id="test_user", project_id=None)
     )
     session.execute.return_value.mappings.return_value.one_or_none.return_value = turn
     mock.write_audit_log.return_value = None

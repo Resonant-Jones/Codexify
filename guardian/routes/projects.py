@@ -29,6 +29,12 @@ from guardian.core.project_ownership import (
     classify_project_ownership,
     project_row_for_presentation,
 )
+from guardian.core.project_instructions import (
+    ProjectInstructionError,
+    activate_project_instruction_draft_for_owner,
+    read_project_instructions_for_owner,
+    write_project_instructions_for_owner,
+)
 from guardian.core.repository_authority import (
     ActiveBindingAlreadyExists,
     AccountProjectMismatch,
@@ -125,6 +131,19 @@ class ProjectCreate(BaseModel):
     user_id: Optional[str] = None
 
     model_config = ConfigDict(extra="ignore")
+
+
+class ProjectInstructionsWrite(BaseModel):
+    content: str
+    expected_revision: int
+
+    model_config = ConfigDict(extra="forbid", str_max_length=50000)
+
+
+class ProjectInstructionDraftActivation(BaseModel):
+    expected_active_revision: int
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class RepositoryCandidateImportRequest(BaseModel):
@@ -227,6 +246,21 @@ def _project_lifecycle_error_response(
     return JSONResponse(
         status_code=409,
         content={"ok": False, "error": exc.code, "message": exc.message},
+    )
+
+
+def _project_instruction_error_response(exc: ProjectInstructionError) -> HTTPException:
+    status = {
+        "project_not_found": 404,
+        "project_ownership_authority_conflict": 409,
+        "project_archived": 409,
+        "revision_conflict": 409,
+        "instruction_draft_not_found": 404,
+        "invalid_import_instruction_draft": 422,
+    }.get(exc.code, 500)
+    return HTTPException(
+        status_code=status,
+        detail={"code": exc.code, "message": "Project instructions were not changed."},
     )
 
 
@@ -638,6 +672,77 @@ def patch_project(
         return JSONResponse(
             status_code=400, content={"ok": False, "error": str(e)}
         )
+
+
+@router.get("/{project_id}/instructions")
+@api_router.get("/{project_id}/instructions")
+def get_project_instructions_route(
+    project_id: int,
+    request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+):
+    """Read active instructions and inactive source drafts for one owned Project."""
+    _require_project_account_scope(project_id, request_user_scope)
+    account_id = _request_account_id(request_user_scope)
+    try:
+        return {
+            "ok": True,
+            **read_project_instructions_for_owner(
+                chatlog_db, account_id=account_id, project_id=project_id
+            ),
+        }
+    except ProjectInstructionError as exc:
+        raise _project_instruction_error_response(exc) from exc
+
+
+@router.put("/{project_id}/instructions")
+@api_router.put("/{project_id}/instructions")
+def put_project_instructions_route(
+    project_id: int,
+    body: ProjectInstructionsWrite,
+    request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+):
+    """Save a new active revision; the prior content remains immutable."""
+    _require_project_account_scope(project_id, request_user_scope)
+    account_id = _request_account_id(request_user_scope)
+    try:
+        return {
+            "ok": True,
+            **write_project_instructions_for_owner(
+                chatlog_db,
+                account_id=account_id,
+                project_id=project_id,
+                content=body.content,
+                expected_revision=body.expected_revision,
+            ),
+        }
+    except ProjectInstructionError as exc:
+        raise _project_instruction_error_response(exc) from exc
+
+
+@router.post("/{project_id}/instructions/{revision_id}/activate")
+@api_router.post("/{project_id}/instructions/{revision_id}/activate")
+def activate_project_instruction_draft_route(
+    project_id: int,
+    revision_id: str,
+    body: ProjectInstructionDraftActivation,
+    request_user_scope: RequestUserScope = Depends(get_request_user_scope),
+):
+    """Explicitly enable a reviewed imported draft as a new active revision."""
+    _require_project_account_scope(project_id, request_user_scope)
+    account_id = _request_account_id(request_user_scope)
+    try:
+        return {
+            "ok": True,
+            **activate_project_instruction_draft_for_owner(
+                chatlog_db,
+                account_id=account_id,
+                project_id=project_id,
+                revision_id=revision_id,
+                expected_active_revision=body.expected_active_revision,
+            ),
+        }
+    except ProjectInstructionError as exc:
+        raise _project_instruction_error_response(exc) from exc
 
 
 @router.delete("/{project_id}")

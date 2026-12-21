@@ -639,6 +639,11 @@ class ChatDB(ABC):
         ...
 
     @abstractmethod
+    def ensure_owned_imports_project(self, user_id: str) -> int:
+        """Return an active Imports project owned by ``user_id``."""
+        ...
+
+    @abstractmethod
     def list_projects(self) -> list[dict[str, Any]]:
         """List projects.
 
