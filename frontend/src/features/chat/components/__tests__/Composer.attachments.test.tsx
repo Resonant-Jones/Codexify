@@ -282,3 +282,31 @@ describe("Composer attachment staging", () => {
     );
   });
 });
+
+it("reviews and removes one canonical question without serializing it or changing the draft", () => {
+  const clear = vi.fn();
+  const onSend = vi.fn();
+  const question = {
+    id: "record",
+    projectId: 7,
+    projectName: "Fieldwork",
+    title: "North ridge",
+    tabId: "tab-1",
+    threadId: 42,
+    invocation: 1,
+    current: () => true,
+    clear,
+  };
+  const props = { onSend, draftValue: "My question", draftScopeKey: "tab-1" };
+  const { rerender } = render(<Composer {...props} question={question} />);
+  const draft = screen.getByTestId("composer-textarea");
+  expect(draft).toHaveValue("My question");
+  const chip = screen.getByRole("region", { name: "Selected for this question" });
+  expect(chip).toHaveTextContent("North ridge · Fieldwork");
+  fireEvent.click(screen.getByRole("button", { name: "Remove selected document" }));
+  expect(clear).toHaveBeenCalledOnce();
+  rerender(<Composer {...props} />);
+  expect(chip).not.toBeInTheDocument();
+  expect(draft).toHaveValue("My question");
+  expect(onSend).not.toHaveBeenCalled();
+});

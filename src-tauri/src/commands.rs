@@ -25,14 +25,15 @@ const DESKTOP_KEYCHAIN_SERVICE: &str = "com.codexify.desktop";
 const DESKTOP_KEYCHAIN_ACCOUNT: &str = "guardian_api_key";
 const NORMALIZED_DOCKER_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const BOOTSTRAP_LOG_TAIL_LINES: &str = "200";
-const BOOTSTRAP_LOG_SERVICES: [&str; 5] = ["backend", "worker-chat", "db", "redis", "migrator"];
-const BOOTSTRAP_RESTART_SERVICES: [&str; 5] = ["db", "redis", "migrator", "backend", "worker-chat"];
-const CORE_RESTART_UP_ARGS: [&str; 8] = [
+const BOOTSTRAP_LOG_SERVICES: [&str; 6] = ["backend", "worker-chat", "db", "redis", "chroma", "migrator"];
+const BOOTSTRAP_RESTART_SERVICES: [&str; 6] = ["db", "redis", "chroma", "migrator", "backend", "worker-chat"];
+const CORE_RESTART_UP_ARGS: [&str; 9] = [
     "up",
     "-d",
     "--no-deps",
     "db",
     "redis",
+    "chroma",
     "migrator",
     "backend",
     "worker-chat",
@@ -701,7 +702,7 @@ fn runtime_image_checkpoint_matches(runtime: &BootstrapRuntime) -> Result<bool, 
 
 fn core_image_references(config: &serde_json::Value) -> Option<HashSet<&str>> {
     let mut references = HashSet::new();
-    for service in ["db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"] {
+    for service in ["db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"] {
         references.insert(config.get("services")?.get(service)?.get("image")?.as_str()?);
     }
     Some(references)
@@ -5098,7 +5099,7 @@ raise SystemExit(code)
 
 fn core_bootstrap_compose_stages(packaged: bool) -> Vec<Vec<&'static str>> {
     let mut stages = vec![
-        vec!["up", "-d", "--wait", "--wait-timeout", "180", "db", "redis"],
+        vec!["up", "-d", "--wait", "--wait-timeout", "180", "db", "redis", "chroma"],
         vec!["run", "--rm", "--no-deps", "migrator"],
         vec!["up", "-d", "--no-deps", "backend", "worker-chat", "worker-document-embed", if packaged {"webui"} else {"frontend"}],
     ];
@@ -5261,7 +5262,7 @@ where F: FnMut() -> std::io::Result<std::process::Output>, S: FnMut(Duration) {
 }
 
 fn pull_core_images_with_retry(binary: &ResolvedDockerBinary, runtime: &BootstrapRuntime, root: &Path) -> std::io::Result<std::process::Output> {
-    retry_bootstrap_download(|| spawn_compose_command(binary, runtime, root, &["pull", "--policy", "missing", "db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"]).output(), std::thread::sleep)
+    retry_bootstrap_download(|| spawn_compose_command(binary, runtime, root, &["pull", "--policy", "missing", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"]).output(), std::thread::sleep)
 }
 
 #[tauri::command]
@@ -5300,7 +5301,7 @@ pub fn desktop_pull_registry_runtime_images(
             Some(build_generic_compose_command_display(
                 &runtime,
                 &runtime_root,
-                &["pull", "--policy", "missing", "db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"],
+                &["pull", "--policy", "missing", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"],
             )),
             None,
             None,
@@ -5318,7 +5319,7 @@ pub fn desktop_pull_registry_runtime_images(
             Some(build_generic_compose_command_display(
                 &runtime,
                 &runtime_root,
-                &["pull", "--policy", "missing", "db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"],
+                &["pull", "--policy", "missing", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"],
             )),
             None,
             None,
@@ -5338,7 +5339,7 @@ pub fn desktop_pull_registry_runtime_images(
                 Some(build_generic_compose_command_display(
                     &runtime,
                     &runtime_root,
-                    &["pull", "--policy", "missing", "db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"],
+                    &["pull", "--policy", "missing", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"],
                 )),
                 None,
                 None,
@@ -5350,7 +5351,7 @@ pub fn desktop_pull_registry_runtime_images(
     };
 
     let command_display =
-        build_compose_command_display(&docker, &runtime, &runtime_root, &["pull", "--policy", "missing", "db", "redis", "backend", "worker-chat", "worker-document-embed", "migrator"]);
+        build_compose_command_display(&docker, &runtime, &runtime_root, &["pull", "--policy", "missing", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "migrator"]);
     match pull_core_images_with_retry(&docker, &runtime, &runtime_root) {
         Ok(output) => {
             let stdout = normalize_output(&output.stdout);
@@ -5707,7 +5708,7 @@ pub fn desktop_restart_runtime_services(
                     build_generic_compose_command_display(
                         &runtime,
                         &runtime_root,
-                        &["restart", "db", "redis", "backend", "worker-chat"]
+                        &["restart", "db", "redis", "chroma", "backend", "worker-chat"]
                     ),
                     build_generic_compose_command_display(
                         &runtime,
@@ -5717,6 +5718,7 @@ pub fn desktop_restart_runtime_services(
                             "-d",
                             "db",
                             "redis",
+                            "chroma",
                             "migrator",
                             "backend",
                             "worker-chat",
@@ -5734,7 +5736,7 @@ pub fn desktop_restart_runtime_services(
         &docker,
         &runtime,
         &runtime_root,
-        &["restart", "db", "redis", "backend", "worker-chat"],
+        &["restart", "db", "redis", "chroma", "backend", "worker-chat"],
     );
     let up_command_display = build_compose_command_display(
         &docker,
@@ -5748,7 +5750,7 @@ pub fn desktop_restart_runtime_services(
         &docker,
         &runtime,
         &runtime_root,
-        &["restart", "db", "redis", "backend", "worker-chat"],
+        &["restart", "db", "redis", "chroma", "backend", "worker-chat"],
     )
     .output();
 
@@ -5874,7 +5876,7 @@ fn core_compose_services_ready(output: &str, ui_service: &str) -> bool {
         output.lines().filter(|line| !line.trim().is_empty())
             .filter_map(|line| serde_json::from_str(line).ok()).collect()
     };
-    ["db", "redis", "backend", "worker-chat", "worker-document-embed", ui_service].iter().all(|service| {
+    ["db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", ui_service].iter().all(|service| {
         rows.iter().any(|row| row["Service"].as_str() == Some(*service)
             && row["State"].as_str() == Some("running")
             && !matches!(row["Health"].as_str(), Some("unhealthy" | "starting")))
@@ -5885,7 +5887,7 @@ fn native_core_services_ready(runtime: &BootstrapRuntime) -> bool {
     let Some(root) = runtime.runtime_root_path() else { return false; };
     let Ok(docker) = resolve_docker_binary(runtime) else { return false; };
     let ui_service = if runtime.packaged { "webui" } else { "frontend" };
-    let Ok(output) = spawn_compose_command(&docker, runtime, root, &["ps", "--format", "json", "db", "redis", "backend", "worker-chat", "worker-document-embed", ui_service]).output() else { return false; };
+    let Ok(output) = spawn_compose_command(&docker, runtime, root, &["ps", "--format", "json", "db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", ui_service]).output() else { return false; };
     output.status.success() && core_compose_services_ready(&String::from_utf8_lossy(&output.stdout), ui_service)
 }
 
@@ -6120,12 +6122,14 @@ mod tests {
     fn native_asset_observation_excludes_optional_services() {
         let config = serde_json::json!({"services": {
             "db":{"image":"postgres:16"}, "redis":{"image":"redis:7"},
+            "chroma":{"image":"chromadb/chroma:1.0.15"},
             "backend":{"image":"runtime:qualification"}, "worker-chat":{"image":"runtime:qualification"},
             "worker-document-embed":{"image":"runtime:qualification"}, "migrator":{"image":"runtime:qualification"},
             "neo4j":{"image":"optional-graph:latest"}, "webui":{"build":{}}
         }});
         let references = core_image_references(&config).unwrap();
-        assert_eq!(references.len(), 3);
+        assert_eq!(references.len(), 4);
+        assert!(references.contains("chromadb/chroma:1.0.15"));
         assert!(!references.contains("optional-graph:latest"));
         assert!(core_image_references(&serde_json::json!({"services":{}})).is_none());
     }
@@ -6177,7 +6181,7 @@ mod tests {
 
     #[test]
     fn core_readiness_requires_every_existing_core_service() {
-        let services = ["db", "redis", "backend", "worker-chat", "worker-document-embed", "frontend"];
+        let services = ["db", "redis", "chroma", "backend", "worker-chat", "worker-document-embed", "frontend"];
         let mut rows: Vec<_> = services.iter().map(|service| serde_json::json!({"Service":service,"State":"running","Health":"healthy"})).collect();
         assert!(super::core_compose_services_ready(&serde_json::to_string(&rows).unwrap(), "frontend"));
         rows.pop();
@@ -6202,6 +6206,7 @@ mod tests {
                 "--no-deps",
                 "db",
                 "redis",
+                "chroma",
                 "migrator",
                 "backend",
                 "worker-chat",

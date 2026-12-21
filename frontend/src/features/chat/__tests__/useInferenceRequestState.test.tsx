@@ -119,6 +119,36 @@ describe("useInferenceRequestState", () => {
     mode: "default" as const,
   };
 
+  it.each(["receipt", "timeout", "replacement", "cancel"])(
+    "isolates the selected evidence stream after transcript completion (%s)",
+    (end) => {
+      const { result } = renderHook(() => useInferenceRequestState());
+      const observe = vi.fn();
+      act(() => {
+        result.current.startRequest(request);
+        result.current.attachTask("current-task", observe);
+      });
+      const source = eventSources.instances[0];
+      act(() => {
+        if (end === "cancel") result.current.markCancelled();
+        else result.current.markCompleted();
+      });
+      emitTaskEvent(source, "task.completed", { thread_id: 4 });
+      emitTaskEvent(source, "task.completed", { thread_id: 1, task_id: "foreign" });
+      expect(observe).not.toHaveBeenCalled();
+      act(() => {
+        if (end === "replacement") result.current.startRequest(request);
+        if (end === "timeout") vi.advanceTimersByTime(5000);
+      });
+      const before = result.current.state;
+      emitTaskEvent(source, "task.completed", { thread_id: 1 });
+      emitTaskEvent(source, "task.completed", { thread_id: 1 });
+      expect(result.current.state).toEqual(before);
+      expect(source.close).toHaveBeenCalledOnce();
+      expect(observe).toHaveBeenCalledTimes(end === "receipt" ? 1 : 0);
+    }
+  );
+
   it.each(terminalEvents.flatMap((type) => [[type, "thread"], [type, "task"]]))(
     "ignores current-stream terminal %s with foreign %s identity",
     (type, foreignIdentity) => {

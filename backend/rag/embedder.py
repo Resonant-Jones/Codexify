@@ -245,6 +245,13 @@ def _create_chroma_client(chroma_path: str):
     settings = None
     if ChromaSettings is not None:
         settings = ChromaSettings(anonymized_telemetry=False)
+    # An explicitly configured deployment must never open a local substitute.
+    host = os.environ.get("CODEXIFY_CHROMA_HOST")
+    if host is not None:
+        port = int(os.environ.get("CODEXIFY_CHROMA_PORT", "8000"))
+        if not host.strip() or not 1 <= port <= 65535:
+            raise ValueError("Invalid Chroma service endpoint")
+        return chromadb.HttpClient(host=host.strip(), port=port, settings=settings)
     return chromadb.PersistentClient(path=chroma_path, settings=settings)
 
 
