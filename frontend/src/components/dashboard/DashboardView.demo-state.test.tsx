@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { PersonalFactRecord } from "@/lib/api";
 
 const runtimeState = vi.hoisted(() => ({
   invokeTauriCommandMock: vi.fn(),
@@ -16,12 +17,14 @@ const runtimeState = vi.hoisted(() => ({
 }));
 
 const authState = vi.hoisted(() => ({
-  value: { token: null },
+  value: { token: null } as { token: string | null; status?: string; ready?: boolean },
   allowGate: false,
 }));
 
 const apiState = vi.hoisted(() => ({
   get: vi.fn(),
+  post: vi.fn(),
+  patch: vi.fn(),
 }));
 
 const workspaceState = vi.hoisted(() => ({
@@ -46,6 +49,8 @@ vi.mock("@/lib/runtimeConfig", () => ({
 vi.mock("@/lib/api", () => ({
   default: {
     get: apiState.get,
+    post: apiState.post,
+    patch: apiState.patch,
   },
 }));
 
@@ -298,5 +303,168 @@ describe("DashboardView beta contract", () => {
         targetView: "documents",
       })
     );
+  });
+});
+
+function syntheticFact(id: number, status = "candidate", owner = "account-a", active = true): PersonalFactRecord {
+  const timestamp = new Date(Date.UTC(2026, 11, 1, 0, id)).toISOString();
+  return {
+    id, user_id: owner, key: `synthetic_key_${id}`, value: `synthetic_value_${id}`,
+    status, is_active: active, confidence: 0.8, last_confirmed_at: null,
+    created_at: timestamp, updated_at: timestamp,
+  };
+}
+
+describe("Dashboard Personal Facts candidate queue", () => {
+  let rows: PersonalFactRecord[];
+  let owner: string;
+  let failList: boolean;
+
+  function renderFeed() {
+    return render(
+      <DashboardView
+        extColors={EXT_COLORS}
+        gallery={[]}
+        onImagePrompt={vi.fn()}
+        onRequestNewProject={vi.fn()}
+        onRequestNewThread={vi.fn()}
+        onNavigateDocuments={vi.fn()}
+        onNavigateGallery={vi.fn()}
+        threadGridRows={2}
+      />
+    );
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    owner = "account-a";
+    authState.allowGate = true;
+    authState.value = { status: "authenticated", ready: true, token: "synthetic-session-a" };
+    failList = false;
+    rows = [
+      syntheticFact(1),
+      ...Array.from({ length: 100 }, (_, i) =>
+        syntheticFact(i + 2, ["verified", "disputed", "archived"][i % 3], owner, i % 3 !== 2)),
+      syntheticFact(102, "candidate", "account-b"),
+      syntheticFact(103, "candidate", owner, false),
+    ];
+    apiState.get.mockReset().mockImplementation(async (path: string, config?: { params?: { limit?: number; offset?: number } }) => {
+      const owned = rows.filter((fact) => fact.user_id === owner)
+        .sort((a, b) => b.id - a.id).map((fact) => ({ ...fact }));
+      if (path === "/api/projects") return { data: [{ user_id: owner }] };
+      if (path === "/chat/threads" || path === "/media/documents") return { data: [] };
+      if (path === "/api/personal-facts" || path === "/api/personal-facts/candidates") {
+        if (failList) throw new Error("Candidate read failed");
+        const limit = config?.params?.limit ?? 50;
+        if (path === "/api/personal-facts") return { data: { facts: owned.slice(0, limit) } };
+        const eligible = owned.filter((fact) => fact.status === "candidate" && fact.is_active);
+        const offset = config?.params?.offset ?? 0;
+        return { data: { ok: true, facts: eligible.slice(offset, offset + limit), total: eligible.length, limit, offset } };
+      }
+      const detail = path.match(/^\/api\/personal-facts\/(\d+)$/);
+      if (detail) {
+        const fact = owned.find((row) => row.id === Number(detail[1]));
+        if (!fact) throw new Error("Fact not found");
+        return { data: { ok: true, fact, evidence: [] } };
+      }
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+    apiState.post.mockReset().mockImplementation(async (path: string) => {
+      const action = path.match(/^\/api\/personal-facts\/candidates\/(\d+)\/(approve|reject)$/);
+      const fact = action && rows.find((row) =>
+        row.id === Number(action[1]) && row.user_id === owner && row.status === "candidate" && row.is_active);
+      if (!fact || !action) throw new Error("Review denied");
+      fact.status = action[2] === "approve" ? "verified" : "disputed";
+      return { data: { ok: true, fact: { ...fact } } };
+    });
+    apiState.patch.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    authState.allowGate = false;
+    authState.value = { token: null };
+  });
+
+  it("opens the exact older candidate behind 100 newer non-candidates and restores it via Customize Feed", async () => {
+    renderFeed();
+    expect(await screen.findByText("1 candidate awaiting your decision")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review 1 Personal Facts" }));
+    expect(screen.getByText("synthetic_key_1")).toBeInTheDocument();
+    expect(screen.queryByText("synthetic_key_102")).not.toBeInTheDocument();
+    expect(apiState.get).toHaveBeenCalledWith("/api/personal-facts/candidates", {
+      params: { status: "candidate", limit: 4, offset: 0 },
+    });
+    expect(apiState.get.mock.calls.some(([path]) => path === "/api/personal-facts")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Customize Feed" }));
+    await screen.findByText("Saved for your account on this device.");
+    const preference = screen.getByRole("checkbox", { name: "Personal Facts Review" });
+    fireEvent.click(preference);
+    expect(screen.queryByRole("article", { name: "Personal Facts Review" })).not.toBeInTheDocument();
+    fireEvent.click(preference);
+    expect(screen.getByText("1 candidate awaiting your decision")).toBeInTheDocument();
+    expect(apiState.post).not.toHaveBeenCalled();
+    expect(apiState.patch).not.toHaveBeenCalled();
+    expect(rows[0].status).toBe("candidate");
+  });
+
+  it("renders the account total above the four-item page, replenishes it after review, and isolates a second account", async () => {
+    rows.push(...Array.from({ length: 120 }, (_, i) => syntheticFact(200 + i)));
+    const view = renderFeed();
+    fireEvent.click(await screen.findByRole("button", { name: "Review 121 Personal Facts" }));
+    expect(screen.getByText("Candidate 1 of 4 in this batch")).toBeInTheDocument();
+    expect(screen.getByText("synthetic_key_319")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("120 candidates awaiting your decision")).toBeInTheDocument();
+    expect(screen.getByText("synthetic_key_318")).toBeInTheDocument();
+    expect(screen.queryByText("synthetic_key_319")).not.toBeInTheDocument();
+    expect(apiState.post).toHaveBeenCalledWith("/api/personal-facts/candidates/319/approve", expect.any(Object));
+    view.unmount();
+    owner = "account-b";
+    authState.value = { ...authState.value, token: "synthetic-session-b" };
+    renderFeed();
+    fireEvent.click(await screen.findByRole("button", { name: "Review 1 Personal Facts" }));
+    expect(screen.getByText("synthetic_key_102")).toBeInTheDocument();
+    expect(screen.queryByText("synthetic_key_318")).not.toBeInTheDocument();
+  });
+
+  it.each(["Approve", "Not accurate"])("removes the Feed card after %s of the last candidate, including remount", async (action) => {
+    const view = renderFeed();
+    fireEvent.click(await screen.findByRole("button", { name: "Review 1 Personal Facts" }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Personal Facts Review" })).not.toBeInTheDocument());
+    expect(apiState.post).toHaveBeenCalledWith(
+      `/api/personal-facts/candidates/1/${action === "Approve" ? "approve" : "reject"}`, expect.any(Object),
+    );
+    expect(rows[0].status).toBe(action === "Approve" ? "verified" : "disputed");
+    view.unmount();
+    await act(async () => { renderFeed(); });
+    expect(apiState.get.mock.calls.filter(([path]) => path === "/api/personal-facts/candidates")).toHaveLength(3);
+    expect(screen.queryByRole("article", { name: "Personal Facts Review" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows Retry instead of a false zero on failed initial and post-action reads", async () => {
+    failList = true;
+    renderFeed();
+    expect(await screen.findByText("Review queue unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Candidate read failed");
+    expect(screen.queryByText("0 candidates awaiting your decision")).not.toBeInTheDocument();
+    failList = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review 1 Personal Facts" }));
+    apiState.post.mockRejectedValueOnce(new Error("Review denied"));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Review denied");
+    expect(screen.getByText("1 candidate awaiting your decision")).toBeInTheDocument();
+    failList = true;
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Review queue unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.queryByText("0 candidates awaiting your decision")).not.toBeInTheDocument();
+    failList = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Personal Facts Review" })).not.toBeInTheDocument());
   });
 });
