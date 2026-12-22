@@ -1,6 +1,6 @@
 # Document Recall Contract
 
-**Status:** Normative architecture contract; runtime implementation deferred.
+**Status** — Normative architecture contract. The internal selected-document path below is implemented. General coverage modes and the full receipt remain deferred.
 
 **Decision:** [ADR-089](./adr/089-open-ended-project-knowledge-and-bounded-document-recall.md), Accepted 2026-09-24.
 
@@ -56,6 +56,77 @@ Resolve scope before evidence use. User/account authority, `projects.user_id` ow
 **Retrieval depth, graph expansion, semantic similarity, or document relationships never grant authority.** Graph edges can aid discovery but cannot bridge into another Project, account, or source grant. Graph enrichment remains optional under the router's graph allowance; graph relationships are relationship evidence, not document truth, accuracy guarantees, or exhaustive coverage. No request is required to use graph retrieval.
 
 Retrieval permission and provider disclosure are separate. Authorization to search local material does not automatically authorize sending it to an arbitrary remote provider. This document does not implement disclosure policy.
+
+## One selected structured document · S3-C
+
+The internal qualification profile accepts one optional `structured_document`
+on `POST /api/chat/{thread_id}/complete`. Supply the current native authored
+message receipt and a canonical uploaded-document UUID. For example,
+
+```json
+{
+  "expected_message_id": 42,
+  "source_mode": "project",
+  "structured_document": {"document_id": "3dda942a-0c93-4312-ad72-060952145744"}
+}
+```
+
+The nested object accepts only `document_id`. Guardian requires the current
+authenticated account, active owned Project and thread, intact snapshot
+mapping and verified body, enabled Project document link and ready indexing.
+This path admits Project and workspace source modes within the existing
+Project document policy and only the profile's local provider lane. It grants
+no new disclosure rights. An invalid selector shape fails validation. A
+missing or stale authored receipt fails with HTTP 409. Scope checks can deny
+the thread independently. Policy exclusion returns 403 and an unavailable
+target returns 404 without disclosing another account's document details.
+
+Guardian resolves Project and snapshot at admission. The typed queue task
+carries those IDs with the document ID and corroborating request and message
+IDs. The existing attempt binds request, backend task, account, thread, turn
+and original native user message. The worker verifies the accepted authored
+text against the stored revision. It reuses this custody and deadline on
+redelivery and checks again at dispatch. Redis holds request intent only.
+No selector goes into the authored body, a thread setting or a new durable
+permission. Lost tasks follow ordinary terminal reconciliation. Fresh user
+requests must resubmit any desired selection, even for the same message.
+
+The [structured retrieval contract](./structured-content-contract.md#request-bound-consideration)
+defines passage selection and limits. A successful completion reports
+`retrieval_provenance.structured_document` with `document_id`, `snapshot_id`,
+`location` and `chunk_id`. This describes admitted evidence only. A failure
+after acceptance uses the existing `task.failed` error to distinguish
+unavailability, policy exclusion, insufficient relevant evidence and loss
+at final revalidation. Cancellation retains the existing task lifecycle.
+No failed selection substitutes an ordinary answer. Prior delivered content
+cannot be recalled. This behavior adds no full coverage receipt, Project
+memory ceiling activation or unindexed access grant.
+
+### Focused handoff · S3-D
+
+The focused action stages intent in memory for the invoking account, runtime
+configuration, Project, thread, session tab and visit. Leaving the conversation,
+changing ownership or removing the choice retires it. AppShell hands the
+owning SessionSpine back to the existing conversation. Neither the tab draft
+nor the authored text carries a serialized document. The action rechecks
+access on review, window focus and send. Guardian independently enforces
+admission and final eligibility.
+
+Use a plain question in Project mode with the local provider. Other modes,
+commands and uploads require clearing the choice or changing the incompatible
+setting explicitly. The composer posts the authored turn once and passes its
+positive message receipt with the sole selected UUID, even without thinking
+effort. An unconfirmed receipt cannot trigger a completion. The choice is
+consumed for this submission. A rejected or cancelled attempt never falls
+back to an ordinary answer. Check the saved conversation before a new send.
+
+A matching authenticated task receipt can identify the admitted location
+for the selected document. A saved reply alone cannot establish evidence
+use. The client allows a brief interval for provenance after transcript
+completion and retires the listener on replacement. Attribution is transient,
+not a new persisted citation. Admission failure, disclosure restrictions,
+insufficient overlap within budget and loss during revalidation are distinct
+from successful use. A disconnected stream may leave attribution unconfirmed.
 
 ## Bounded execution
 

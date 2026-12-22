@@ -26,6 +26,10 @@ x-private-preview-guardian-posture: &private_preview_guardian_posture
   CODEXIFY_MULTI_USER_ENABLED: "true"
 
 services:
+  chroma:
+    volumes:
+      - *private_preview_chroma_mount
+
   private-preview-auth-posture:
     image: codexify-backend-runtime:latest
     pull_policy: never
@@ -87,8 +91,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
-    volumes:
-      - *private_preview_chroma_mount
     environment:
       <<: [*private_preview_chroma_env, *private_preview_guardian_posture]
       LLM_PROVIDER: "local"
@@ -117,8 +119,6 @@ services:
       GUARDIAN_ALLOWED_ORIGINS: "${GUARDIAN_ALLOWED_ORIGINS:-}"
 
   worker-chat:
-    volumes:
-      - *private_preview_chroma_mount
     environment:
       <<: *private_preview_chroma_env
       CODEXIFY_SUPPORTED_PROFILE: "v1-whooshd-deepseek-web"
@@ -146,9 +146,9 @@ services:
 
   worker-voice:
     # The voice worker is where cloud voice providers are actually invoked.
-    # It gets the same posture the backend has. It does not consume the
-    # operator-owned vector store, so it mounts no chroma volume.
+    # Its completion service uses the same HTTP client as the chat worker.
     environment:
+      <<: *private_preview_chroma_env
       CODEXIFY_SUPPORTED_PROFILE: "v1-whooshd-deepseek-web"
       GUARDIAN_EXPOSURE_MODE: "private_preview"
       ALLOW_CLOUD_PROVIDERS: "true"
@@ -168,23 +168,18 @@ services:
       CODEXIFY_SANDBOX_TIMEOUT_SECONDS: "${CODEXIFY_SANDBOX_TIMEOUT_SECONDS:-900}"
 
   worker-document-embed:
-    volumes:
-      - *private_preview_chroma_mount
     environment: *private_preview_chroma_env
 
   worker-chat-embed:
-    volumes:
-      - *private_preview_chroma_mount
     environment: *private_preview_chroma_env
 
   obsidian-ingest:
-    volumes:
-      - *private_preview_chroma_mount
+    environment: *private_preview_chroma_env
+
+  chatgpt-migrate:
     environment: *private_preview_chroma_env
 
   embedding-backfill:
-    volumes:
-      - *private_preview_chroma_mount
     environment: *private_preview_chroma_env
 
   frontend:

@@ -24,7 +24,39 @@ x-backend-runtime-build: &backend_runtime_build
   dockerfile: backend/Dockerfile
   target: runtime
 
+x-chroma-client: &chroma_client
+  CODEXIFY_CHROMA_HOST: chroma
+  CODEXIFY_CHROMA_PORT: "8000"
+  NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,backend},chroma"
+  no_proxy: "${no_proxy:-${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,backend}},chroma"
+  CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
+  CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
+  CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
+
 services:
+  # ADR-067. Only this process opens the derived store.
+  chroma:
+    image: chromadb/chroma:1.0.15
+    command: ["run", "--host", "0.0.0.0", "--path", "/app/.chroma"]
+    restart: unless-stopped
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"
+    volumes:
+      - ./.chroma:/app/.chroma
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000;
+          printf 'GET /api/v2/heartbeat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          read -r status <&3;
+          [[ "$$status" == "HTTP/1.1 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   db:
     image: postgres:15
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
@@ -181,7 +213,11 @@ services:
       - cli
     entrypoint: ["python"]
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
+    depends_on:
+      chroma:
+        condition: service_healthy
     environment:
+      <<: *chroma_client
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -196,18 +232,18 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
-      # Vector store (used by the ingest indexer to write results)
-      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
     volumes:
       - ./guardian:/app/codexify
       - ./guardian:/app/guardian
       - ./backend:/app/backend
       - ./models/bge-large-en-v1.5:/models/bge-large-en-v1.5:ro
-      - ./.chroma:/app/.chroma
-      # Mount the Obsidian vault from the host (read-only)
-      - ${OBSIDIAN_DIR:-}/:/vault:ro
+      # An empty vault setting must never bind / and expose the owner's store.
+      - type: bind
+        source: ${OBSIDIAN_DIR:-./.unconfigured-obsidian-vault}
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
     restart: "no"
     command: ["-m", "guardian.cli.ingest_cli", "ingest-obsidian", "/vault", "--rebuild"]
 
@@ -220,7 +256,7 @@ services:
     entrypoint: ["python", "scripts/chatgpt_import/import_chatgpt.py"]
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -249,6 +285,8 @@ services:
       # Mount local data directory for ChatGPT exports (kept out of git)
       - ./data:/data
     depends_on:
+      chroma:
+        condition: service_healthy
       db:
         condition: service_healthy
       migrator:
@@ -307,7 +345,6 @@ services:
       - ./tests:/app/tests:ro
       - ./pytest.ini:/app/pytest.ini:ro
       - ./models/bge-large-en-v1.5:/models/bge-large-en-v1.5:ro
-      - ./.chroma:/app/.chroma
       - ./data/media:/app/data/media
       - ./data/imports:/app/data/imports
       - ./docker:/app/docker
@@ -325,7 +362,7 @@ services:
       # service reports are the paths the host reads.
       - "${CODEXIFY_AGENTDAW_OUTPUT_DIR:-./agentdaw_output}:/app/agentdaw_output"
     environment:
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -363,9 +400,6 @@ services:
       HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
-      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       # ---  Ollama (OpenAI-compatible API) ---
       # This is your local-first provider. From Codexify's POV it's just an API endpoint.
       # NOTE: Keep this set to a model that actually exists on VaultNode (check /api/tags or /v1/models).
@@ -408,6 +442,8 @@ services:
     # TTS is an optional plugin surface, not a core boot dependency.
     # Do not block backend startup on TTS health; voice routes must degrade independently.
     depends_on:
+      chroma:
+        condition: service_healthy
       db:
         condition: service_healthy
       migrator:
@@ -509,6 +545,8 @@ services:
     working_dir: /app
     entrypoint: ["python"]
     depends_on:
+      chroma:
+        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -517,7 +555,8 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
-      <<: [*postgres_env, *local_llm]
+      STORAGE_BASE_PATH: /app/data/media
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -549,6 +588,7 @@ services:
       CODEXIFY_ENABLE_GRAPH_WRITES: "${CODEXIFY_ENABLE_GRAPH_WRITES:-false}"
       CODEXIFY_GRAPH_BACKEND: "${CODEXIFY_GRAPH_BACKEND:-noop}"
     volumes:
+      - ./data/media:/app/data/media:ro
       - ./guardian:/app/codexify
       - ./guardian:/app/guardian
       - ./backend:/app/backend
@@ -678,13 +718,15 @@ services:
     working_dir: /app
     entrypoint: ["python"]
     depends_on:
+      chroma:
+        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
         condition: service_healthy
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -772,6 +814,8 @@ services:
     working_dir: /app
     entrypoint: ["python"]
     depends_on:
+      chroma:
+        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -780,8 +824,9 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
+      STORAGE_BASE_PATH: /app/data/media
       DOCUMENT_EMBED_EXECUTION_TIMEOUT_SECONDS: "${DOCUMENT_EMBED_EXECUTION_TIMEOUT_SECONDS:-120}"
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -806,11 +851,9 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
-      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       NEO4J_BOLT_URL: bolt://neo4j:7687
     volumes:
+      - ./data/media:/app/data/media:ro
       - ./guardian:/app/codexify
       - ./guardian:/app/guardian
       - ./backend:/app/backend
@@ -818,7 +861,6 @@ services:
       - hf_cache:/root/.cache/huggingface
       - ./models/bge-large-en-v1.5:/models/bge-large-en-v1.5:ro
       - ./models:/models
-      - ./.chroma:/app/.chroma
     restart: unless-stopped
     command: ["-m", "guardian.workers.document_embed_worker"]
 
@@ -828,6 +870,8 @@ services:
     working_dir: /app
     entrypoint: ["python"]
     depends_on:
+      chroma:
+        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -836,7 +880,7 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -861,9 +905,6 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
-      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       NEO4J_BOLT_URL: bolt://neo4j:7687
     volumes:
       - ./guardian:/app/codexify
@@ -873,7 +914,6 @@ services:
       - hf_cache:/root/.cache/huggingface
       - ./models/bge-large-en-v1.5:/models/bge-large-en-v1.5:ro
       - ./models:/models
-      - ./.chroma:/app/.chroma
     restart: unless-stopped
     command: ["-m", "guardian.workers.chat_embedding_worker"]
 
@@ -885,6 +925,8 @@ services:
       - backfill
     entrypoint: ["python"]
     depends_on:
+      chroma:
+        condition: service_healthy
       db:
         condition: service_healthy
       migrator:
@@ -893,7 +935,7 @@ services:
         condition: service_completed_successfully
     env_file: ${CODEXIFY_RUNTIME_ENV_FILE:-.env}
     environment:
-      <<: [*postgres_env, *local_llm]
+      <<: [*postgres_env, *local_llm, *chroma_client]
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       PYTHONUTF8: "1"
@@ -913,9 +955,6 @@ services:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       SENTENCE_TRANSFORMERS_HOME: /models
-      CODEXIFY_VECTOR_STORE: "${CODEXIFY_VECTOR_STORE:-chroma}"
-      CODEXIFY_CHROMA_PATH: "${CODEXIFY_CHROMA_PATH:-./.chroma}"
-      CODEXIFY_COLLECTION: "${CODEXIFY_COLLECTION:-codexify_vault_supported}"
       NEO4J_BOLT_URL: bolt://neo4j:7687
     volumes:
       - ./guardian:/app/codexify
@@ -924,7 +963,6 @@ services:
       - hf_cache:/root/.cache/huggingface
       - ./models/bge-large-en-v1.5:/models/bge-large-en-v1.5:ro
       - ./models:/models
-      - ./.chroma:/app/.chroma
     restart: "no"
     command: ["-m", "guardian.workers.embedding_backfill_worker"]
 
@@ -1129,6 +1167,8 @@ services:
     pull_policy: missing
     working_dir: /app
     ports: ["127.0.0.1:${CODEXIFY_FRONTEND_PORT:-5173}:5173"]
+    tmpfs:
+      - /app/.chroma:ro
     volumes:
       - .:/app
       - /app/node_modules
@@ -1185,6 +1225,8 @@ services:
       PNPM_STORE_DIR: /work/.pnpm-store
       PW_BASE_URL: http://frontend:5173
     shm_size: "2gb"
+    tmpfs:
+      - /work/.chroma:ro
     volumes:
       - ./:/work
       - e2e_frontend_src_node_modules:/work/frontend/src/node_modules

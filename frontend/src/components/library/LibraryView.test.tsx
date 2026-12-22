@@ -3,6 +3,7 @@ import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import type { GalleryItem } from "@/components/gallery/GalleryView";
 import LibraryView from "@/components/library/LibraryView";
 import type { LibraryResourceProjection } from "@/components/library/libraryResourceProjection";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 
 const buildProjection = vi.fn();
 const loadNextPage = vi.fn();
@@ -163,6 +164,34 @@ describe("LibraryView", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("opens only a structured upload and preserves the Library origin", async () => {
+    const onOpen = vi.fn();
+    const native = { ...document, mimeType: STRUCTURED_MIME, raw: { mime_type: STRUCTURED_MIME } };
+    buildProjection.mockResolvedValue({
+      ...projection("all"),
+      resources: [
+        native,
+        { ...native, presentationKey: "generated_document:doc-1", sourceFamily: "generated_document" },
+        { ...document, presentationKey: "uploaded_document:ordinary", sourceId: "ordinary" },
+      ],
+    });
+    const { rerender } = render(<LibraryView scope={scope} extColors={extColors} onOpenInSpaces={onOpen} />);
+    const button = await screen.findByRole("button", { name: "Open in Spaces" });
+    const scroller = screen.getByTestId("library-all-surface");
+    scroller.scrollTop = 91;
+    fireEvent.click(button);
+    const origin = { id: "doc-1", filter: "all" as const, scrollTop: 91, fromMenu: false };
+    expect(onOpen).toHaveBeenCalledWith(origin);
+    scroller.scrollTop = 0;
+    const restored = vi.fn();
+    rerender(<LibraryView scope={scope} extColors={extColors} onOpenInSpaces={onOpen}
+      focusOrigin={origin} onFocusReturned={restored} />);
+    expect(button).toHaveFocus();
+    expect(scroller.scrollTop).toBe(91);
+    expect(restored).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("library-filter-all")).toHaveAttribute("aria-selected", "true");
+  });
 
   it("retries a failed initial load in the selected filter without showing a false empty state", async () => {
     const failed = projection("images");
@@ -327,6 +356,23 @@ describe("LibraryView", () => {
     expect(await screen.findByTestId("personal-facts-panel-mock")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Personal Facts" })).toHaveAttribute("aria-selected", "true");
     expect(buildProjection).not.toHaveBeenCalled();
+  });
+
+  it("restores a Spaces origin on remount instead of replaying an older Personal Facts request", async () => {
+    const restored = vi.fn();
+    const native = { ...document, mimeType: STRUCTURED_MIME, raw: { mime_type: STRUCTURED_MIME } };
+    buildProjection.mockResolvedValue({ ...projection("all"), resources: [native] });
+    const origin = { id: "doc-1", filter: "all" as const, scrollTop: 91, fromMenu: false };
+    const { rerender } = render(<LibraryView scope={scope} extColors={extColors}
+      personalFactsOpenRequest={1} focusOrigin={origin} onFocusReturned={restored} onOpenInSpaces={vi.fn()} />);
+    const trigger = await screen.findByRole("button", { name: "Open in Spaces" });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(restored).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("personal-facts-panel-mock")).not.toBeInTheDocument();
+    rerender(<LibraryView scope={scope} extColors={extColors} personalFactsOpenRequest={1} />);
+    expect(screen.queryByTestId("personal-facts-panel-mock")).not.toBeInTheDocument();
+    rerender(<LibraryView scope={scope} extColors={extColors} personalFactsOpenRequest={2} />);
+    expect(await screen.findByTestId("personal-facts-panel-mock")).toBeInTheDocument();
   });
 
   it("changes the projection filter and renders the matching presentation surface", async () => {

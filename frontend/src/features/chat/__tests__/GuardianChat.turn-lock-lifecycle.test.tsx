@@ -12,6 +12,26 @@ import GuardianChat from "@/features/chat/GuardianChat";
 import type { SlashCommandLibrary } from "@/features/chat/useSlashCommandLibrary";
 import api from "@/lib/api";
 
+const access = vi.hoisted(() => vi.fn());
+vi.mock("@/features/workspace/structuredDocument", () => ({ documentAccess: access }));
+
+function selection() {
+  access
+    .mockReset()
+    .mockResolvedValue({ enabled: true, embedding_status: "ready", project_id: 42 });
+  return {
+    id: "record",
+    title: "Survey",
+    projectId: 42,
+    projectName: "Fieldwork",
+    threadId: 1,
+    tabId: "tab-1",
+    invocation: 1,
+    current: vi.fn(() => true),
+    clear: vi.fn(),
+  };
+}
+
 const liveEventsMock = vi.hoisted(() => {
   const handlers = new Map<
     string,
@@ -222,7 +242,7 @@ const inferenceMocks = vi.hoisted(() => {
         state.isPendingCancel = false;
       }
     ),
-    attachTask: vi.fn((taskId: string) => {
+    attachTask: vi.fn((taskId: string, _terminal?: (type: string, payload: Record<string, unknown>) => void) => {
       state.taskId = taskId;
       state.phase = "streaming";
       state.updatedAt = Date.now();
@@ -334,6 +354,7 @@ vi.mock("@/features/guardian/components/Composer", () => ({
       <div data-testid="lock-state">
         {isTurnInFlight ? "locked" : "unlocked"}
       </div>
+      <button data-testid="ask" onClick={() => void onSend("hello").catch(() => {})}>Ask</button>
       <button onClick={() => onThinkingEffortChange("low")}>Low effort</button>
       <button type="button" data-testid="composer-send" onClick={() => void onSend("hello")}>
         Send
@@ -541,6 +562,7 @@ async function emitLiveEvent(type: string, data: Record<string, unknown>) {
 function renderChat(overrides: {
   onSessionProviderChange?: (providerId: string | null) => void;
   newThread?: boolean;
+  question?: ReturnType<typeof selection>;
   thinking?: boolean;
 } = {}) {
   const onSessionProviderChange =
@@ -549,6 +571,7 @@ function renderChat(overrides: {
   const onSendMessage = vi.fn().mockResolvedValue(42);
   const element = (
     <GuardianChat
+      question={overrides.question}
       guardianName="Guardian"
       userName="tester"
       activeThread={{ id: overrides.newThread ? "new" : "1", title: "Thread 1", projectId: 42 } as any}
@@ -628,6 +651,122 @@ describe("GuardianChat turn lock lifecycle", () => {
     cleanup();
     expect(liveEventsMock.handlers.size).toBe(0);
     liveEventsMock.handlers.clear();
+  });
+
+  it.each([0, undefined, -1, NaN])(
+    "never completes without an authored receipt (%s)",
+    async (id) => {
+      const question = selection();
+      const view = renderChat({ question });
+      view.onSendMessage.mockResolvedValueOnce(id);
+      fireEvent.click(screen.getByTestId("ask"));
+      await screen.findByText(/Could not confirm the authored turn/);
+      expect(question.clear).toHaveBeenCalled();
+      expect(completeCalls()).toHaveLength(0);
+    }
+  );
+
+  it.each([{ threadId: 5 }, { projectId: 6 }, { tabId: "another" }])(
+    "drops an incompatible target %j",
+    async (change) => {
+      const question = { ...selection(), ...change };
+      const view = renderChat({ question });
+      expect(question.clear).toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId("ask"));
+      expect(view.onSendMessage).not.toHaveBeenCalled();
+      expect(completeCalls()).toHaveLength(0);
+    }
+  );
+
+  it("refuses remote disclosure before posting an authored turn", async () => {
+    const view = renderChat({ question: selection(), thinking: true });
+    fireEvent.click(screen.getByTestId("ask"));
+    await act(async () => {});
+    expect(view.onSendMessage).not.toHaveBeenCalled();
+    expect(completeCalls()).toHaveLength(0);
+  });
+
+  it("rechecks permission after review and refuses a withdrawn selection", async () => {
+    const question = selection();
+    const view = renderChat({ question });
+    access.mockResolvedValue({ enabled: false, embedding_status: "ready", project_id: 42 });
+    fireEvent.click(screen.getByTestId("ask"));
+    await screen.findByText(/selection was removed/);
+    expect(question.clear).toHaveBeenCalled();
+    expect(view.onSendMessage).not.toHaveBeenCalled();
+    expect(completeCalls()).toHaveLength(0);
+  });
+
+  it("stops before completion on a failed authored write", async () => {
+    const question = selection();
+    const view = renderChat({ question });
+    view.onSendMessage.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByTestId("ask"));
+    await waitFor(() => expect(view.onSendMessage).toHaveBeenCalledOnce());
+    expect(completeCalls()).toHaveLength(0);
+    expect(question.clear).not.toHaveBeenCalled();
+    expect(screen.getByTestId("lock-state")).toHaveTextContent("unlocked");
+  });
+
+  it("never reposts or silently retries an authored turn after a rejected admission", async () => {
+    const question = selection();
+    const view = renderChat({ question });
+    apiMock.post.mockImplementation(async (url: string) => {
+      if (url === "/chat/1/complete") throw { response: { status: 409 } };
+      return { data: {} };
+    });
+    fireEvent.click(screen.getByTestId("ask"));
+    await screen.findByText(/authored turn changed/);
+    await allowRetryTimer();
+    expect(view.onSendMessage).toHaveBeenCalledOnce();
+    expect(completeCalls()).toHaveLength(1);
+    expect(question.clear).toHaveBeenCalled();
+    expect(screen.getByTestId("lock-state")).toHaveTextContent("unlocked");
+  });
+
+  it("does not reuse a late receipt after ownership invalidation", async () => {
+    const question = selection();
+    const view = renderChat({ question });
+    view.onSendMessage.mockImplementationOnce(async () => {
+      question.current.mockReturnValue(false);
+      return 12;
+    });
+    fireEvent.click(screen.getByTestId("ask"));
+    await waitFor(() => expect(view.onSendMessage).toHaveBeenCalledOnce());
+    expect(completeCalls()).toHaveLength(0);
+  });
+
+  it("binds one selected turn without effort and never retries cancellation as ordinary", async () => {
+    const question = selection();
+    const view = renderChat({ question });
+    fireEvent.click(screen.getByTestId("ask"));
+    fireEvent.click(screen.getByTestId("ask"));
+    await waitFor(() => expect(inferenceMocks.attachTask).toHaveBeenCalledOnce());
+    expect(view.onSendMessage).toHaveBeenCalledOnce();
+    expect(completeCalls()[0][1]).toMatchObject({
+      expected_message_id: 42,
+      structured_document: { document_id: "record" },
+      source_mode: "project",
+    });
+    const terminal = inferenceMocks.attachTask.mock.calls[0][1]!;
+    act(() => terminal("task.cancelled", {}));
+    await emitLiveEvent("task.cancelled", { thread_id: 1, task_id: "task-1" });
+    act(() =>
+      terminal("task.completed", {
+        latest_turn_message_id: 42,
+        retrieval_provenance: {
+          structured_document: {
+            document_id: "record",
+            location: "body/1",
+            chunk_id: "1",
+            snapshot_id: "1",
+          },
+        },
+      })
+    );
+    expect(screen.queryByText(/Evidence used/)).toBeNull();
+    await allowRetryTimer();
+    expect(completeCalls()).toHaveLength(1);
   });
 
   it.each(["composer-image"])("persists a generated artifact without a chat completion (%s)", async (button) => {

@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { SavedWidgetLibrary } from "./SavedWidgets";
-import type { GalleryItem } from "@/components/gallery/GalleryView";
-import GalleryGrid from "@/components/gallery/GalleryGrid";
-import WorkspaceImageViewerModal from "@/features/workspace/components/WorkspaceImageViewerModal";
-import { normalizeMediaUrl } from "@/lib/mediaUrl";
+
+import type { DocumentsScope } from "@/components/documents/documentScopeProjection";
 import DocumentsView from "@/components/documents/DocumentsView";
 import DocumentTile from "@/components/documents/DocumentTile";
 import PersonalFactsPanel from "@/features/settings/components/PersonalFactsPanel";
+import GalleryGrid from "@/components/gallery/GalleryGrid";
+import type { GalleryItem } from "@/components/gallery/GalleryView";
 import {
   buildLibraryResourceProjection,
   LIBRARY_FILTERS,
@@ -15,14 +14,19 @@ import {
   type LibraryResource,
   type LibraryResourceProjection,
 } from "@/components/library/libraryResourceProjection";
+import { SpacesEntry, type OpenInSpaces } from "@/features/workspace/components/FocusedDocumentView";
+import WorkspaceImageViewerModal from "@/features/workspace/components/WorkspaceImageViewerModal";
 import {
   requestWorkspaceOpen,
 } from "@/features/workspace/state/useWorkspaceState";
+import { STRUCTURED_MIME } from "@/features/workspace/structuredDocument";
 import useUploader from "@/hooks/useUploader";
 import { getAuthState, useAuthState } from "@/lib/authState";
+import { normalizeMediaUrl } from "@/lib/mediaUrl";
 import type { DocumentLike } from "@/types/documents";
 import type { ExtColors } from "@/types/ui";
-import type { DocumentsScope } from "@/components/documents/documentScopeProjection";
+
+import { SavedWidgetLibrary } from "./SavedWidgets";
 
 export const LIBRARY_FILTER_LABELS: Record<LibraryFilter, string> = {
   all: "All",
@@ -31,16 +35,27 @@ export const LIBRARY_FILTER_LABELS: Record<LibraryFilter, string> = {
   widgets: "Widgets",
 };
 
+export type LibraryOrigin = {
+  id: string;
+  filter: LibraryFilter;
+  scrollTop: number;
+  fromMenu: boolean;
+};
+
 type LibraryViewProps = {
   scope: DocumentsScope;
   extColors: ExtColors;
   personalFactsOpenRequest?: number;
+  onOpenInSpaces?: (origin: LibraryOrigin) => void;
+  focusOrigin?: LibraryOrigin;
+  onFocusReturned?: () => void;
   onOpenInThread?: (doc: DocumentLike) => void;
   onDeleteDocument?: (doc: DocumentLike) => void;
   onImageSelect?: (prompt: string) => void;
 };
 
 function resourceExtension(resource: LibraryResource): string {
+  if (resource.mimeType === STRUCTURED_MIME) return "doc";
   const filename = resource.filename ?? "";
   const filenameMatch = filename.match(/\.([a-z0-9]+)$/i);
   if (filenameMatch?.[1]) return filenameMatch[1].toLowerCase();
@@ -124,12 +139,16 @@ export default function LibraryView({
   scope,
   extColors,
   personalFactsOpenRequest,
+  onOpenInSpaces,
+  focusOrigin,
+  onFocusReturned,
   onOpenInThread,
   onDeleteDocument,
   onImageSelect,
 }: LibraryViewProps) {
-  const [filter, setFilter] = useState<LibraryFilter>("all");
-  const [showPersonalFacts, setShowPersonalFacts] = useState(Boolean(personalFactsOpenRequest));
+  const [filter, setFilter] = useState<LibraryFilter>(focusOrigin?.filter ?? "all");
+  const [showPersonalFacts, setShowPersonalFacts] = useState(Boolean(personalFactsOpenRequest && !focusOrigin));
+  const lastPersonalFactsOpenRequest = React.useRef(personalFactsOpenRequest);
   const auth = useAuthState();
   const [refreshVersion, setRefreshVersion] = useState(0);
   const request = useMemo(
@@ -160,8 +179,33 @@ export default function LibraryView({
   const loadMoreButton = React.useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (personalFactsOpenRequest) setShowPersonalFacts(true);
+    if (personalFactsOpenRequest && personalFactsOpenRequest !== lastPersonalFactsOpenRequest.current) {
+      setShowPersonalFacts(true);
+    }
+    lastPersonalFactsOpenRequest.current = personalFactsOpenRequest;
   }, [personalFactsOpenRequest]);
+  const panel = React.useRef<HTMLDivElement>(null);
+  const openInSpaces: OpenInSpaces | undefined = onOpenInSpaces && ((id, trigger) => {
+    onOpenInSpaces({
+      id,
+      filter,
+      scrollTop: trigger.closest<HTMLElement>("[data-library-scroll]")?.scrollTop ?? 0,
+      fromMenu: !trigger.hasAttribute("data-spaces-trigger"),
+    });
+  });
+
+  // A phone/desktop transition can remount the compositor and the original tile.
+  // Restore only after this Library request has resolved, never by title or order.
+  React.useLayoutEffect(() => {
+    if (!onFocusReturned || !focusOrigin || (!projection && !loadError)) return;
+    const root = Array.from(panel.current?.querySelectorAll<HTMLElement>("[data-spaces-root]") ?? [])
+      .find((node) => node.dataset.spacesRoot === focusOrigin.id);
+    const trigger = root?.querySelector<HTMLElement>(focusOrigin.fromMenu ? "button" : "[data-spaces-trigger]");
+    const scroller = panel.current?.querySelector<HTMLElement>("[data-library-scroll]");
+    if (scroller) scroller.scrollTop = focusOrigin.scrollTop;
+    (trigger ?? panel.current)?.focus({ preventScroll: true });
+    onFocusReturned();
+  }, [focusOrigin, onFocusReturned, projection, loadError]);
 
   const requestRefresh = React.useCallback(() => {
     setRefreshVersion((value) => value + 1);
@@ -407,6 +451,7 @@ export default function LibraryView({
     <div
       ref={scrollRoot}
       className="flex min-h-0 flex-1 flex-col gap-[var(--shell-gap)] overflow-auto"
+      data-library-scroll=""
       data-testid="library-all-surface"
     >
       <SavedWidgetLibrary />
@@ -430,28 +475,37 @@ export default function LibraryView({
           </h2>
           <div className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-[var(--shell-gap)]">
             {documents.map((doc, index) => (
-              <DocumentTile
+              <SpacesEntry
+                doc={doc}
+                onOpen={openInSpaces}
                 key={resources.filter((resource) => resource.resourceType === "document")[index]?.presentationKey ?? doc.id ?? index}
-                file={{
-                  id: doc.id,
-                  name: doc.name ?? doc.title,
-                  ext: doc.ext,
-                  src_url: doc.src_url,
-                  srcUrl: doc.srcUrl,
-                  src: doc.src,
-                  url: doc.url,
-                  type: doc.type,
-                  artifactType: doc.artifactType,
-                  provenanceLabel: doc.sourceTag ?? undefined,
-                }}
-                onClick={() => openDocument(doc)}
-                onDeleted={() => deleteDocument(doc)}
-                contextMenuItems={
-                  onOpenInThread
-                    ? [{ label: "Open in Thread", onSelect: () => onOpenInThread(doc) }]
-                    : []
-                }
-              />
+              >
+                {(items) => (
+                  <DocumentTile
+                    file={{
+                      id: doc.id,
+                      name: doc.name ?? doc.title,
+                      ext: doc.ext,
+                      structured: doc.mime_type === STRUCTURED_MIME,
+                      src_url: doc.src_url,
+                      srcUrl: doc.srcUrl,
+                      src: doc.src,
+                      url: doc.url,
+                      type: doc.type,
+                      artifactType: doc.artifactType,
+                      provenanceLabel: doc.sourceTag ?? undefined,
+                    }}
+                    onClick={() => openDocument(doc)}
+                    onDeleted={() => deleteDocument(doc)}
+                    contextMenuItems={[
+                      ...items,
+                      ...(onOpenInThread
+                        ? [{ label: "Open in Thread", onSelect: () => onOpenInThread(doc) }]
+                        : []),
+                    ]}
+                  />
+                )}
+              </SpacesEntry>
             ))}
           </div>
         </section>
@@ -563,6 +617,8 @@ export default function LibraryView({
       ) : null}
 
       <div
+        ref={panel}
+        tabIndex={-1}
         id="library-filter-panel"
         role="tabpanel"
         aria-label={showPersonalFacts ? "Personal Facts" : LIBRARY_FILTER_LABELS[filter]}
@@ -578,6 +634,7 @@ export default function LibraryView({
           <DocumentsView
             documents={documents}
             extColors={extColors}
+            onOpenInSpaces={openInSpaces}
             onOpenInThread={onOpenInThread}
             onDeleteDocument={deleteDocument}
             projectId={scope.projectId}

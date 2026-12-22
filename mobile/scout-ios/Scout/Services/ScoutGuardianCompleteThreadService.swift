@@ -8,17 +8,15 @@ struct ScoutCompleteThreadResult {
     let traceUrl: String?
     let acceptanceStatus: String?
     let message: String
-    var modelCheckFailed = false
 }
 
 struct ScoutGuardianCompleteThreadService {
 
-    @MainActor static func complete(
+    static func complete(
         endpoint: ScoutEndpointProfile,
         threadId: Int,
         apiKey: String? = nil,
         accountSession: ScoutAccountSession? = nil,
-        selection: ScoutModelSelection? = nil,
         beforeDispatch: () throws -> Void = {},
         session: URLSession = .scoutAuthenticated
     ) async -> ScoutCompleteThreadResult {
@@ -60,31 +58,11 @@ struct ScoutGuardianCompleteThreadService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 5
 
-        // Only explicit requests depend on the catalog and thread readback.
-        // A failed check is known to precede the POST, so response-only recovery is safe.
-        if let selection {
-            let models = ScoutModelRequests(endpoint: endpoint, apiKey: apiKey,
-                                            accountSession: accountSession, session: session)
-            do {
-                guard try await models.catalog(check: beforeDispatch).contains(where: { $0.id == selection }) else {
-                    throw ScoutModelRequests.Failure.unavailable
-                }
-                if let saved = try await models.savedModel(threadID: threadId, check: beforeDispatch),
-                   saved != selection {
-                    throw ScoutModelRequests.Failure.changed
-                }
-            } catch {
-                return .init(httpStatus: nil, taskId: nil, turnId: nil, messagesUrl: nil, traceUrl: nil,
-                             acceptanceStatus: nil, message: "No response requested. \(error.localizedDescription)",
-                             modelCheckFailed: true)
-            }
-        }
+        let body: [String: String] = [:]
+        request.httpBody = try? JSONEncoder().encode(body)
 
         do {
-            let body = selection.map { ["provider": $0.providerId, "model": $0.modelId] } ?? [:]
-            request.httpBody = try JSONEncoder().encode(body)
             try await ScoutRequestAuthentication.prepare(to: &request, endpoint: endpoint, apiKey: apiKey, accountSession: accountSession)
-            try Task.checkCancellation()
             try beforeDispatch()
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse {
@@ -122,10 +100,6 @@ struct ScoutGuardianCompleteThreadService {
                     acceptanceStatus: acceptance,
                     message: "Completion accepted by Vault."
                 )
-            case let code where selection != nil && [400, 403, 422].contains(code):
-                return .init(httpStatus: statusCode, taskId: nil, turnId: nil, messagesUrl: nil,
-                             traceUrl: nil, acceptanceStatus: nil,
-                             message: "Guardian rejected this response request (HTTP \(statusCode)). Review the selected model.")
             case 401, 403:
                 return ScoutCompleteThreadResult(
                     httpStatus: statusCode,

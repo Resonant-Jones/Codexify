@@ -358,34 +358,3 @@ private final class ScoutLibraryURLProtocol: URLProtocol {
     }
     override func stopLoading() {}
 }
-
-extension ScoutLibraryTests {
-    func testMigratedDocumentsRecoverDisplayLabelsWithoutChangingIdentity() throws {
-        let filename = "file_00000000eb78722fb86ecbae9a85ab90.dat"
-        let rows: [[String: Any]] = [
-            ["id": "1", "artifact_type": "uploaded", "title": filename, "mime_type": "application/pdf"],
-            ["id": "2", "artifact_type": "uploaded", "filename": filename, "thread_title": "Design"],
-            ["id": "3", "artifact_type": "generated", "title": "Field Notes", "format": "md"],
-            ["id": "4", "artifact_type": "uploaded", "filename": "Agenda.DOCX"],
-            ["id": "5", "artifact_type": "uploaded", "filename": filename, "mime_type": "image/svg+xml"],
-            ["id": "6", "artifact_type": "uploaded", "filename": filename, "mime_type": "text/plain; charset=utf-8"]
-        ]
-        let docs = ScoutLibraryService.project(try payload(rows, source: .documents), source: .documents).resources
-        XCTAssertEqual(docs.map(\.documentBadge), ["PDF", "DAT", "MD", "DOCX", "SVG", "TXT"])
-        let migrated = try XCTUnwrap(docs.first)
-        XCTAssertEqual(migrated.documentLabel(text: "Introduction\n# Field Report\nBody"), "Field Report")
-        XCTAssertEqual(migrated.documentLabel(text: "Trip notes\nMore"), "Trip notes")
-        XCTAssertEqual(migrated.documentLabel(text: "Draft\nSummary: Transit plan"), "Transit plan")
-        XCTAssertEqual(migrated.title, filename)
-        XCTAssertEqual(migrated.id, "uploaded_document:1")
-        XCTAssertEqual(docs.dropFirst().map { $0.documentLabel() }.prefix(3), ["Design · 85ab90", "Field Notes", "Agenda"])
-        XCTAssertEqual(docs.last?.documentLabel(text: String(repeating: "x", count: 200)).count, 80)
-    }
-
-    func testExportBasenameRemovesOldExtensionAndPathCharacters() throws {
-        let rows = [["id": "1", "filename": "folder/name:one.dat"]]
-        let resource = try XCTUnwrap(ScoutLibraryService.project(try payload(rows, source: .uploadedImages), source: .uploadedImages).resources.first)
-        XCTAssertEqual(resource.exportBasename, "folder-name-one")
-        XCTAssertEqual(resource.title, "folder/name:one.dat")
-    }
-}

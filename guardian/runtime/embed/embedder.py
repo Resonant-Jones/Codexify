@@ -101,10 +101,9 @@ class CodexifyEmbedder:
         if self.store == "chroma":
             if chromadb is None:
                 raise RuntimeError("chromadb not installed.")
-            # Initialize persistent client and collection
-            self._chroma_client = chromadb.PersistentClient(
-                path=self.chroma_path
-            )
+            from backend.rag.embedder import _create_chroma_client
+
+            self._chroma_client = _create_chroma_client(self.chroma_path)
             self._chroma_collection = (
                 self._chroma_client.get_or_create_collection(
                     name=self.collection

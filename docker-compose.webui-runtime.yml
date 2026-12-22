@@ -1,6 +1,11 @@
 name: codexify
 
 services:
+  chroma:
+    extends:
+      file: docker-compose.runtime.yml
+      service: chroma
+
   db:
     extends:
       file: docker-compose.runtime.yml
