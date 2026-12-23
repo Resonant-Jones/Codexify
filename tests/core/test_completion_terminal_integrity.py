@@ -517,7 +517,9 @@ def _seed_worker_terminal_harness(
         observation_uncertain=observation_uncertain,
         expose_lock_capability=expose_lock_capability,
     )
-    monkeypatch.setattr(chat_worker, "is_cancelled", lambda *_args: cancelled)
+    monkeypatch.setattr(
+        chat_worker, "chat_completion_cancellation_requested", lambda _db, _task: cancelled
+    )
     monkeypatch.setattr(chat_worker, "clear_cancelled", lambda *_args: None)
     # Durable-attempt port. The worker stays behind its real admission gate:
     # it may execute only a confirmed attempt, and may publish a terminal

@@ -36,9 +36,19 @@ def execute_internal_command(
     arguments: InvokeArguments,
     auth_subject: str | None,
     trusted_worker_context: StructuredImportWorkerContext | None = None,
+    private_history_read: Any = None,
 ) -> dict[str, Any]:
     """Execute one internal command, in process, by family."""
 
+    if private_history_read is not None:
+        if trusted_worker_context is not None:
+            raise ValueError("Ambiguous private worker operation")
+        return execute_native_command(
+            command_id=command_id,
+            arguments=arguments,
+            auth_subject=auth_subject,
+            private_history_read=private_history_read,
+        )
     if command_id == STRUCTURED_IMPORT_COMMAND_ID:
         return execute_structured_import(
             arguments=arguments,

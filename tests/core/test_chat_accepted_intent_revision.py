@@ -181,7 +181,8 @@ def test_retry_observes_live_cancel_eligibility_and_original_deadline(
     assert custody.resolve_accepted_chat_intent(db, task) == TEXT
     with monkeypatch.context() as m:
         m.setattr("guardian.queue.redis_queue.is_cancelled", lambda _: True)
-        refuse(db, task)
+        # A transport wakeup cannot establish canonical cancellation.
+        assert custody.resolve_accepted_chat_intent(db, task) == TEXT
     with monkeypatch.context() as m:
         m.setenv("GUARDIAN_EXPOSURE_MODE", "private_preview")
         m.setenv("CODEXIFY_PREVIEW_APPROVED_EMAILS", task.user_id)
@@ -208,4 +209,10 @@ def test_database_failure_has_only_a_bounded_refusal(bound, monkeypatch):
         raise RuntimeError("internal fixture detail")
 
     monkeypatch.setattr(db, "_sa_session", failed)
+    refuse(db, task)
+
+def test_retry_denied_by_canonical_cancellation_even_when_notification_lost(bound):
+    db, task = bound
+    with db._sa_session() as session:
+        session.get(ChatCompletionAttempt, task.request_id).cancel_requested_at = datetime.now(timezone.utc)
     refuse(db, task)

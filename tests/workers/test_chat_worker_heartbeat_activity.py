@@ -56,6 +56,10 @@ def _install(monkeypatch, worker):
 
     monkeypatch.setattr(chat_worker, "_initialize_worker", lambda: None)
     monkeypatch.setattr(chat_worker, "is_cancelled", lambda _: False)
+    monkeypatch.setattr(
+        chat_worker, "chat_completion_cancellation_requested",
+        lambda _db, task: chat_worker.is_cancelled(task.task_id),
+    )
     monkeypatch.setattr(chat_worker, "_run_chat_task", worker)
     monkeypatch.setattr(chat_worker, "ThreadPoolExecutor", ObservedExecutor)
     monkeypatch.setattr(

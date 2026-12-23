@@ -65,6 +65,9 @@ from guardian.db.migrations.versions import (
     d7a4e912c6b0_imported_message_origin_custody as imported_origin_schema,
 )
 from guardian.db.migrations.versions import (
+    e45a20261222_add_chat_evidence_admission as admission_schema,
+)
+from guardian.db.migrations.versions import (
     f2a6b1c9d704_accepted_chat_persona_attribution as persona_attribution_schema,
     d8f127a9ce60_chat_result_persona_corroboration as persona_execution_schema,
 )
@@ -1686,6 +1689,14 @@ class ChatCompletionAttempt(Base):
         TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
     )
     accepted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    # Nonterminal control intent and private evidence admission; neither is
+    # provider receipt or a worker-observed terminal cancellation.
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True).evaluates_none(), nullable=True, deferred=True
+    )
+    recall_admitted_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True).evaluates_none(), nullable=True, deferred=True
+    )
     # Original authenticated ordinary-chat custody; NULL legacy rows confer none.
     accepted_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     accepted_persona_attribution: Mapped[dict[str, Any] | None] = mapped_column(
@@ -1707,6 +1718,12 @@ class ChatCompletionAttempt(Base):
     )
 
     __table_args__ = (
+        Index(
+            "ix_chat_completion_attempts_recall_witness",
+            "completed_message_id",
+            postgresql_where=text("completed_message_id IS NOT NULL"),
+            sqlite_where=text("completed_message_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "terminal_event_type IS NULL OR terminal_event_type IN "
             "('task.failed', 'task.cancelled')",
@@ -1764,7 +1781,11 @@ class ChatCompletionAttempt(Base):
     )
 
 
-for _custody_ddl in (*intent_schema.CUSTODY_DDL, *persona_attribution_schema.CUSTODY_DDL):
+for _custody_ddl in (
+    *intent_schema.CUSTODY_DDL,
+    *persona_attribution_schema.CUSTODY_DDL,
+    *admission_schema.CUSTODY_DDL,
+):
     event.listen(
         ChatCompletionAttempt.__table__,
         "after_create",

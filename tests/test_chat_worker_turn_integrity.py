@@ -90,6 +90,7 @@ def _install_durable_seams(
     # Canonical PostgreSQL duplicate reconciliation is proven in the native
     # assistant custody suite.
     monkeypatch.setattr(chat_worker.dependencies, "chatlog_db", object())
+    monkeypatch.setattr(chat_worker, "chat_completion_cancellation_requested", lambda *_: False)
     log: dict[str, list] = {"terminal_writes": [], "observations": [], "cas": []}
 
     def _read(_db, backend_task_id):

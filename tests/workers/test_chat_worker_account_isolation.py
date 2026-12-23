@@ -694,6 +694,14 @@ def exercise(base, pg, redis, db, client, health_hits, redis_queue):
         expired.row["deadline_snapshot"]["work_deadline_at"]
     ) < datetime.now(timezone.utc)
     cancelled = hold("A", "cancel")
+    from guardian.core.db import request_chat_completion_cancellation
+
+    assert request_chat_completion_cancellation(
+        db,
+        backend_task_id=cancelled.row["backend_task_id"],
+        account_id=cancelled.row["accepted_account_id"],
+        thread_id=cancelled.row["thread_id"],
+    )
     redis_queue.cancel(cancelled.row["backend_task_id"])
     conflicting = hold("B", "conflict")
     helper = hold("A", "plain")

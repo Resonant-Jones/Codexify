@@ -123,7 +123,7 @@ def _assert_write_refused(engine, statement, **params):
     assert failure.value.orig.sqlstate == "23514"
 
 
-def test_migration_source_custody_roundtrip(disposable_database, monkeypatch):
+def test_migration_source_custody_roundtrip(disposable_database):
     config, engine = disposable_database
     sessions = sessionmaker(engine)
     with sessions.begin() as session:
@@ -152,7 +152,9 @@ def test_migration_source_custody_roundtrip(disposable_database, monkeypatch):
     store, task = _bound_attempt(
         sessions, suffix="bound", thread_id=thread_id, source_id=source_id
     )
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", lambda _: False)
+    # Live custody now checks canonical cancellation on the latest schema.
+    # Return to the original revision for the historical constraint probes.
+    command.upgrade(config, "head")
     with pytest.raises(ChatAccountAcceptancePending):
         resolve_accepted_chat_work_identity(store, task)
     mark_chat_completion_attempt_accepted(store, backend_task_id=task.task_id)
@@ -161,6 +163,7 @@ def test_migration_source_custody_roundtrip(disposable_database, monkeypatch):
         ACCOUNT,
         source_id,
     )
+    command.downgrade(config, REVISION)
     with sessions.begin() as session:
         row = session.get(ChatCompletionAttempt, task.request_id)
         assert row.accepted_at is not None and row.tool_turn_id is None
@@ -199,8 +202,10 @@ def test_migration_source_custody_roundtrip(disposable_database, monkeypatch):
             session.get(ChatCompletionAttempt, task.request_id).accepted_user_message_id
             == source_id
         )
+    command.upgrade(config, "head")
     with pytest.raises(ChatAccountCustodyUnavailable):
         resolve_accepted_chat_work_identity(store, task)
+    command.downgrade(config, REVISION)
 
     # Ordinary checkpoint and terminal writes remain valid after source deletion.
     freeze_chat_tool_decision(

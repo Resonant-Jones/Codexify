@@ -215,14 +215,15 @@ def test_live_state_rechecked_on_retry(store, mutation):
 
 def test_cancellation_and_unavailable_cancel_store_deny(store, monkeypatch):
     task = seed(store)
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", lambda _: True)
+    with store._sa_session() as session:
+        session.get(ChatCompletionAttempt, task.request_id).cancel_requested_at = datetime.now(timezone.utc)
     with pytest.raises(ChatAccountCustodyUnavailable):
         resolve(store, task)
 
-    def unavailable(_):
+    def unavailable():
         raise RuntimeError("private diagnostic must not leak")
 
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", unavailable)
+    monkeypatch.setattr(store, "_sa_session", unavailable)
     with pytest.raises(
         ChatAccountCustodyUnavailable, match="^accepted_chat_account_unavailable$"
     ):
@@ -486,14 +487,15 @@ def test_preselection_rereads_preview_eligibility(store, monkeypatch):
 def test_preselection_denies_cancelled_and_unavailable_authority(store, monkeypatch):
     task = accepted_source_work(store)
     assert resolve_accepted_chat_work_identity(store, task).account_id == task.user_id
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", lambda _: True)
+    with store._sa_session() as session:
+        session.get(ChatCompletionAttempt, task.request_id).cancel_requested_at = datetime.now(timezone.utc)
     with pytest.raises(ChatAccountCustodyUnavailable):
         resolve_accepted_chat_work_identity(store, task)
 
     def unavailable(*_args):
         raise RuntimeError("private diagnostic")
 
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", unavailable)
+    monkeypatch.setattr(store, "_sa_session", unavailable)
     with pytest.raises(
         ChatAccountCustodyUnavailable, match="^accepted_chat_account_unavailable$"
     ):

@@ -40,6 +40,10 @@ class ChatAccountCustodyUnavailable(ValueError):
     """Bounded refusal; contains no account, credential or content values."""
 
 
+class ChatAccountCancellationRequested(ChatAccountCustodyUnavailable):
+    """The exact nonterminal attempt carries committed cancellation intent."""
+
+
 class ChatAccountAcceptancePending(ChatAccountCustodyUnavailable):
     """Queue published before acceptance acknowledgement; never execute yet.
 
@@ -184,6 +188,8 @@ def _live_accepted_chat(
                 or attempt.terminal_event_type is not None
             ):
                 raise ChatAccountCustodyUnavailable(_DENIED)
+            if attempt.cancel_requested_at is not None:
+                raise ChatAccountCancellationRequested(_DENIED)
             account_id = attempt.accepted_account_id
             thread_query = session.query(ChatThread).filter_by(id=attempt.thread_id)
             user_query = session.query(User).filter_by(id=account_id)
@@ -234,8 +240,6 @@ def _live_accepted_chat(
 
 def resolve_accepted_chat_work_identity(db: Any, task: Any) -> AcceptedChatWorkIdentity:
     """Resolve accepted source identity without a checkpoint or a Recall grant."""
-    from guardian.queue.redis_queue import is_cancelled
-
     with _live_accepted_chat(db, task) as (session, attempt, thread, deadline):
         source_id = attempt.accepted_user_message_id
         queued_source_id = getattr(task, "latest_turn_message_id", None)
@@ -250,7 +254,6 @@ def resolve_accepted_chat_work_identity(db: Any, task: Any) -> AcceptedChatWorkI
                 thread_id=attempt.thread_id,
             )
             is None
-            or is_cancelled(attempt.backend_task_id)
             or datetime.now(timezone.utc) >= deadline.work_deadline_at
         ):
             raise ChatAccountCustodyUnavailable(_DENIED)
@@ -267,8 +270,6 @@ def resolve_accepted_chat_work_identity(db: Any, task: Any) -> AcceptedChatWorkI
 
 def resolve_accepted_chat_intent(db: Any, task: Any) -> str:
     """Return only the verified authored text. Every use requires fresh resolution."""
-    from guardian.queue.redis_queue import is_cancelled
-
     with _live_accepted_chat(db, task, lock_resources=True) as (
         session,
         attempt,
@@ -310,7 +311,6 @@ def resolve_accepted_chat_intent(db: Any, task: Any) -> str:
                 revision,
                 fingerprint_accepted_chat_intent(attempt.request_id, row.content),
             )
-            or is_cancelled(attempt.backend_task_id)
             or datetime.now(timezone.utc) >= deadline.work_deadline_at
         ):
             raise ChatAccountCustodyUnavailable(_DENIED)
@@ -325,8 +325,6 @@ def resolve_accepted_chat_account(
     args_hash: str,
 ) -> AcceptedChatAccountBinding:
     """Re-read live custody and require the exact existing frozen decision."""
-    from guardian.queue.redis_queue import is_cancelled
-
     if (
         not command_id
         or not isinstance(args_hash, str)
@@ -340,7 +338,6 @@ def resolve_accepted_chat_account(
             or attempt.tool_checkpoint_at is None
             or attempt.tool_command_id != command_id
             or attempt.tool_args_hash != args_hash
-            or is_cancelled(attempt.backend_task_id)
         ):
             raise ChatAccountCustodyUnavailable(_DENIED)
         return AcceptedChatAccountBinding(

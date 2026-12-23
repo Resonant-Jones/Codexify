@@ -316,6 +316,7 @@ async def execute_invoke(
     work_order_store: Any = None,
     accepted_deadline: AcceptedChatTaskDeadline | None = None,
     trusted_worker_context: StructuredImportWorkerContext | None = None,
+    private_history_read: Any = None,
 ) -> dict[str, Any]:
     if execution_lane != "tools":
         # Write unlock is tools-lane only; raw/public lane stays read-only.
@@ -346,6 +347,41 @@ async def execute_invoke(
     else:
         index, manifest = build_command_index(app, include_trusted_worker_commands=True)
     command = index.get(payload.command_id)
+    if private_history_read is not None:
+        from guardian.native_tools.command_specs import private_history_command_spec
+        from guardian.native_tools.handlers.history_recall import (
+            PrivateHistoryRead,
+            refuse,
+        )
+
+        private_command = private_history_command_spec()
+        if (
+            trusted_worker_context is not None
+            or type(private_history_read) is not PrivateHistoryRead
+            or not store.uses_accepted_chat_sessions(private_history_read.db)
+            or payload.command_id != private_command.command_id
+        ):
+            refuse()
+        from guardian.core.chat_account_custody import resolve_accepted_chat_account
+
+        identity = private_history_read.authorize(payload.arguments)[0]
+        binding = resolve_accepted_chat_account(
+            private_history_read.db,
+            private_history_read.task,
+            command_id=private_command.command_id,
+            args_hash=compute_args_hash(args_dict),
+        )
+        if (
+            auth_subject != identity.request_id
+            or payload.actor.kind != "system"
+            or payload.actor.id != identity.request_id
+            or payload.actor.delegated_by is not None
+            or payload.actor.session_id != binding.tool_turn_id
+            or payload.idempotency_key
+            != f"{binding.request_id}:{binding.tool_turn_id}:{private_command.command_id}"
+        ):
+            refuse()
+        command = private_command
     if command is None:
         raise HTTPException(
             status_code=404,
@@ -357,7 +393,7 @@ async def execute_invoke(
 
     args_hash = compute_args_hash(args_dict)
     idempotency_key = (payload.idempotency_key or "").strip() or None
-    if idempotency_key:
+    if idempotency_key and private_history_read is None:
         existing_run = store.get_run_by_idempotency_key(
             command.command_id,
             idempotency_key,
@@ -435,7 +471,14 @@ async def execute_invoke(
                 "external_transport_policy_denied:" f"{external_policy_decision.code}"
             )
 
-    args_redacted = redact_arguments(command.command_id, args_dict)
+    if private_history_read is not None:
+        # Even a matched retry needs fresh policy and accepted-work authority.
+        if pre_dispatch_blocked_reason or invoke_policy.blocked:
+            refuse()
+        private_history_read.authorize(payload.arguments)
+        args_redacted = {"private_history_read": True}
+    else:
+        args_redacted = redact_arguments(command.command_id, args_dict)
     # Internal commands execute in process rather than over the loopback HTTP
     # transport, so they neither render a path nor need a transport base.
     is_internal_command = command.layer == "internal"
@@ -503,7 +546,11 @@ async def execute_invoke(
             args_hash=args_hash,
         )
         return _response_from_existing_run(
-            run=existing_run,
+            run=(
+                {**existing_run, "result_json": None}
+                if private_history_read is not None
+                else existing_run
+            ),
             manifest_version=manifest.manifest_version,
             fallback_invoke_version=payload.invoke_version,
         )
@@ -648,9 +695,13 @@ async def execute_invoke(
             }
             if trusted_worker_context is not None:
                 dispatch_arguments["trusted_worker_context"] = trusted_worker_context
+            if private_history_read is not None:
+                dispatch_arguments["private_history_read"] = private_history_read
             execution_result = execute_internal_command(**dispatch_arguments)
         except Exception as exc:
-            error_text = str(exc)
+            error_text = (
+                "private_recall_unavailable" if private_history_read is not None else str(exc)
+            )
             store.update_run(run_id=run_id, status="failed", error_text=error_text)
             store.append_event(
                 run_id=run_id,
@@ -684,7 +735,7 @@ async def execute_invoke(
                 "provenance_json": provenance_json,
             },
         )
-        return {
+        response = {
             "run_id": run_id,
             "status": "completed",
             "invoke_version": payload.invoke_version,
@@ -693,6 +744,9 @@ async def execute_invoke(
             "inline_result": execution_result,
             "policy_warnings": invoke_policy.warnings,
         }
+        if private_history_read is not None:
+            response.pop("inline_result", None)
+        return response
 
     try:
         execution_result = await execute_loopback_request(
