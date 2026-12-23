@@ -123,12 +123,15 @@ describe("RefractiveGlassCard treatment rendering", () => {
       expect(compact).toContain(
         "floatedge=1.0-smoothstep(0.0,2.0,abs(sdf));"
       );
+      expect(compact).toContain("floatalpha=max(edge*0.95,uPaneOpacity);");
       if (context === "webgl2") {
         expect(fragment).toMatch(/^#version 300 es\n/);
-        expect(compact).toContain("outColor=vec4(col,max(edge*0.95,uPaneOpacity));");
+        expect(compact).toContain("if(uPaneOpacity>0.0){alpha=max(edge*0.95,uPaneOpacity*texture(uTex,baseUV).a);col*=alpha;}");
+        expect(compact).toContain("outColor=vec4(col,alpha);");
       } else {
         expect(fragment).not.toContain("#version 300 es");
-        expect(compact).toContain("gl_FragColor=vec4(col,max(edge*0.95,uPaneOpacity));");
+        expect(compact).toContain("if(uPaneOpacity>0.0){alpha=max(edge*0.95,uPaneOpacity*texture2D(uTex,baseUV).a);col*=alpha;}");
+        expect(compact).toContain("gl_FragColor=vec4(col,alpha);");
       }
     }
   );
