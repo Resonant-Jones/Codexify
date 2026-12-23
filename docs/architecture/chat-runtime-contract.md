@@ -1,7 +1,7 @@
 # Chat Runtime Contract
 
 Purpose: Define the normative frontend/shared-runtime contract for provider runtime state, request execution state, transport visibility state, message-versus-attempt identity, UI presentation, replay handling, and request-state transitions.
-Last updated: 2026-07-28
+Last updated: 2026-12-23
 Source anchors:
 - docs/architecture/chat-runtime-gap-analysis.md
 - docs/architecture/adr/038-chat-transport-visibility-and-adaptive-stream-recovery-contract.md
@@ -316,6 +316,58 @@ export interface ChatTurnAttempt {
   errorMessage?: string;
 }
 ```
+
+### Cancellation and private native Recall on the integration candidate
+
+For an account-owned, request-bearing completion, Guardian authorizes the
+task and rechecks the current thread owner and exact attempt under lock.
+The cancellation request records `cancel_requested_at` on that attempt.
+Commit precedes both the best-effort Redis notification and the
+`cancel_requested` acknowledgement. A repeated request preserves the first
+timestamp. An already terminal attempt without recorded intent produces
+a conflict. If the write cannot be confirmed, Guardian withholds the
+acknowledgement and notification. The worker reads canonical intent at
+dispatch and during work, including when notification failed. The original
+Redis path remains for legacy tasks without a request ID.
+Polling from a separate transport thread inherits the original work cutoff.
+Structured-document selection observes the same intent and can still wait
+for an in-flight queue acceptance marker.
+
+Intent is nonterminal. The worker still owns terminal evidence and the
+durable assistant link still establishes completion. A successful request
+does not prove that generation stopped.
+
+The private, in-process Recall binding is confined to qualification. It
+uses the original accepted work deadline and the existing Command Bus run.
+A read-only role executes the typed Project search. The canonical writer
+then checks the live attempt, frozen command, accepted intent, authority,
+returned source versions and all relevant assistant bindings under bounded
+PostgreSQL locks. The conditional update of `recall_admitted_at` orders the
+local decision against cancellation and source writers. It takes effect
+only on successful commit. A competing change that wins first withholds
+the evidence. Every lock is released before the consumer receives a packet.
+
+Before search and on reuse, Guardian keeps the accepted source row locked
+while comparing the authored intent and deriving the grant in one short
+transaction. That lock ends before the search. Relative dates on this
+private path refer to the original deadline snapshot's `accepted_at` instant.
+The current clock still governs expiry. A retry cannot shift the search
+window or renew the deadline.
+
+A committed claim permits at most one handoff. An observed revocation,
+cancellation or expiry can still stop unsent use. A crash, failed callback
+or uncertain commit cannot justify replaying an admitted packet. These
+facts establish neither transport receipt nor a completed reply. Changes
+after admission cannot retract context already transmitted.
+
+Coverage describes the original final READ COMMITTED statement. Delivery
+never certifies current completeness. Observed unrelated drift within the
+Project downgrades coverage to partial and an empty packet to
+`could_not_confirm`. The reader, grant, budgets and exclusions remain
+governed by the [Recall contract](account-history-recall-contract.md).
+The [admission proof](proofs/2026-12-22-res45ae-evidence-admission.md)
+records the synthetic boundary. This path adds no ordinary-chat command,
+imported-history access, source opening or Preview activation.
 
 ## UI Status Mapping
 

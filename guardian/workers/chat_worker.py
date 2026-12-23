@@ -51,9 +51,11 @@ from guardian.core.chat_completion_service import (
 )
 from guardian.core.chat_postgres_deadline import (
     accepted_child_deadline_bounds,
+    accepted_postgres_queries_active,
     accepted_postgres_query_scope,
     postgres_assistant_retry_cutoff,
     postgres_operation_scope,
+    require_accepted_work_budget,
     use_postgres_terminal_budget,
 )
 from guardian.core.chat_redis_deadline import (
@@ -76,6 +78,7 @@ from guardian.core.db import (
     MERGE_MESSAGE_METADATA_SQL,
     AssistantAcceptancePending,
     ChatAttemptReconciliation,
+    chat_completion_cancellation_requested,
     GuardianDB,
     get_chat_completion_attempt_by_task_id,
     load_guardian_db_from_env,
@@ -2873,6 +2876,84 @@ def _project_terminal_authority(
 _worker_attempt: ContextVar[dict | None] = ContextVar("worker_attempt", default=None)
 
 
+async def _execute_private_history_read(task, *, query, sessions, store, app):
+    """Explicit trusted in-process entry; no queue producer or advertisement.
+
+    Used only by an independently authorized harness. Returns a content-free
+    Command Bus receipt. Evidence delivery is a separate live-authority check.
+    """
+    from guardian.command_bus.contracts import InvokeArguments, InvokeRequest
+    from guardian.command_bus.invoke import execute_invoke
+    from guardian.command_bus.redaction_policy import compute_args_hash
+    from guardian.core.db import freeze_chat_tool_decision
+    from guardian.core.chat_account_custody import resolve_accepted_chat_work_identity
+    from guardian.native_tools.handlers.history_recall import PrivateHistoryRead, refuse
+    from guardian.tools.chat_exposure import HISTORY_SEARCH_COMMAND_ID
+
+    if require_accepted_work_budget() is None:
+        refuse()
+    read = PrivateHistoryRead(dependencies.chatlog_db, task, sessions)
+    scope = resolve_accepted_chat_work_identity(dependencies.chatlog_db, task)
+    arguments = InvokeArguments(
+        body={"q": query, "scope": {"project_id": scope.current_project_id}}
+    )
+    identity, _, _ = read.authorize(arguments, checkpoint=False)
+    checkpoint = freeze_chat_tool_decision(
+        dependencies.chatlog_db,
+        request_id=identity.request_id,
+        backend_task_id=identity.backend_task_id,
+        thread_id=identity.thread_id,
+        turn_id=identity.turn_id,
+        account_id=identity.account_id,
+        command_id=HISTORY_SEARCH_COMMAND_ID,
+        args_hash=compute_args_hash(
+            arguments.model_dump(mode="json", exclude_none=False)
+        ),
+    )
+    payload = InvokeRequest(
+        invoke_version="1.0",
+        command_id=HISTORY_SEARCH_COMMAND_ID,
+        actor={
+            "kind": "system",
+            "id": identity.request_id,
+            "session_id": checkpoint["tool_turn_id"],
+        },
+        arguments=arguments,
+        idempotency_key=f"{identity.request_id}:{checkpoint['tool_turn_id']}:{HISTORY_SEARCH_COMMAND_ID}",
+        provenance_json={
+            "request_id": identity.request_id,
+            "backend_task_id": identity.backend_task_id,
+        },
+    )
+    return await execute_invoke(
+        payload=payload,
+        auth_subject=identity.request_id,
+        inbound_headers={},
+        store=store,
+        app=app,
+        private_history_read=read,
+        accepted_deadline=accepted_chat_deadline_for_task(task),
+    )
+
+
+def _deliver_private_history_read(task, *, query, sessions, store, run_id, consume):
+    from guardian.command_bus.contracts import InvokeArguments
+    from guardian.native_tools.handlers.history_recall import PrivateHistoryRead, refuse
+    from guardian.core.chat_account_custody import resolve_accepted_chat_work_identity
+
+    if require_accepted_work_budget() is None:
+        refuse()
+    scope = resolve_accepted_chat_work_identity(dependencies.chatlog_db, task)
+    return PrivateHistoryRead(dependencies.chatlog_db, task, sessions).deliver(
+        store=store,
+        run_id=run_id,
+        arguments=InvokeArguments(
+            body={"q": query, "scope": {"project_id": scope.current_project_id}}
+        ),
+        consume=consume,
+    )
+
+
 def _run_chat_task(task: ChatCompletionTask) -> None:
     try:
         deadline = accepted_chat_deadline_for_task(task)
@@ -3112,7 +3193,7 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
             )
             return
 
-        if is_cancelled(task.task_id):
+        if _chat_cancellation_requested(task):
             use_postgres_terminal_budget()
             use_redis_terminal_budget()
             terminal_recorded = _record_chat_completion_attempt_terminal(
@@ -3244,6 +3325,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                 raise ValueError("Queued account differs from accepted thread ownership")
         token = execution_observation.set(observation)
         try:
+            # A provider may call this check on a plain monitor thread.
+            # Pass the original monotonic end, never a shared database client.
+            limits = accepted_child_deadline_bounds() if task.request_id else None
             result = run_chat_completion_task(
                 task,
                 user_id=task.user_id,
@@ -3267,7 +3351,9 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
                         "turn_id": turn_id,
                     },
                 ),
-                cancel_check=lambda: is_cancelled(task.task_id),
+                cancel_check=lambda: _chat_cancellation_requested(
+                    task, work_end=limits[0] if limits else None
+                ),
                 persist_assistant_message=True,
                 state_callback=_state_callback,
             )
@@ -3740,18 +3826,54 @@ def _run_chat_task_with_query_budget(task: ChatCompletionTask) -> None:
         )
 
 
+def _chat_cancellation_requested(
+    task: ChatCompletionTask, *, work_end: float | None = None
+) -> bool:
+    if not task.request_id:
+        return is_cancelled(task.task_id)
+    # A transport monitor may poll from a different thread without inheriting
+    # the task ContextVars. Bound that observation without granting new work.
+    if not accepted_postgres_queries_active():
+        deadline = accepted_chat_deadline_for_task(task)
+        if deadline is not None:
+            cutoff = time.monotonic() + 2.0
+            if work_end is not None:
+                cutoff = min(cutoff, work_end)
+                if time.monotonic() >= cutoff:
+                    raise AcceptedChatTaskDeadlineExceeded()
+            with accepted_postgres_query_scope(deadline):
+                require_accepted_work_budget()
+                with postgres_assistant_retry_cutoff(cutoff):
+                    return chat_completion_cancellation_requested(
+                        dependencies.chatlog_db, task
+                    )
+        if work_end is not None:
+            raise ValueError("Accepted cancellation observer lost its deadline")
+        with postgres_operation_scope(2.0):
+            return chat_completion_cancellation_requested(dependencies.chatlog_db, task)
+    return chat_completion_cancellation_requested(dependencies.chatlog_db, task)
+
+
 def _chat_task_cancelled_before_dispatch(task: ChatCompletionTask) -> bool:
-    """Bound accepted pre-dispatch observation; never drop an accepted task."""
+    """A lost notification cannot queue a durable cancellation behind inference."""
     try:
         deadline = accepted_chat_deadline_for_task(task)
+        if task.request_id:
+            if not task.turn_id:
+                task = replace(task, turn_id=_extract_turn_id(task))
+            with accepted_postgres_query_scope(deadline):
+                if deadline is not None:
+                    with postgres_assistant_retry_cutoff(time.monotonic() + 2.0):
+                        return _chat_cancellation_requested(task)
+                return _chat_cancellation_requested(task)
         with accepted_redis_scope(deadline):
             return is_cancelled(task.task_id)
     except (AcceptedChatTaskDeadlineExceeded, ValueError):
         # Run the same authoritative worker lifecycle inline for expired or
         # malformed snapshots, rather than enqueueing replacement work.
         return True
-    except Exception as exc:
-        logger.warning("[chat-worker] pre-dispatch cancellation unavailable: %s", exc)
+    except Exception:
+        logger.warning("[chat-worker] pre-dispatch cancellation unavailable")
         return False
 
 

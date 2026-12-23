@@ -17,6 +17,7 @@ from backend.rag.embedder import LocalSemanticEmbedder
 from guardian.context.broker import ContextBroker
 from guardian.core import chat_completion_service as completion
 from guardian.core.pgdb import PgDB
+from guardian.core.task_event_access import cancel_account_task
 from guardian.db.models import (
     OpenAIAccountImportJob,
     ProjectDocumentLink,
@@ -698,13 +699,27 @@ def _exercise_selection(patch, pg, engine, north, page, captured, linked, change
         moment.setattr(completion, "_dispatch_completion_attempt", withdraw_at_dispatch)
         denied("lost during final")
     linked(north, True)
+    # A stale wakeup alone cannot cancel an accepted selection. Conversely,
+    # loss of the notification cannot hide a committed cancellation.
     redis_queue.cancel(task.task_id)
+    send()
+    assert len(captured) == 1
+    redis_queue.clear_cancelled(task.task_id)
+
+    def lost_notification(_):
+        raise ConnectionError("synthetic notification failure")
+
+    cancel_account_task(
+        task.task_id, owner, chatlog_db=pg, cancel_task=lost_notification
+    )
+    assert not redis_queue.is_cancelled(task.task_id)
     with pytest.raises(completion.ChatTaskCancelled):
         send()
     assert not captured
-    redis_queue.clear_cancelled(task.task_id)
     change(
         "UPDATE chat_completion_attempts SET terminal_event_type='task.failed' WHERE request_id=:key",
         key=request_id,
     )
+    redis_queue.cancel(task.task_id)
     denied("unavailable")
+    redis_queue.clear_cancelled(task.task_id)

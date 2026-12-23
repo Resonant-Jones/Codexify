@@ -5646,10 +5646,10 @@ def _persist_thread_trace_candidate(
 def _accepted_selection_turn(task):
     from guardian.core.chat_account_custody import (
         ChatAccountAcceptancePending,
+        ChatAccountCancellationRequested,
         ChatAccountCustodyUnavailable,
         resolve_accepted_chat_intent,
     )
-    from guardian.queue.redis_queue import is_cancelled
 
     selection = task.structured_document
     if (
@@ -5669,9 +5669,9 @@ def _accepted_selection_turn(task):
                     structured_recall.UNAVAILABLE
                 ) from exc
             time.sleep(0.05)
+        except ChatAccountCancellationRequested as exc:
+            raise ChatTaskCancelled() from exc
         except ChatAccountCustodyUnavailable as exc:
-            if is_cancelled(task.task_id):
-                raise ChatTaskCancelled() from exc
             raise structured_recall.SelectionError(
                 structured_recall.UNAVAILABLE
             ) from exc

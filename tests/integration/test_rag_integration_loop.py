@@ -470,7 +470,9 @@ async def test_rag_integration_memory_loop(monkeypatch):
         "release_terminal_attempt_turn_lock",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(chat_worker, "is_cancelled", lambda *_args: False)
+    monkeypatch.setattr(
+        chat_worker, "chat_completion_cancellation_requested", lambda _db, _task: False
+    )
     monkeypatch.setattr(chat_worker, "clear_cancelled", lambda *_args: None)
     redis = redis_queue._InMemoryRedis()
     monkeypatch.setattr(redis_queue, "_CLIENT", redis)

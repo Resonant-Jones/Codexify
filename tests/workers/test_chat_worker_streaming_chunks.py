@@ -76,6 +76,12 @@ def _build_task(
 def _install_attempt_harness(monkeypatch):
     # These orchestration fixtures acknowledge durable writes through a seam;
     # native database tests independently verify attempt identity and fencing.
+    # The orchestration doubles script one cancellation flag. The PostgreSQL
+    # worker suite exercises durable intent and missed notifications separately.
+    monkeypatch.setattr(
+        chat_worker, "chat_completion_cancellation_requested",
+        lambda _db, task: chat_worker.is_cancelled(task.task_id),
+    )
     monkeypatch.setattr(chat_worker, "_read_attempt_for_worker", lambda task: {
         "backend_task_id": task.task_id, "request_id": task.request_id,
         "thread_id": task.thread_id, "turn_id": chat_worker._extract_turn_id(task),

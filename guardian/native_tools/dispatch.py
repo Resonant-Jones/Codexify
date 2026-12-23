@@ -31,9 +31,26 @@ def execute_native_command(
     command_id: str,
     arguments: InvokeArguments,
     auth_subject: str | None,
+    private_history_read: Any = None,
 ) -> dict[str, Any]:
     """Execute one native command in process."""
 
+    if private_history_read is not None:
+        from guardian.native_tools.handlers.history_recall import (
+            PrivateHistoryRead,
+            refuse,
+        )
+        from guardian.tools.chat_exposure import HISTORY_SEARCH_COMMAND_ID
+
+        if (
+            type(private_history_read) is not PrivateHistoryRead
+            or command_id != HISTORY_SEARCH_COMMAND_ID
+        ):
+            refuse()
+        identity, _, _ = private_history_read.authorize(arguments)
+        if auth_subject != identity.request_id:
+            refuse()
+        return private_history_read.execute(arguments)
     if command_id == NATIVE_READ_FILE_COMMAND_ID:
         return read_file_handler.execute_read_file(
             arguments=arguments,

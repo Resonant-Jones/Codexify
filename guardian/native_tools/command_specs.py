@@ -59,6 +59,41 @@ def build_native_command_specs() -> list[CommandSpec]:
     return [_build_read_file_command_spec()]
 
 
+def private_history_command_spec() -> CommandSpec:
+    """Private binding of the canonical Recall operation; never advertised."""
+    from guardian.tools.chat_exposure import HISTORY_SEARCH_COMMAND_ID
+
+    return CommandSpec(
+        command_id=HISTORY_SEARCH_COMMAND_ID,
+        aliases=[],
+        layer="internal",
+        method="INTERNAL",
+        path_template="",
+        risk="read_only",
+        effect="read",
+        idempotency="safe",
+        approval_mode="none",
+        open_world=False,
+        justification="Accepted-work native current-Project historical evidence read.",
+        input_schema={
+            "body": {
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "scope": {
+                        "type": "object",
+                        "properties": {"project_id": {"type": "integer", "minimum": 1}},
+                        "required": ["project_id"],
+                        "additionalProperties": False,
+                    },
+                },
+                "required": ["q", "scope"],
+                "additionalProperties": False,
+            }
+        },
+    )
+
+
 def _build_read_file_command_spec() -> CommandSpec:
     return CommandSpec(
         command_id=NATIVE_READ_FILE_COMMAND_ID,

@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from guardian.db.models import CommandRun, CommandRunEvent
 
 TERMINAL_STATUSES = {"completed", "failed", "blocked"}
+
+
+def _public_run(run: dict[str, Any]) -> dict[str, Any]:
+    """Private Recall custody is not permission to disclose its cached packet."""
+    if (run.get("args_redacted") or {}).get("private_history_read") is True:
+        return {**run, "result_json": None}
+    return run
 
 
 class IdempotencyConflictError(RuntimeError):
@@ -26,6 +35,10 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class _AcceptedChatSessions(NamedTuple):
+    get_session: Callable[[], Session]
+
+
 class CommandBusStore:
     """Store command runs/events in DB with in-memory fallback for tests."""
 
@@ -34,6 +47,17 @@ class CommandBusStore:
         self._mem_runs: dict[str, dict[str, Any]] = {}
         self._mem_events: dict[str, list[dict[str, Any]]] = {}
         self._mem_idempotency_index: dict[tuple[str, str], str] = {}
+
+    @classmethod
+    def for_accepted_chat(cls, chatlog_db: Any) -> CommandBusStore:
+        """Use the canonical worker pool and its physical accepted-work bounds."""
+        return cls(_AcceptedChatSessions(chatlog_db._SessionLocal))
+
+    def uses_accepted_chat_sessions(self, chatlog_db: Any) -> bool:
+        return (
+            isinstance(self._db, _AcceptedChatSessions)
+            and self._db.get_session is chatlog_db._SessionLocal
+        )
 
     def configure_db(self, db: Any | None) -> None:
         self._db = db
@@ -112,7 +136,7 @@ class CommandBusStore:
             if existing_run_id is not None:
                 existing_run = self._mem_runs.get(existing_run_id)
                 if existing_run is not None:
-                    raise IdempotencyConflictError(dict(existing_run))
+                    raise IdempotencyConflictError(_public_run(dict(existing_run)))
 
         run = {
             "run_id": run_id,
@@ -147,7 +171,20 @@ class CommandBusStore:
                     return None
                 return self._row_to_dict(row)
         run = self._mem_runs.get(run_id)
-        return dict(run) if run is not None else None
+        return _public_run(dict(run)) if run is not None else None
+
+    def _get_private_history_run(self, run_id: str) -> dict[str, Any] | None:
+        """Internal custody read; only the freshly authorized handler consumes it.
+
+        Never used by generic invoke/replay, routes, events or projections.
+        """
+        if self._has_db():
+            with self._db.get_session() as session:
+                row = session.query(CommandRun).filter_by(run_id=run_id).first()
+                return (
+                    self._row_to_dict(row, private_history_result=True) if row else None
+                )
+        return None
 
     def get_run_by_idempotency_key(
         self,
@@ -172,14 +209,14 @@ class CommandBusStore:
         existing_run_id = self._mem_idempotency_index.get((command_id, key))
         if existing_run_id is not None:
             run = self._mem_runs.get(existing_run_id)
-            return dict(run) if run is not None else None
+            return _public_run(dict(run)) if run is not None else None
 
         for run in self._mem_runs.values():
             if (
                 run.get("command_id") == command_id
                 and run.get("idempotency_key") == key
             ):
-                return dict(run)
+                return _public_run(dict(run))
         return None
 
     def append_event(
@@ -249,9 +286,9 @@ class CommandBusStore:
                         "sequence": row.sequence,
                         "event_type": row.event_type,
                         "payload_json": row.payload_json or {},
-                        "created_at": row.created_at.isoformat()
-                        if row.created_at
-                        else None,
+                        "created_at": (
+                            row.created_at.isoformat() if row.created_at else None
+                        ),
                     }
                     for row in rows
                 ]
@@ -308,8 +345,10 @@ class CommandBusStore:
             run["error_text"] = error_text
 
     @staticmethod
-    def _row_to_dict(row: CommandRun) -> dict[str, Any]:
-        return {
+    def _row_to_dict(
+        row: CommandRun, *, private_history_result: bool = False
+    ) -> dict[str, Any]:
+        run = {
             "run_id": row.run_id,
             "command_id": row.command_id,
             "status": row.status,
@@ -332,3 +371,4 @@ class CommandBusStore:
             else None,
             "ended_at": row.ended_at.isoformat() if row.ended_at else None,
         }
+        return run if private_history_result else _public_run(run)

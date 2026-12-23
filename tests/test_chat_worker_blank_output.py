@@ -50,7 +50,7 @@ def test_worker_replaces_blank_output_only_after_successful_terminal(
         chat_worker.event_bus, "emit_event", lambda *args, **kwargs: None
     )
     monkeypatch.setattr(
-        chat_worker, "is_cancelled", lambda *args, **kwargs: False
+        chat_worker, "_chat_cancellation_requested", lambda *args, **kwargs: False
     )
     monkeypatch.setattr(
         chat_worker, "clear_cancelled", lambda *args, **kwargs: None

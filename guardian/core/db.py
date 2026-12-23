@@ -791,6 +791,70 @@ def record_chat_completion_attempt_success(
         return True
 
 
+def request_chat_completion_cancellation(
+    chatlog_db: Any, *, backend_task_id: str, account_id: str, thread_id: int
+) -> bool:
+    """Commit nonterminal intent under the same attempt lock as admission.
+
+    Follow the thread-before-attempt order used by the assistant writer.
+    Revalidate the authorized thread and owner under lock. A prior request
+    remains acknowledged even if the worker has since terminated.
+    """
+    with chatlog_db._sa_session() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        owner = (
+            session.query(ChatThread.user_id)
+            .filter_by(id=thread_id)
+            .with_for_update(read=True)
+            .scalar()
+        )
+        if not account_id or owner != account_id:
+            raise ValueError("cancel_authority_unavailable")
+        attempt = (
+            session.query(ChatCompletionAttempt)
+            .filter_by(backend_task_id=backend_task_id, thread_id=thread_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if attempt is None or attempt.accepted_account_id not in (None, account_id):
+            raise ValueError("cancel_authority_unavailable")
+        if attempt.cancel_requested_at is not None:
+            return True
+        if attempt.completed_message_id is not None or attempt.terminal_event_type:
+            return False
+        attempt.cancel_requested_at = (
+            func.clock_timestamp()
+            if session.get_bind().dialect.name == "postgresql"
+            else func.now()
+        )
+        return True
+
+
+def chat_completion_cancellation_requested(chatlog_db: Any, task: Any) -> bool:
+    """Observe canonical intent for exactly this accepted attempt."""
+    with chatlog_db._sa_session() as session:
+        row = (
+            session.query(
+                ChatCompletionAttempt.cancel_requested_at,
+                ChatCompletionAttempt.terminal_event_type,
+            )
+            .filter_by(
+                request_id=task.request_id,
+                backend_task_id=task.task_id,
+                thread_id=task.thread_id,
+                turn_id=task.turn_id,
+            )
+            .one_or_none()
+        )
+        if row is None:
+            raise ValueError("cancel_authority_unavailable")
+        return (
+            row.cancel_requested_at is not None
+            or row.terminal_event_type == TaskEventType.TASK_CANCELLED.value
+        )
+
+
 def record_chat_completion_attempt_terminal_event(
     chatlog_db: Any,
     *,

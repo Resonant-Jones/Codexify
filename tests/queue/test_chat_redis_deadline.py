@@ -587,25 +587,76 @@ def test_worker_scopes_share_one_wall_and_monotonic_anchor(monkeypatch):
     assert seen and bounds._budget.get() is None
 
 
+@pytest.mark.parametrize("canonical", [True, False])
 @pytest.mark.parametrize("condition",["cancelled","expired","invalid","unavailable"])
-def test_pre_dispatch_observation_remains_bounded_and_task_is_not_dropped(monkeypatch,condition):
+def test_pre_dispatch_observation_remains_bounded_and_task_is_not_dropped(monkeypatch,condition,canonical):
+    from guardian.core import chat_postgres_deadline
     from guardian.tasks.types import ChatCompletionTask
     from guardian.workers import chat_worker
     from redis.exceptions import ConnectionError
     deadline=snapshot("terminal",seconds=-1) if condition=="expired" else snapshot(seconds=5)
     task=ChatCompletionTask(user_id="local",thread_id=1,task_id="owned",**deadline.to_dict())
+    if not canonical:
+        task.request_id = ""
     if condition=="invalid":
         task.accepted_at="invalid"
     monkeypatch.setattr(chat_worker,"_publish_worker_heartbeat",lambda *_args:None)
+    resource = chat_postgres_deadline if canonical else bounds
     def cancellation(_task_id):
-        assert bounds._budget.get() is not None
-        bounds._budget.get().remaining()
+        assert resource._budget.get() is not None
+        resource._budget.get().remaining()
         if condition=="unavailable":
             raise ConnectionError("owned unavailable")
         return condition=="cancelled"
     monkeypatch.setattr(chat_worker,"is_cancelled",cancellation)
+    monkeypatch.setattr(chat_worker, "chat_completion_cancellation_requested",
+                        lambda _db, task: cancellation(task.task_id))
     assert chat_worker._chat_task_cancelled_before_dispatch(task)==(condition!="unavailable")
-    assert bounds._budget.get() is None
+    assert bounds._budget.get() is chat_postgres_deadline._budget.get() is None
+
+
+@pytest.mark.parametrize("seconds", [0.75, -1.0])
+def test_plain_thread_cancellation_observer_has_only_remaining_work(monkeypatch, seconds):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from guardian.core import chat_postgres_deadline as postgres
+    from guardian.tasks.types import ChatCompletionTask
+    from guardian.workers import chat_worker
+
+    deadline = snapshot(seconds=seconds)
+    task = ChatCompletionTask(user_id="local", thread_id=1, **deadline.to_dict())
+    calls = []
+
+    def observe(db, item):
+        assert item is task
+        calls.append(postgres._budget.get().remaining())
+        return True
+
+    monkeypatch.setattr(chat_worker, "chat_completion_cancellation_requested", observe)
+    with ThreadPoolExecutor(1) as monitor:
+        future = monitor.submit(chat_worker._chat_cancellation_requested, task)
+        if seconds > 0:
+            assert future.result(2)
+            assert len(calls) == 1 and 0 < calls[0] <= seconds
+            # A longer wall-clock remainder cannot extend the captured bound.
+            future = monitor.submit(
+                chat_worker._chat_cancellation_requested, task,
+                work_end=time.monotonic() + 0.2,
+            )
+            assert future.result(2)
+            assert len(calls) == 2 and 0 < calls[1] <= 0.2
+            future = monitor.submit(
+                chat_worker._chat_cancellation_requested, task,
+                work_end=time.monotonic() - 1,
+            )
+            with pytest.raises(AcceptedChatTaskDeadlineExceeded):
+                future.result(2)
+            assert len(calls) == 2
+        else:
+            with pytest.raises(AcceptedChatTaskDeadlineExceeded):
+                future.result(2)
+            assert not calls
+        assert monitor.submit(postgres._budget.get).result(2) is None
 
 
 def test_dns_delay_and_response_wait_share_original_budget(monkeypatch):

@@ -78,7 +78,7 @@ def source(engine, *, native=True):
         return thread.id, msg.id
 
 
-def accept(engine, ids, request, *, authored=True):
+def accept(engine, ids, request, *, authored=True, acknowledge=True):
     tid, mid = ids
     deadline = build_accepted_chat_task_deadline(datetime.now(timezone.utc))
     db = SimpleNamespace(_sa_session=sessionmaker(engine).begin)
@@ -104,7 +104,8 @@ def accept(engine, ids, request, *, authored=True):
         deadline_snapshot=deadline,
         authored_turn=AuthoredChatTurn(ACCOUNT, mid, True) if authored else None,
     )
-    mark_chat_completion_attempt_accepted(db, backend_task_id=task.task_id)
+    if acknowledge:
+        mark_chat_completion_attempt_accepted(db, backend_task_id=task.task_id)
     return db, task
 
 
@@ -143,12 +144,9 @@ def update_content(conn, mid, content):
 
 
 @pytest.fixture
-def pg(disposable_database, monkeypatch):
+def pg(disposable_database):
     config, engine = disposable_database
     command.upgrade(config, PARENT)
-    # These migration tests isolate PostgreSQL. Queue cancellation has its own
-    # refusal tests and the route proof uses an actual queue adapter.
-    monkeypatch.setattr("guardian.queue.redis_queue.is_cancelled", lambda _: False)
     return config, engine
 
 
@@ -168,32 +166,23 @@ def test_legacy_custody_constraints_erasure_and_guarded_downgrade(pg):
     assert revision(engine, "legacy") is None
     db, task = accept(engine, (tid, mid), "authenticated")
     assert matches(engine, task.request_id, ORIGINAL)
-    assert resolve_accepted_chat_intent(db, task) == ORIGINAL
     _, another_attempt = accept(engine, (tid, mid), "same-source")
     with sessionmaker(engine).begin() as session:
         session.get(
             ChatCompletionAttempt, another_attempt.request_id
         ).terminal_event_type = "task.cancelled"
     assert matches(engine, another_attempt.request_id, ORIGINAL)
-    with pytest.raises(ChatAccountCustodyUnavailable):
-        resolve_accepted_chat_intent(db, another_attempt)
     separate_ids = source(engine)
     _, separate = accept(engine, separate_ids, "same-text-other-row")
 
+    direct_cases = []
     for name, ids, authored in [
         ("direct", (tid, mid), False),
         ("legacy-origin", source(engine, native=False), True),
     ]:
         direct_db, direct = accept(engine, ids, name, authored=authored)
         assert revision(engine, name) is None
-        assert (
-            resolve_accepted_chat_work_identity(
-                direct_db, direct
-            ).accepted_user_message_id
-            == ids[1]
-        )
-        with pytest.raises(ChatAccountCustodyUnavailable):
-            resolve_accepted_chat_intent(direct_db, direct)
+        direct_cases.append((direct_db, direct, ids[1]))
 
     valid_shape = bytes([1]) + bytes(32)
     insert = (
@@ -244,6 +233,22 @@ def test_legacy_custody_constraints_erasure_and_guarded_downgrade(pg):
     assert failure.value.orig.sqlstate == "23514"
     assert scalar(engine, "SELECT version_num FROM alembic_version") == REVISION
     assert matches(engine, task.request_id, ORIGINAL)
+
+    # Keep the original guarded downgrade on its exact historical revision.
+    # Current resolvers must check cancellation on the fully migrated rows.
+    command.upgrade(config, "head")
+    assert resolve_accepted_chat_intent(db, task) == ORIGINAL
+    with pytest.raises(ChatAccountCustodyUnavailable):
+        resolve_accepted_chat_intent(db, another_attempt)
+    for direct_db, direct, source_id in direct_cases:
+        assert (
+            resolve_accepted_chat_work_identity(
+                direct_db, direct
+            ).accepted_user_message_id
+            == source_id
+        )
+        with pytest.raises(ChatAccountCustodyUnavailable):
+            resolve_accepted_chat_intent(direct_db, direct)
 
     with engine.begin() as conn:
         conn.execute(
@@ -327,6 +332,7 @@ def test_legacy_custody_constraints_erasure_and_guarded_downgrade(pg):
         conn.execute(
             text("DELETE FROM chat_messages WHERE id=:mid"), {"mid": separate_ids[1]}
         )
+    command.downgrade(config, REVISION)
     command.downgrade(config, PARENT)
     assert "accepted_intent_revision" not in {
         col["name"] for col in inspect(engine).get_columns("chat_completion_attempts")
@@ -405,10 +411,56 @@ def wait_for_blocker(engine, pid):
     pytest.fail("PostgreSQL did not report the expected row-lock wait")
 
 
+def test_selection_waits_for_inflight_acceptance_marker(pg, monkeypatch):
+    from guardian.core import chat_completion_service as completion
+
+    config, engine = pg
+    command.upgrade(config, "head")
+    db, task = accept(engine, source(engine), "queue-race", acknowledge=False)
+    task.structured_document = SimpleNamespace(
+        request_id=task.request_id, message_id=task.latest_turn_message_id
+    )
+    monkeypatch.setattr(completion.dependencies, "chatlog_db", db)
+    marked, release = Event(), Event()
+    pid = Future()
+
+    def hold_marker(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("UPDATE chat_completion_attempts SET accepted_at"):
+            marked.set()
+            assert release.wait(15)
+
+    def observe(conn, cursor, statement, parameters, context, many):
+        if (
+            "FOR UPDATE" in statement
+            and "chat_completion_attempts" in statement
+            and not pid.done()
+        ):
+            pid.set_result(conn.connection.driver_connection.info.backend_pid)
+
+    event.listen(engine, "after_cursor_execute", hold_marker)
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            marker = pool.submit(
+                mark_chat_completion_attempt_accepted, db, backend_task_id=task.task_id
+            )
+            try:
+                assert marked.wait(10)
+                read = pool.submit(completion._accepted_selection_turn, task)
+                wait_for_blocker(engine, pid.result(5))
+            finally:
+                release.set()
+            marker.result(5)
+            assert read.result(5) == ORIGINAL
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+        event.remove(engine, "after_cursor_execute", hold_marker)
+
+
 @pytest.mark.parametrize("first", ["acceptance", "edit"])
 def test_acceptance_and_source_mutation_serialize(pg, first):
     config, engine = pg
-    command.upgrade(config, REVISION)
+    command.upgrade(config, "head")
     ids = source(engine)
     locked, release = Event(), Event()
     pid = Future()
@@ -463,7 +515,7 @@ def test_acceptance_and_source_mutation_serialize(pg, first):
 
 def test_returned_input_is_from_the_verified_statement(pg):
     config, engine = pg
-    command.upgrade(config, REVISION)
+    command.upgrade(config, "head")
     ids = source(engine)
     db, task = accept(engine, ids, "read-race")
     selected, release = Event(), Event()
@@ -497,7 +549,7 @@ def test_returned_input_is_from_the_verified_statement(pg):
 
 def test_intent_resolution_yields_to_thread_erasure(pg):
     config, engine = pg
-    command.upgrade(config, REVISION)
+    command.upgrade(config, "head")
     ids = source(engine)
     db, task = accept(engine, ids, "erasable")
     with ThreadPoolExecutor(1) as pool, engine.begin() as erasure:
