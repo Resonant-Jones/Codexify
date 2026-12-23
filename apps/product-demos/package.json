@@ -1,0 +1,30 @@
+{
+  "name": "codexify-showcase-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone local Remotion authoring studio for Codexify's existing demos",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/studio.cjs",
+    "typecheck": "tsc --noEmit",
+    "compositions": "remotion compositions src/index.ts",
+    "render": "remotion render src/index.ts"
+  },
+  "dependencies": {
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.550",
+    "@types/node": "22.19.3",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "semver@7.5.3": "7.8.6"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "project": "Showcase Synthetic Workspace",
+  "thread": "One workspace, four appearances",
+  "messages": [
+    "Synthetic production brief: keep this workspace recognizable while its presentation changes.",
+    "The same project, conversation and content remain in place across all four appearances.",
+    "This fixture contains no personal conversations and does not represent a model response."
+  ],
+  "presets": [
+    {"id":"A","settings":{"theme_mode":"dark","base_color":"#5F8F95","background_depth":0.65,"background_fade":0.25,"surface_depth":55,"surface_warmth":-20,"glass_treatment":"refractive"}},
+    {"id":"B","settings":{"theme_mode":"light","base_color":"#567F9A","background_depth":0.25,"background_fade":0.70,"surface_depth":40,"surface_warmth":-30,"glass_treatment":"frosted"}},
+    {"id":"C","settings":{"theme_mode":"light","base_color":"#A27945","background_depth":0.30,"background_fade":0.65,"surface_depth":50,"surface_warmth":75,"glass_treatment":"solid"}},
+    {"id":"D","settings":{"theme_mode":"dark","base_color":"#83729E","background_depth":0.75,"background_fade":0.15,"surface_depth":70,"surface_warmth":25,"glass_treatment":"frosted"}}
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "id": "personalization-and-workspace",
+  "fixture": "../fixtures/s1-personalization.json",
+  "capture": {
+    "mode": "both",
+    "viewport": {
+      "width": 1920,
+      "height": 1080
+    },
+    "deviceScaleFactor": 1,
+    "locale": "en-US",
+    "timezoneId": "UTC",
+    "reducedMotion": "reduce",
+    "colorScheme": "dark"
+  },
+  "timing": {
+    "maxLatenessMs": 1500
+  },
+  "actions": [
+    {
+      "id": "apply-a",
+      "atMs": 0,
+      "kind": "appearance",
+      "preset": "A",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 900
+    },
+    {
+      "id": "look-a",
+      "atMs": 1400,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "open-workspace",
+      "atMs": 2000,
+      "kind": "workspace",
+      "state": "open",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 400
+    },
+    {
+      "id": "workspace-open",
+      "atMs": 2800,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "close-workspace",
+      "atMs": 3400,
+      "kind": "workspace",
+      "state": "closed",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 400
+    },
+    {
+      "id": "apply-b",
+      "atMs": 4200,
+      "kind": "appearance",
+      "preset": "B",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 900
+    },
+    {
+      "id": "look-b",
+      "atMs": 5600,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "apply-c",
+      "atMs": 6500,
+      "kind": "appearance",
+      "preset": "C",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 900
+    },
+    {
+      "id": "look-c",
+      "atMs": 7900,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "apply-d",
+      "atMs": 8800,
+      "kind": "appearance",
+      "preset": "D",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 900
+    },
+    {
+      "id": "look-d",
+      "atMs": 10200,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "return-a",
+      "atMs": 11200,
+      "kind": "appearance",
+      "preset": "A",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 900
+    },
+    {
+      "id": "return-a-checkpoint",
+      "atMs": 12600,
+      "kind": "checkpoint"
+    }
+  ],
+  "editorial": {
+    "fps": 30,
+    "shots": [
+      {
+        "checkpoint": "look-a",
+        "durationFrames": 150,
+        "dissolveToNextFrames": 20
+      },
+      {
+        "checkpoint": "look-b",
+        "durationFrames": 150,
+        "dissolveToNextFrames": 20
+      },
+      {
+        "checkpoint": "look-c",
+        "durationFrames": 150,
+        "dissolveToNextFrames": 20
+      },
+      {
+        "checkpoint": "look-d",
+        "durationFrames": 150,
+        "dissolveToNextFrames": 20
+      }
+    ]
+  }
+}
