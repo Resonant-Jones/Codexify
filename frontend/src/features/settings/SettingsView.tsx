@@ -92,8 +92,8 @@ type SettingsTab =
   | "appearance"
   | "feedback"
   | "system"
+  | "profile"
   | "connectors"
-  | "data"
   | "connection"
   | "personalFacts"
   | "operator";
@@ -108,8 +108,8 @@ const SETTINGS_TAB_DEFINITIONS: SettingsTabDefinition[] = [
   { value: "appearance", label: "Appearance" },
   { value: "feedback", label: "Feedback" },
   { value: "system", label: "My Guardian" },
+  { value: "profile", label: "My Profile" },
   { value: "connectors", label: "Connectors" },
-  { value: "data", label: "Data" },
   { value: "connection", label: "Connection", requiresDesktop: true },
   { value: "personalFacts", label: "Personal Facts" },
   { value: "operator", label: "Operator" },
@@ -140,8 +140,8 @@ function normalizeSettingsTab(value: unknown): SettingsTab | null {
   if (compact === "appearance") return "appearance";
   if (compact === "feedback") return "feedback";
   if (compact === "system" || compact === "imprint" || compact === "myguardian") return "system";
+  if (compact === "profile" || compact === "myprofile" || compact === "data") return "profile";
   if (compact === "connectors") return "connectors";
-  if (compact === "data") return "data";
   if (compact === "connection") return "connection";
   if (compact === "personalfacts") return "personalFacts";
   if (compact === "operator") return "operator";
@@ -404,8 +404,8 @@ export function SettingsView({
     appearance: null,
     feedback: null,
     system: null,
+    profile: null,
     connectors: null,
-    data: null,
     connection: null,
     personalFacts: null,
     operator: null,
@@ -1087,7 +1087,6 @@ export function SettingsView({
             className="flex min-w-0 flex-1 flex-col justify-start"
           >
             <style>{SETTINGS_APPEARANCE_GRID_LAYOUT_RULES}</style>
-            <AccountAppearancePanel />
             <div
               data-testid="settings-appearance-grid"
               data-layout-columns="responsive-two-column"
@@ -1574,51 +1573,61 @@ export function SettingsView({
           </SettingsSectionCard>
         )}
 
-        {tab === "data" && (
+        {tab === "profile" && (
           <SettingsSectionCard
-            data-testid="settings-data-surface"
+            data-testid="settings-profile-surface"
             data-layout-span="full"
             role="tabpanel"
-            id={getSettingsTabPanelId("data")}
-            aria-labelledby={getSettingsTabButtonId("data")}
+            id={getSettingsTabPanelId("profile")}
+            aria-labelledby={getSettingsTabButtonId("profile")}
             className="space-y-[var(--shell-gap)]"
           >
-            <div
-              data-testid="settings-system-docs-surface"
-              className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]"
-            >
-              <div className="flex items-start justify-between gap-[var(--radius-micro)]">
-                <div className="space-y-[calc(var(--radius-micro)/2)]">
-                  <div
-                    className="text-sm font-semibold"
-                    style={SETTINGS_DENSITY.sectionTitle}
-                  >
-                    System Docs
-                  </div>
-                  <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-                    System Docs are high-authority constitutional overlays for
-                    the assistant prompt. Keep them short and deliberate:
-                    every extra token is replayed into the prompt, so they add
-                    cost and latency, especially on cloud-backed usage. They
-                    are not the normal place for project documents or project
-                    knowledge ingestion.
-                  </p>
-                </div>
-                <div
-                  className="shrink-0 rounded-full border px-2 py-1 text-[11px] font-medium"
-                  style={{
-                    borderColor: "var(--panel-border)",
-                    color: "var(--muted)",
-                  }}
-                >
-                  Constitutional overlay
-                </div>
-              </div>
-              <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-                Project-local working docs will live in a separate Project
-                Knowledge Base surface in the project menu.
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold">My Profile</h2>
+              <p className="text-xs" style={{ color: "var(--muted)" }}>
+                Your personal identity and account preferences in one place.
               </p>
             </div>
+            <AccountAppearancePanel />
+            <section aria-label="ThreadSpace profile" className="space-y-2 rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]">
+              <h3 className="text-sm font-semibold">ThreadSpace profile</h3>
+              <p className="text-xs" style={{ color: "var(--muted)" }}>
+                A personal contact card and entry point to your ThreadSpace are planned here.
+                Social sharing and public profile controls are not available yet.
+              </p>
+            </section>
+            <h3 className="text-sm font-semibold">Data</h3>
+            <div data-testid="settings-data-surface" className="space-y-[var(--shell-gap)]">
+              <div
+                data-testid="settings-system-docs-surface"
+                className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]"
+              >
+                <div className="flex items-start justify-between gap-[var(--radius-micro)]">
+                  <div className="space-y-[calc(var(--radius-micro)/2)]">
+                    <div className="text-sm font-semibold" style={SETTINGS_DENSITY.sectionTitle}>
+                      System Docs
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+                      System Docs are high-authority constitutional overlays for
+                      the assistant prompt. Keep them short and deliberate:
+                      every extra token is replayed into the prompt, so they add
+                      cost and latency, especially on cloud-backed usage. They
+                      are not the normal place for project documents or project
+                      knowledge ingestion.
+                    </p>
+                  </div>
+                  <div
+                    className="shrink-0 rounded-full border px-2 py-1 text-[11px] font-medium"
+                    style={{ borderColor: "var(--panel-border)", color: "var(--muted)" }}
+                  >
+                    Constitutional overlay
+                  </div>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+                  Project-local working docs will live in a separate Project
+                  Knowledge Base surface in the project menu.
+                </p>
+              </div>
 
             <div className="space-y-[var(--radius-micro)] rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]">
               <div className="flex items-start justify-between gap-[var(--radius-micro)]">
@@ -1800,6 +1809,7 @@ export function SettingsView({
                 setMigrationStepSkipped(false);
               }}
             />
+            </div>
           </SettingsSectionCard>
         )}
 

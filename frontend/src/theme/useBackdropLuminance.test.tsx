@@ -541,4 +541,37 @@ describe("useBackdropLuminance race safety", () => {
     await waitFor(() => expect(pending.length).toBeGreaterThan(before));
     expect(result.current.needsBacking).toBe(true);
   });
+
+  it("resamples a heading when its intermediate layout container changes size", async () => {
+    const shell = elementRef(1000, 600).current as unknown as HTMLElement;
+    const lane = { parentElement: shell } as HTMLElement;
+    let left = 200;
+    const heading = {
+      parentElement: lane,
+      getBoundingClientRect: () => ({ left, top: 200, width: 300, height: 40 }),
+    } as HTMLElement;
+    const observed: Element[] = [];
+    let onResize: () => void = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { onResize = callback; }
+      observe(target: Element) { observed.push(target); }
+      disconnect() {}
+    });
+    const shellRef = { current: shell };
+    const headingRef = { current: heading };
+    const { result } = renderHook(() => useBackdropLuminance({
+      src: "wall.png", elementRef: shellRef, regionRef: headingRef,
+      wash: WASH, underlay: UNDERLAY, mode: "dark", observeAncestors: true,
+    }));
+    act(() => resolveMatching("wall.png"));
+    await waitFor(() => expect(result.current.state).toBe("measured"));
+    expect(observed).toContain(lane);
+    left += 100;
+    act(() => onResize());
+    expect(result.current.needsBacking).toBe(true);
+    pixel = { r: 255, g: 255, b: 255 };
+    act(() => resolveMatching("wall.png"));
+    await waitFor(() => expect(result.current.foreground).toEqual(FOREGROUND_CANDIDATES.dark));
+    expect(result.current.needsBacking).toBe(false);
+  });
 });

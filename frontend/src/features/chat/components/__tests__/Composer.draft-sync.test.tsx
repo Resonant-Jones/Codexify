@@ -45,6 +45,43 @@ describe("Composer draft sync", () => {
     window.localStorage.clear();
   });
 
+  it("bounds the desktop slash-command list and contains its scrolling", () => {
+    const library: SlashCommandLibrary = {
+      status: "ready",
+      manifest: {
+        schemaVersion: 1,
+        manifestRevision: "overflow-fixture",
+        commands: Array.from({ length: 25 }, (_, index) => ({
+          id: `command_${index}`,
+          token: `/command_${index}`,
+          scaffold: `/command_${index}`,
+          label: `Command ${index}`,
+          description: "Scrollable command",
+          aliases: [],
+          keywords: [],
+          interactionModes: ["chat_intent"],
+          effects: { intentKind: "help", retrievalHint: "none" },
+          availability: "unknown",
+          availabilityReason: "eligibility_not_evaluated",
+        })),
+      },
+    };
+
+    render(<Composer onSend={vi.fn()} draftScopeKey="overflow" slashCommandLibrary={library} />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.focus(textarea);
+    fireEvent.change(textarea, { target: { value: "/" } });
+
+    const palette = screen.getByTestId("composer-command-palette");
+    const list = screen.getByRole("listbox", { name: "Composer commands" });
+    expect(palette.className).toContain("overflow-hidden");
+    expect(list.className).toContain("overflow-y-auto");
+    expect(list.className).toContain("overscroll-contain");
+    expect(list.style.maxHeight).toContain("--guardian-composer-command-palette-max-height,");
+    expect(list.style.maxHeight).toContain("50dvh");
+    expect(screen.getAllByRole("option")).toHaveLength(25);
+  });
+
   it.each([true, false])("renders one labelled Solar effort control, compact=%s", (compactMobile) => {
     const onChange = vi.fn();
     const props = { onSend: vi.fn(), draftScopeKey: "tab", modelOptions: [{ value: "fixture", label: "Fixture" }],

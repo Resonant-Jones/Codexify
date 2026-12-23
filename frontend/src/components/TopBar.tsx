@@ -20,7 +20,7 @@ export function TopBar() {
       }}
     >
       {/* “menu pill dock” vibe: hex + wordmark can drop in later */}
-      <div style={{ fontWeight: 700, letterSpacing: "-.02em" }}>Codexify</div>
+      <div style={{ fontWeight: 600, letterSpacing: "-.02em" }}>Codexify</div>
       <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
         <StatusDot ok={connected} />
         <span style={{ fontSize: 13, color: "var(--muted)" }}>

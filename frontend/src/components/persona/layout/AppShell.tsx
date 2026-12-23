@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 
 import { toRgba, useBackdropLuminance } from "@/theme/backdropLuminance";
 import { ComposerGlassContext } from "@/features/chat/components/LandingComposerGlass";
+import { GreetingBackdropContext } from "@/features/chat/components/LandingGreeting";
 import {
   onReducedTransparencyChange,
   prefersReducedTransparency,
@@ -22,11 +23,6 @@ import {
   type GlassTreatment,
 } from "@/theme/glassTreatment";
 
-// Global font injection for Apple system font
-if (typeof window !== "undefined") {
-  document.documentElement.style.fontFamily =
-    'SF Pro Display, SF Pro Icons, Apple System, BlinkMacSystemFont, ".SFNSDisplay-Regular", "Helvetica Neue", Helvetica, Arial, sans-serif';
-}
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import FrameCard from "@/components/surface/FrameCard";
@@ -3770,9 +3766,6 @@ export default function AppShell({
         ...backgroundStyle,
         ...styleVars,
 
-        // Apple system font at root layout level
-        fontFamily:
-          'SF Pro Display, SF Pro Icons, Apple System, BlinkMacSystemFont, ".SFNSDisplay-Regular", "Helvetica Neue", Helvetica, Arial, sans-serif',
       } as React.CSSProperties}
       aria-busy={startupLocked}
       data-narrow-guardian-frame-shell={
@@ -4465,6 +4458,13 @@ export default function AppShell({
                             ? renderableWallpaper
                             : null,
                         }}>
+                        <GreetingBackdropContext.Provider value={renderableWallpaper && (!canFloatGuardian || guardianWindowMode === "docked") ? {
+                          src: renderableWallpaper,
+                          elementRef: shellSurfaceRef,
+                          wash: wallpaperWash,
+                          underlay: wallpaperUnderlay,
+                          mode: resolved,
+                        } : null}>
                         <GuardianChatWithSidebar
                           key={`guardian-surface-${guardianSurfaceEpoch}`}
                           sidebarOpener={sidebarOpener}
@@ -4526,6 +4526,7 @@ export default function AppShell({
                           }}
                           focusedShelfStyle={styleVars as React.CSSProperties}
                         />
+                        </GreetingBackdropContext.Provider>
                         </ComposerGlassContext.Provider>
                       </ErrorBoundary>
                     </div>

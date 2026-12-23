@@ -25,9 +25,9 @@ export default function AccountAppearancePanel() {
       Appearance changes stay on this device. Account greeting and sync are unavailable in local mode.
     </p>;
   }
-  return <section className="space-y-3 rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]" aria-label="Account profile and appearance">
-    <h3 className="text-sm font-medium">Your profile</h3>
-    <p className="text-xs" style={{ color: "var(--muted)" }}>When account sync is available, your greeting and appearance follow your account. Leave the greeting name empty for a neutral welcome.</p>
+  return <section className="space-y-3 rounded-[var(--tile-radius,19px)] border border-[var(--panel-border)] p-[var(--card-pad)]" aria-label="Account greeting and appearance">
+    <h3 className="text-sm font-medium">Personalization</h3>
+    <p className="text-xs" style={{ color: "var(--muted)" }}>Choose how Codexify greets you. The greeting is account-wide and is separate from any future public ThreadSpace display name.</p>
     <label className="block text-sm" htmlFor="account-greeting-name">Greeting name</label>
     <Input id="account-greeting-name" value={value} maxLength={255} disabled={!profile.greetingReady || profile.saving}
       autoComplete="off" onChange={(e) => setDraft({ epoch: profile.epoch, value: e.target.value })} />
