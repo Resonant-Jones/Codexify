@@ -14,6 +14,7 @@ import React, { PropsWithChildren, useCallback, useEffect, useMemo, useRef, useS
 import { createPortal } from "react-dom";
 
 import { toRgba, useBackdropLuminance } from "@/theme/backdropLuminance";
+import { ComposerGlassContext } from "@/features/chat/components/LandingComposerGlass";
 import {
   onReducedTransparencyChange,
   prefersReducedTransparency,
@@ -4458,6 +4459,12 @@ export default function AppShell({
                       } as React.CSSProperties}
                     >
                       <ErrorBoundary>
+                        <ComposerGlassContext.Provider value={{
+                          treatment: glassMaterial.effective,
+                          wallpaperUrl: !canFloatGuardian || guardianWindowMode === "docked"
+                            ? renderableWallpaper
+                            : null,
+                        }}>
                         <GuardianChatWithSidebar
                           key={`guardian-surface-${guardianSurfaceEpoch}`}
                           sidebarOpener={sidebarOpener}
@@ -4519,6 +4526,7 @@ export default function AppShell({
                           }}
                           focusedShelfStyle={styleVars as React.CSSProperties}
                         />
+                        </ComposerGlassContext.Provider>
                       </ErrorBoundary>
                     </div>
                   </GuardianChatWindow>

@@ -125,13 +125,24 @@ describe("RefractiveGlassCard treatment rendering", () => {
       );
       if (context === "webgl2") {
         expect(fragment).toMatch(/^#version 300 es\n/);
-        expect(compact).toContain("outColor=vec4(col,edge*0.95);");
+        expect(compact).toContain("outColor=vec4(col,max(edge*0.95,uPaneOpacity));");
       } else {
         expect(fragment).not.toContain("#version 300 es");
-        expect(compact).toContain("gl_FragColor=vec4(col,edge*0.95);");
+        expect(compact).toContain("gl_FragColor=vec4(col,max(edge*0.95,uPaneOpacity));");
       }
     }
   );
+
+  it("fills the compositor pane only when the caller opts in", () => {
+    const wallpaper = controlWallpaperLoading();
+    const { gl } = mockWebglRenderer("webgl2");
+    gl.getUniformLocation.mockImplementation((_, name) => name);
+    const { rerender } = render(<FrameCard wallpaperUrl={WALLPAPER}>dock</FrameCard>);
+    wallpaper.load();
+    expect(gl.uniform1f).toHaveBeenCalledWith("uPaneOpacity", 0);
+    rerender(<FrameCard wallpaperUrl={WALLPAPER} paneOpacity={0.83}>composer</FrameCard>);
+    expect(gl.uniform1f).toHaveBeenCalledWith("uPaneOpacity", 0.83);
+  });
 
   it.each(["webgl2", "webgl"] as const)(
     "restores %s drawing after repeated treatment changes without remounting",

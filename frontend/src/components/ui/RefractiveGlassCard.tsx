@@ -8,6 +8,8 @@ type Props = {
   radius?: number;
   intensity?: number;
   aberration?: number;
+  /** Optional full-pane wallpaper fill, preserving the dock's edge-only default. */
+  paneOpacity?: number;
   className?: string;
   style?: React.CSSProperties;
   /**
@@ -66,6 +68,7 @@ export const FrameCard: React.FC<Props> = ({
   radius = 16,
   intensity = 0.012,
   aberration = 0.35,
+  paneOpacity = 0,
   className,
   style,
   treatment = DEFAULT_GLASS_TREATMENT,
@@ -126,10 +129,10 @@ export const FrameCard: React.FC<Props> = ({
 
     const vert300 = `#version 300 es\nprecision highp float;\nlayout(location=0) in vec2 position;\nout vec2 vUv;\nvoid main(){ vUv = position*0.5+0.5; gl_Position = vec4(position,0.0,1.0); }`;
 
-    const frag300 = `#version 300 es\nprecision highp float;\nuniform sampler2D uTex;\nuniform vec2 uCanvasSize;\nuniform vec2 uWindowSize;\nuniform vec2 uImageSize;\nuniform vec2 uCoverSize;\nuniform vec2 uCoverOffset;\nuniform vec2 uCanvasTopLeft;\nuniform float uRadius;\nuniform float uIntensity;\nuniform float uAberration;\nin vec2 vUv;\nout vec4 outColor;\nfloat sdRoundRect(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\nvec2 toWindow(vec2 uv){ return uCanvasTopLeft + uv * uCanvasSize; }\nvec2 windowToImage(vec2 wp){ vec2 p = (wp - uCoverOffset)/uCoverSize; return p; }\nvec3 sampleWP(vec2 uv){ return texture(uTex, uv).rgb; }\nvoid main(){ vec2 size = uCanvasSize; vec2 p = (vUv*size); vec2 halfSize = size*0.5; float r = uRadius; float sdf = sdRoundRect(p-halfSize, halfSize - vec2(1.0), r); float edge = 1.0 - smoothstep(0.0, 2.0, abs(sdf)); vec2 n = normalize(vec2(dFdx(sdf), dFdy(sdf)) + 1e-5); float k = clamp(1.0-abs(sdf)/r,0.0,1.0); float mag = uIntensity * k; vec2 wp = toWindow(vUv); vec2 baseUV = windowToImage(wp); vec2 offs = n * mag; vec3 col; col.r = sampleWP(baseUV + offs*uAberration).r; col.g = sampleWP(baseUV).g; col.b = sampleWP(baseUV - offs*uAberration).b; float bevelHi = smoothstep(-1.5, -0.5, -sdf); float bevelLo = smoothstep(-2.0, -0.5, sdf); col = mix(col, col*0.96, bevelLo*0.5); col += 0.06*bevelHi; outColor = vec4(col, edge*0.95); }`;
+    const frag300 = `#version 300 es\nprecision highp float;\nuniform sampler2D uTex;\nuniform vec2 uCanvasSize;\nuniform vec2 uWindowSize;\nuniform vec2 uImageSize;\nuniform vec2 uCoverSize;\nuniform vec2 uCoverOffset;\nuniform vec2 uCanvasTopLeft;\nuniform float uRadius;\nuniform float uIntensity;\nuniform float uAberration;\nuniform float uPaneOpacity;\nin vec2 vUv;\nout vec4 outColor;\nfloat sdRoundRect(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\nvec2 toWindow(vec2 uv){ return uCanvasTopLeft + uv * uCanvasSize; }\nvec2 windowToImage(vec2 wp){ vec2 p = (wp - uCoverOffset)/uCoverSize; return p; }\nvec3 sampleWP(vec2 uv){ return texture(uTex, uv).rgb; }\nvoid main(){ vec2 size = uCanvasSize; vec2 p = (vUv*size); vec2 halfSize = size*0.5; float r = uRadius; float sdf = sdRoundRect(p-halfSize, halfSize - vec2(1.0), r); float edge = 1.0 - smoothstep(0.0, 2.0, abs(sdf)); vec2 n = normalize(vec2(dFdx(sdf), dFdy(sdf)) + 1e-5); float k = clamp(1.0-abs(sdf)/r,0.0,1.0); float mag = uIntensity * k; vec2 wp = toWindow(vUv); vec2 baseUV = windowToImage(wp); vec2 offs = n * mag; vec3 col; col.r = sampleWP(baseUV + offs*uAberration).r; col.g = sampleWP(baseUV).g; col.b = sampleWP(baseUV - offs*uAberration).b; float bevelHi = smoothstep(-1.5, -0.5, -sdf); float bevelLo = smoothstep(-2.0, -0.5, sdf); col = mix(col, col*0.96, bevelLo*0.5); col += 0.06*bevelHi; outColor = vec4(col, max(edge*0.95, uPaneOpacity)); }`;
 
     const vert100 = `precision highp float;\nattribute vec2 position;\nvarying vec2 vUv;\nvoid main(){ vUv = position*0.5+0.5; gl_Position = vec4(position,0.0,1.0); }`;
-    const frag100 = `precision highp float;\n#ifdef GL_OES_standard_derivatives\n#extension GL_OES_standard_derivatives : enable\n#endif\nuniform sampler2D uTex;\nuniform vec2 uCanvasSize;\nuniform vec2 uWindowSize;\nuniform vec2 uImageSize;\nuniform vec2 uCoverSize;\nuniform vec2 uCoverOffset;\nuniform vec2 uCanvasTopLeft;\nuniform float uRadius;\nuniform float uIntensity;\nuniform float uAberration;\nvarying vec2 vUv;\nfloat sdRoundRect(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\nvec2 toWindow(vec2 uv){ return uCanvasTopLeft + uv * uCanvasSize; }\nvec2 windowToImage(vec2 wp){ vec2 p = (wp - uCoverOffset)/uCoverSize; return p; }\nvec3 sampleWP(vec2 uv){ return texture2D(uTex, uv).rgb; }\nvoid main(){ vec2 size = uCanvasSize; vec2 p = (vUv*size); vec2 halfSize = size*0.5; float r = uRadius; float sdf = sdRoundRect(p-halfSize, halfSize - vec2(1.0), r); float edge = 1.0 - smoothstep(0.0, 2.0, abs(sdf)); vec2 n = normalize(vec2(dFdx(sdf), dFdy(sdf)) + 1e-5); float k = clamp(1.0-abs(sdf)/r,0.0,1.0); float mag = uIntensity * k; vec2 wp = toWindow(vUv); vec2 baseUV = windowToImage(wp); vec2 offs = n * mag; vec3 col; col.r = sampleWP(baseUV + offs*uAberration).r; col.g = sampleWP(baseUV).g; col.b = sampleWP(baseUV - offs*uAberration).b; float bevelHi = smoothstep(-1.5, -0.5, -sdf); float bevelLo = smoothstep(-2.0, -0.5, sdf); col = mix(col, col*0.96, bevelLo*0.5); col += 0.06*bevelHi; gl_FragColor = vec4(col, edge*0.95); }`;
+    const frag100 = `precision highp float;\n#ifdef GL_OES_standard_derivatives\n#extension GL_OES_standard_derivatives : enable\n#endif\nuniform sampler2D uTex;\nuniform vec2 uCanvasSize;\nuniform vec2 uWindowSize;\nuniform vec2 uImageSize;\nuniform vec2 uCoverSize;\nuniform vec2 uCoverOffset;\nuniform vec2 uCanvasTopLeft;\nuniform float uRadius;\nuniform float uIntensity;\nuniform float uAberration;\nuniform float uPaneOpacity;\nvarying vec2 vUv;\nfloat sdRoundRect(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\nvec2 toWindow(vec2 uv){ return uCanvasTopLeft + uv * uCanvasSize; }\nvec2 windowToImage(vec2 wp){ vec2 p = (wp - uCoverOffset)/uCoverSize; return p; }\nvec3 sampleWP(vec2 uv){ return texture2D(uTex, uv).rgb; }\nvoid main(){ vec2 size = uCanvasSize; vec2 p = (vUv*size); vec2 halfSize = size*0.5; float r = uRadius; float sdf = sdRoundRect(p-halfSize, halfSize - vec2(1.0), r); float edge = 1.0 - smoothstep(0.0, 2.0, abs(sdf)); vec2 n = normalize(vec2(dFdx(sdf), dFdy(sdf)) + 1e-5); float k = clamp(1.0-abs(sdf)/r,0.0,1.0); float mag = uIntensity * k; vec2 wp = toWindow(vUv); vec2 baseUV = windowToImage(wp); vec2 offs = n * mag; vec3 col; col.r = sampleWP(baseUV + offs*uAberration).r; col.g = sampleWP(baseUV).g; col.b = sampleWP(baseUV - offs*uAberration).b; float bevelHi = smoothstep(-1.5, -0.5, -sdf); float bevelLo = smoothstep(-2.0, -0.5, sdf); col = mix(col, col*0.96, bevelLo*0.5); col += 0.06*bevelHi; gl_FragColor = vec4(col, max(edge*0.95, uPaneOpacity)); }`;
 
     function compileShader(ctx: WebGLRenderingContext | WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
       const s = ctx.createShader(type);
@@ -175,6 +178,7 @@ export const FrameCard: React.FC<Props> = ({
     const uRadius = gl.getUniformLocation(prog, "uRadius");
     const uIntensity = gl.getUniformLocation(prog, "uIntensity");
     const uAberration = gl.getUniformLocation(prog, "uAberration");
+    const uPaneOpacity = gl.getUniformLocation(prog, "uPaneOpacity");
 
     function coverSize(winW: number, winH: number, imgW: number, imgH: number) {
       const s = Math.max(winW / imgW, winH / imgH);
@@ -232,6 +236,7 @@ export const FrameCard: React.FC<Props> = ({
       gl.uniform1f(uRadius, radius * (window.devicePixelRatio || 1));
       gl.uniform1f(uIntensity, intensity);
       gl.uniform1f(uAberration, aberration);
+      gl.uniform1f(uPaneOpacity, Math.max(0, Math.min(1, paneOpacity)));
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -251,7 +256,7 @@ export const FrameCard: React.FC<Props> = ({
       window.removeEventListener("scroll", onScroll as any);
       window.removeEventListener("resize", onResize as any);
     };
-  }, [ready, failed, img, radius, intensity, aberration, wantsRefraction]);
+  }, [ready, failed, img, radius, intensity, aberration, paneOpacity, wantsRefraction]);
 
   // Frosted and solid never mount a canvas and never touch WebGL. They are
   // reached before every refraction code path below.

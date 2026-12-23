@@ -2,6 +2,8 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 import GuardianChat from "@/features/chat/GuardianChat";
+import { ComposerGlassContext } from "@/features/chat/components/LandingComposerGlass";
+import { resolveGlassMaterial, type GlassTreatment } from "@/theme/glassTreatment";
 import { SHELL_BREAKPOINTS } from "@/components/persona/layout/shellBreakpointContract";
 import { getMobileShellProfile } from "@/components/persona/layout/mobileShellProfile";
 import api from "@/lib/api";
@@ -176,15 +178,20 @@ type GuardianChatProps = Parameters<typeof GuardianChat>[0];
 const LANDING_THREAD = { id: "draft", title: "Draft" } as any;
 const ACTIVE_THREAD = { id: "42", title: "Active" } as any;
 
-function renderChat(props: Partial<GuardianChatProps> = {}) {
+function renderChat(
+  props: Partial<GuardianChatProps> = {},
+  glass: { treatment: GlassTreatment; wallpaperUrl: string | null } | null = null,
+) {
   return render(
-    <GuardianChat
-      guardianName="Guardian"
-      userName="tester"
-      onSendMessage={vi.fn().mockResolvedValue(undefined)}
-      activeThread={LANDING_THREAD}
-      {...props}
-    />
+    <ComposerGlassContext.Provider value={glass}>
+      <GuardianChat
+        guardianName="Guardian"
+        userName="tester"
+        onSendMessage={vi.fn().mockResolvedValue(undefined)}
+        activeThread={LANDING_THREAD}
+        {...props}
+      />
+    </ComposerGlassContext.Provider>
   );
 }
 
@@ -209,6 +216,46 @@ describe("composer posture", () => {
         "env(safe-area-inset-bottom, 0px)"
       );
       expect(desktop.chat.composer.bottomSafeArea).toBe("0px");
+    });
+  });
+
+  describe("clear glass bevel", () => {
+    const wallpaperUrl = "/fixtures/wallpaper.png";
+
+    it("lights only the perimeter of the refractive landing composer", () => {
+      renderChat({}, { treatment: "refractive", wallpaperUrl });
+      const layer = screen.getByTestId("composer-refraction-layer");
+      const bevel = screen.getByTestId("composer-clear-glass-bevel");
+
+      expect(layer).toHaveAttribute("aria-hidden", "true");
+      expect(layer).toHaveClass("pointer-events-none");
+      expect(layer).toContainElement(bevel);
+      expect(bevel.style.boxShadow).toContain("inset 0 1px");
+      expect(bevel.style.background).toBe("");
+      expect(screen.getByTestId("composer-textarea")).toBeEnabled();
+    });
+
+    it.each(["frosted", "solid"] as const)("leaves %s unbeveled", (treatment) => {
+      renderChat({}, { treatment, wallpaperUrl });
+      expect(screen.queryByTestId("composer-refraction-layer")).not.toBeInTheDocument();
+    });
+
+    it("honors the effective reduced-transparency treatment", () => {
+      const material = resolveGlassMaterial("refractive", { reducedTransparency: true });
+      renderChat({}, { treatment: material.effective, wallpaperUrl });
+      expect(screen.getByTestId("composer-shell")).toHaveAttribute("data-composer-glass-renderer", "solid");
+      expect(screen.getByTestId("composer-shell")).not.toHaveClass("backdrop-blur-xl");
+      expect(screen.queryByTestId("composer-clear-glass-bevel")).not.toBeInTheDocument();
+    });
+
+    it("does not bevel over a missing wallpaper", () => {
+      renderChat({}, { treatment: "refractive", wallpaperUrl: null });
+      expect(screen.queryByTestId("composer-clear-glass-bevel")).not.toBeInTheDocument();
+    });
+
+    it("does not apply the landing effect to an active conversation", () => {
+      renderChat({ activeThread: ACTIVE_THREAD }, { treatment: "refractive", wallpaperUrl });
+      expect(screen.queryByTestId("composer-clear-glass-bevel")).not.toBeInTheDocument();
     });
   });
 
@@ -286,18 +333,21 @@ describe("composer posture", () => {
     });
 
     it("preserves the composer instance across the landing and conversation postures", () => {
-      const view = renderChat();
+      const glass = { treatment: "refractive", wallpaperUrl: "/fixtures/wallpaper.png" } as const;
+      const view = renderChat({}, glass);
 
       const landingComposer = screen.getByTestId("composer-stub");
       expect(landingComposer).toHaveAttribute("data-presentation-mode", "landing");
 
       view.rerender(
-        <GuardianChat
-          guardianName="Guardian"
-          userName="tester"
-          onSendMessage={vi.fn().mockResolvedValue(undefined)}
-          activeThread={ACTIVE_THREAD}
-        />
+        <ComposerGlassContext.Provider value={glass}>
+          <GuardianChat
+            guardianName="Guardian"
+            userName="tester"
+            onSendMessage={vi.fn().mockResolvedValue(undefined)}
+            activeThread={ACTIVE_THREAD}
+          />
+        </ComposerGlassContext.Provider>
       );
 
       const conversationComposer = screen.getByTestId("composer-stub");
@@ -309,6 +359,7 @@ describe("composer posture", () => {
       // The same DOM node is reused, so draft, focus, and attachments are
       // never reset by the posture change.
       expect(conversationComposer).toBe(landingComposer);
+      expect(screen.queryByTestId("composer-clear-glass-bevel")).not.toBeInTheDocument();
     });
   });
 });

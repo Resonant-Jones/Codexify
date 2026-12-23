@@ -11,6 +11,7 @@ import {
   useCallback,
   useRef,
   useLayoutEffect,
+  useContext,
 } from "react";
 import type { CSSProperties } from "react";
 import {
@@ -36,6 +37,7 @@ import {
   type ComposerSendOptions,
 } from "@/features/guardian/components/Composer";
 import ChatView from "@/features/chat/ChatView";
+import { ComposerGlassContext, LandingComposerGlass, resolveLandingComposerGlass } from "@/features/chat/components/LandingComposerGlass";
 import { ThreadAttemptObservation, isDurableAttemptTerminal, type AttemptReceipt } from "@/features/chat/components/ThreadAttemptObservation";
 import useChat from "@/features/chat/useChat";
 import api, {
@@ -2330,6 +2332,7 @@ export function GuardianChat({
     presentationMode ?? (effectiveThreadId == null ? "landing" : "conversation");
   const isLandingPresentation =
     resolvedPresentationMode === "landing" && effectiveThreadId == null;
+  const composerGlass = resolveLandingComposerGlass(isLandingPresentation, useContext(ComposerGlassContext));
   const wasLandingPresentation = useRef(isLandingPresentation);
 
   useEffect(() => {
@@ -5044,7 +5047,8 @@ export function GuardianChat({
         <div
           ref={composerShellRef}
           data-testid="composer-shell"
-          className={`mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS} rounded-[24px] border ${isLandingPresentation ? "shadow-xl" : "shadow-2xl"} backdrop-blur-xl flex flex-col overflow-hidden`}
+          data-composer-glass-renderer={composerGlass.renderer}
+          className={`mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS} rounded-[24px] border ${isLandingPresentation ? "shadow-xl" : "shadow-2xl"} ${composerGlass.renderer === "solid" ? "" : "backdrop-blur-xl"} relative flex flex-col overflow-hidden`}
           style={{
             ...mobileComposerShellMotionStyle,
             maxWidth: CHAT_LANE_MAX_WIDTH,
@@ -5053,6 +5057,7 @@ export function GuardianChat({
               ? "color-mix(in oklab, var(--panel-bg) 72%, transparent)"
               : "color-mix(in oklab, var(--panel-bg) 95%, black)", // Deep opaque glass
             clipPath: "inset(0 round 24px)",
+            ...composerGlass.style,
             isolation: "isolate",
             minHeight: compactMobile
               ? "var(--guardian-composer-compact-min-height)"
@@ -5060,7 +5065,10 @@ export function GuardianChat({
             maxHeight: mobileShellProfile.chat.composer.shellMaxHeight,
           }}
         >
-          <div className="flex h-full min-h-0 flex-col">
+          {composerGlass.refractiveWallpaper && (
+            <LandingComposerGlass wallpaperUrl={composerGlass.refractiveWallpaper} />
+          )}
+          <div className="relative flex h-full min-h-0 flex-col">
             <div
               data-testid="composer-conversation-lane"
               className={`mx-auto w-full max-w-full ${CHAT_LANE_MAX_WIDTH_CLASS}`}
