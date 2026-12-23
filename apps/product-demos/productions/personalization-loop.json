@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "id": "personalization-reference",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "loop": true,
+  "shots": [
+    {
+      "id": "look-a",
+      "take": "main",
+      "checkpoint": "look-a",
+      "durationFrames": 180,
+      "dissolveToNextFrames": 20
+    },
+    {
+      "id": "look-b",
+      "take": "main",
+      "checkpoint": "look-b",
+      "durationFrames": 180,
+      "dissolveToNextFrames": 20
+    },
+    {
+      "id": "look-c",
+      "take": "main",
+      "checkpoint": "look-c",
+      "durationFrames": 180,
+      "dissolveToNextFrames": 20
+    },
+    {
+      "id": "look-d",
+      "take": "main",
+      "checkpoint": "look-d",
+      "durationFrames": 180,
+      "dissolveToNextFrames": 20
+    }
+  ]
+}

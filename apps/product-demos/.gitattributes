@@ -1,0 +1,8 @@
+# Keep these build inputs in Git itself, not Git LFS.
+package.json -filter diff merge text eol=lf
+package-lock.json -filter diff merge text eol=lf
+tsconfig.json -filter diff merge text eol=lf
+fixtures/s1-personalization.json -filter diff merge text eol=lf
+production/*.json -filter diff merge text eol=lf
+scenes/*.json -filter diff merge text eol=lf
+productions/*.json -filter diff merge text eol=lf

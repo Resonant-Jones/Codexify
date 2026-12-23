@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "id": "workspace-continuous",
+  "fixture": "../fixtures/s1-personalization.json",
+  "capture": {
+    "mode": "continuous",
+    "viewport": {
+      "width": 1920,
+      "height": 1080
+    },
+    "deviceScaleFactor": 1,
+    "locale": "en-US",
+    "timezoneId": "UTC",
+    "reducedMotion": "reduce",
+    "colorScheme": "dark"
+  },
+  "timing": {
+    "maxLatenessMs": 1500
+  },
+  "actions": [
+    {
+      "id": "open-workspace",
+      "atMs": 0,
+      "kind": "workspace",
+      "state": "open",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 400
+    },
+    {
+      "id": "workspace-open",
+      "atMs": 900,
+      "kind": "checkpoint"
+    },
+    {
+      "id": "close-workspace",
+      "atMs": 1700,
+      "kind": "workspace",
+      "state": "closed",
+      "settleTimeoutMs": 10000,
+      "postSettleHoldMs": 400
+    },
+    {
+      "id": "workspace-closed",
+      "atMs": 2600,
+      "kind": "checkpoint"
+    }
+  ],
+  "editorial": {
+    "fps": 30,
+    "shots": []
+  }
+}

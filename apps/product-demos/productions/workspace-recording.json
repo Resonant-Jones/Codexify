@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "workspace-recording",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "loop": false,
+  "shots": [
+    {
+      "id": "continuous-workspace",
+      "take": "main",
+      "recording": 0,
+      "sourceStartFrame": 0,
+      "durationFrames": 240,
+      "dissolveToNextFrames": 0
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+/node_modules/
+/.remotion/
+/.cache/
+/out/
+/dist/
+/renders/
+/tmp/
+/public/*
+!/public/.gitkeep
+*.mp4
+*.mov
+*.webm
+*.log
+.env*
+.DS_Store
+
+# The repository ignores npm locks by default; this package requires one.
+!/package-lock.json

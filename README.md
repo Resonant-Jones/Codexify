@@ -170,6 +170,7 @@ python -m pytest -q tests/architecture/test_readme_claims.py tests/architecture/
 ## Repo Structure
 
 - `frontend/` for WebUI, `src-tauri/` for desktop, and `mobile/` for Scout.
+- `apps/product-demos/` for internal Showcase Studio production tooling, separate from deployed product runtime surfaces.
 - `guardian/` for the API and workers, `backend/` for backend packaging, and `sql/` for database inputs.
 - `codex_runner/` for Campaign Runner, with `skills/` and `tools/` for developer tooling.
 - `browser_host/` for browser host development, `edge/` for edge adapters, `services/` for service adapters, and `flows/` for workflows.

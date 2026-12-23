@@ -1,0 +1,56 @@
+{
+  "name": "showcase-capture-v1",
+  "version": 1,
+  "surface": "local-docker-compose-webui",
+  "required_services": [
+    "frontend",
+    "backend",
+    "db",
+    "redis"
+  ],
+  "optional_services": [],
+  "extension_posture": {
+    "public": [],
+    "internal": []
+  },
+  "route_posture": {
+    "enabled": [
+      "health",
+      "onboarding",
+      "dashboard",
+      "auth",
+      "user_profile",
+      "chat",
+      "simple_chat",
+      "api_chat",
+      "threads",
+      "projects",
+      "api_projects",
+      "documents",
+      "media"
+    ],
+    "internal_only": [],
+    "quarantined": []
+  },
+  "provider_contract": {
+    "LLM_PROVIDER": "local",
+    "ALLOW_CLOUD_PROVIDERS": false,
+    "CODEXIFY_LOCAL_ONLY_MODE": true,
+    "CODEXIFY_EGRESS_ALLOWLIST": ""
+  },
+  "criticality": {
+    "tier0": {
+      "services": [
+        "frontend",
+        "backend",
+        "db",
+        "redis"
+      ],
+      "routes": [
+        "health",
+        "auth",
+        "api_chat"
+      ]
+    }
+  }
+}
