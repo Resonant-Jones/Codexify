@@ -4,6 +4,8 @@
 
 Proposed
 
+> [ADR-115 reconciliation](./115-collaborative-space-participation-and-publication-authority.md#reconciliation-receipt) · For the first workshop, guest exchange cannot establish account membership. The member invocation bundle in sections 6 and 12 yields to owner-only explicit invocation. Note edits require separate publication and mutation authority. All other provisions remain proposed.
+
 This ADR defines future architecture behavior only. It does not implement or claim an implemented Hosted Room runtime, persistence model, room session, invitation exchange, Contacts workflow, or RoomShell.
 
 ## Context
