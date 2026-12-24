@@ -155,6 +155,39 @@ describe("retrieval posture history null safety", () => {
 // ── Guardian Run Verdict Classifier ──────────────────────────────────────
 
 describe("deriveGuardianRunVerdict", () => {
+  it.each([
+    { observed_ready: null },
+    { observed_ready: true, cache: "stale" },
+    { observed_ready: true, inventory_state: "partial", inventory_observed: true },
+    { observed_ready: true, inventory_state: "stale", inventory_observed: true },
+    { observed_ready: false },
+    { observed_ready: true, probe_denied: true, inventory_observed: true },
+    { observed_ready: true, inventory_observed: false },
+    { observed_ready: true, inventory_observed: true, provider_truth: { authorized: false } },
+  ])("withholds go on missing or contradictory live proof %#", observation => {
+    const input = healthyInput();
+    Object.assign(input.healthItems[1].details!, observation);
+    expect(deriveGuardianRunVerdict(input).verdict).not.toBe(COMMAND_CENTER_RUN_VERDICTS.GO);
+  });
+
+  it("permits a current model probe with independent live inventory", () => {
+    const input = healthyInput();
+    Object.assign(input.healthItems[1].details!, { observed_ready: true, inventory_observed: true });
+    expect(deriveGuardianRunVerdict(input).verdict).toBe(COMMAND_CENTER_RUN_VERDICTS.GO);
+  });
+
+  it("reports the selected cloud inventory without a local configuration instruction", () => {
+    const input = healthyInput();
+    Object.assign(input.healthItems[1].details!, {
+      provider: "groq", configured_model_available: false, configured_model: "selected",
+      model_resolution: undefined, advertised_models: ["other"], observed_ready: false,
+    });
+    const verdict = deriveGuardianRunVerdict(input);
+    expect(verdict.verdict).toBe(COMMAND_CENTER_RUN_VERDICTS.PROOF_NEEDED);
+    expect(verdict.evidence.join(" ")).toContain("other");
+    expect(verdict.recommendedAction).not.toContain("LOCAL_CHAT_MODEL");
+  });
+
   it("returns go when all required surfaces agree", () => {
     const verdict = deriveGuardianRunVerdict(healthyInput());
 

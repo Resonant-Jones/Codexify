@@ -1287,10 +1287,10 @@ export function deriveGuardianRunVerdict(
     "model_resolution",
     "failure_kind",
   ]);
-  const advertisedModels = detailStringArray(llmItem, [
-    "model_resolution",
-    "advertised_models",
-  ]);
+  const advertisedModels = detailStringArray(llmItem,
+    detailField(llmItem, ["advertised_models"]) === undefined
+      ? ["model_resolution", "advertised_models"] : ["advertised_models"]
+  );
   const configuredModel = detailString(llmItem, ["configured_model"]);
 
   if (configuredModelAvailable === false) {
@@ -1309,9 +1309,9 @@ export function deriveGuardianRunVerdict(
         `Advertised models: ${availableList}`,
       ],
       [
-        `Configured chat model '${configuredModel ?? "unknown"}' is not advertised by the reachable local runtime`,
+        `Configured chat model '${configuredModel ?? "unknown"}' is not advertised by the selected provider`,
       ],
-      "Load the configured model in the local runtime or update LOCAL_CHAT_MODEL to match an available model.",
+      "Check the selected provider’s live inventory and choose an advertised model.",
       sourceSurfaces
     );
   }
@@ -1330,6 +1330,25 @@ export function deriveGuardianRunVerdict(
       [`/health/llm status: ${llmStatus}`],
       "Inspect the LLM health endpoint for failure details.",
       sourceSurfaces
+    );
+  }
+
+  const observedReady = detailField(llmItem, ["observed_ready"]);
+  const inventory = detailString(llmItem, ["inventory_state"]);
+  const stale = detailString(llmItem, ["cache"]) === "stale" || inventory === "stale";
+  const denied = detailBoolean(llmItem, ["probe_denied"]) === true;
+  if (stale || denied || (inventory != null && inventory !== "current") || providerAuthorized !== true
+    || (observedReady === undefined && configuredModelAvailable !== true)
+    || (observedReady !== undefined && (observedReady !== true
+      || detailBoolean(llmItem, ["inventory_observed"]) !== true))
+    || detailBoolean(llmItem, ["models_available"]) === false
+    || detailBoolean(llmItem, ["inventory_observed"]) === false) {
+    const reason = stale ? "Model health is out of date."
+      : denied ? "The model probe was denied."
+      : "Current readiness of the selected model is unverified.";
+    return buildVerdict(
+      COMMAND_CENTER_RUN_VERDICTS.PROOF_NEEDED, reason, evidence, [reason],
+      "Check current model health and the selected model’s live inventory.", sourceSurfaces
     );
   }
 
