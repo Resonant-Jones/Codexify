@@ -176,11 +176,14 @@ def _resolve_project_owner_hint(
 def _read_project_records() -> dict[int, Any]:
     """Only a complete, identifiable snapshot can establish a missing Project."""
     try:
-        projects = chatlog_db.list_projects()
-        if not isinstance(projects, list):
-            raise ValueError("Expected a complete Project list")
+        # A bare list, even an empty one, cannot attest that this request reached
+        # persistence. Require one matching statement before visibility filtering.
+        snapshots = []
+        projects = chatlog_db.list_projects(observe=snapshots.append)
+        if not isinstance(projects, list) or snapshots != [projects]:
+            raise ValueError("Expected a complete current Project observation")
         records = {}
-        for project in projects:
+        for project in snapshots[0]:
             key = (
                 project.get("id")
                 if isinstance(project, dict)

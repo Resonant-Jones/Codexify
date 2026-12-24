@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from sqlalchemy import create_engine
@@ -280,3 +282,135 @@ def test_revision_remains_monotonic_even_if_clock_is_behind(project_store):
     assert after["updated_at"] > before["updated_at"]
     assert client.patch("/api/projects/1", json=payload).status_code == 409
     assert observe(db) == after
+
+
+@pytest.mark.parametrize("failure", ["unattested", "replayed", "truncated", "altered", "duplicate"])
+def test_statement_observation_boundary(project_store, monkeypatch, failure):
+    db, client = project_store
+    read = db.list_projects
+    old = read()
+    with psycopg.connect(db.dsn) as connection:
+        connection.execute(
+            "UPDATE projects SET name='Current', updated_at=clock_timestamp() WHERE id=1"
+        )
+    before = observe(db)
+
+    def faulty(**kwargs):
+        if failure == "replayed":
+            return old
+        if failure == "unattested":
+            return read()
+        rows = read(**kwargs)
+        if failure == "truncated":
+            return [row for row in rows if row["id"] != 1]
+        if failure == "altered":
+            next(row for row in rows if row["id"] == 1)["name"] = "Stale"
+        if failure == "duplicate":
+            read(**kwargs)
+        return rows
+
+    monkeypatch.setattr(db, "list_projects", faulty)
+    results = [
+        client.get("/api/projects"),
+        client.get("/projects"),
+        client.patch(
+            "/api/projects/1",
+            json={"name": "Unsafe", "expected_updated_at": before["updated_at"].isoformat()},
+        ),
+        client.delete("/projects/1"),
+        client.delete("/projects/999"),
+    ]
+    assert [r.status_code for r in results] == [503] * len(results)
+    assert all(r.json() == {"detail": "Projects unavailable"} for r in results)
+    assert observe(db) == before
+
+
+@pytest.mark.parametrize("failure", ["short", "unknown-count", "old-batch", "missing-field"])
+def test_statement_observation_cursor(project_store, monkeypatch, failure):
+    db, client = project_store
+    connect = db._connect
+    previous = []
+    statements = []
+
+    @contextmanager
+    def intercepted():
+        with connect() as connection:
+
+            @contextmanager
+            def cursor():
+                with connection.cursor() as source:
+
+                    def execute(query, *args, **kwargs):
+                        statements.append(query)
+                        source.execute(query, *args, **kwargs)
+                        proxy.rowcount = -1 if failure == "unknown-count" else source.rowcount
+
+                    def fetchall():
+                        rows = source.fetchall()
+                        if failure == "missing-field":
+                            del rows[0]["updated_at"]
+                        if failure == "old-batch":
+                            if not previous:
+                                previous.extend(dict(r) for r in rows)
+                            else:
+                                return [dict(r) for r in previous]
+                        return rows[:-1] if failure == "short" else rows
+
+                    proxy = SimpleNamespace(execute=execute, fetchall=fetchall)
+                    yield proxy
+
+            yield SimpleNamespace(cursor=cursor)
+
+    monkeypatch.setattr(db, "_connect", intercepted)
+    if failure == "old-batch":
+        assert snapshot(client)["name"] == "Draft"
+        with psycopg.connect(db.dsn) as connection:
+            connection.execute(
+                "UPDATE projects SET name='Current', updated_at=clock_timestamp() WHERE id=1"
+            )
+        statements.clear()
+    result = client.get("/projects")
+    assert len(statements) == 1 and "FROM projects" in statements[0]
+    assert result.status_code == 503 and result.json() == {"detail": "Projects unavailable"}
+
+
+def test_statement_observation_single_snapshot_and_next_read(project_store, monkeypatch):
+    db, client = project_store
+    read = db.list_projects
+    calls = []
+
+    def after_fetch(**kwargs):
+        rows = read(**kwargs)
+        calls.append(len(rows))
+        if len(calls) == 1:
+            with psycopg.connect(db.dsn) as connection:
+                connection.execute(
+                    "UPDATE projects SET name='Next', updated_at=clock_timestamp() WHERE id=1"
+                )
+        return rows
+
+    monkeypatch.setattr(db, "list_projects", after_fetch)
+    old = snapshot(client)
+    assert old["name"] == "Draft" and calls == [3]
+    new = snapshot(client)
+    assert new["name"] == "Next" and new["updated_at"] != old["updated_at"]
+    assert calls == [3, 3] and observe(db)["name"] == "Next"
+    assert set(old) == set(read()[0]) and "_statement_id" not in old
+    with psycopg.connect(db.dsn) as connection:
+        connection.execute("DELETE FROM projects")
+    result = client.get("/projects")
+    assert result.status_code == 200 and result.json() == [] and calls == [3, 3, 0]
+    assert client.delete("/api/projects/1").status_code == 404
+    assert calls == [3, 3, 0, 0]
+
+
+def test_statement_observation_rejects_borrowed_transaction(project_store):
+    db, _ = project_store
+    with db.conversation_transaction():
+        # Internal readers may participate, but the route cannot mistake that
+        # transaction's view for a new authoritative observation.
+        assert len(db.list_projects()) == 3
+        with pytest.raises(HTTPException) as failure:
+            projects._get_project_record(1)
+        assert failure.value.status_code == 503
+    assert projects._get_project_record(1)["name"] == "Draft"

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from guardian.core.dependencies import RequestUserScope
 from guardian.routes import projects as projects_routes
+from tests.routes.project_observation import bind_mock_project_reader
 
 
 BASE = "2026-12-24T10:00:00+00:00"
@@ -48,6 +49,7 @@ PROJECTS = [
 @pytest.fixture
 def lifecycle_client(monkeypatch):
     database = MagicMock()
+    bind_mock_project_reader(database)
     database.list_projects.return_value = PROJECTS
     database.delete_project.return_value = True
     monkeypatch.setattr(projects_routes, "chatlog_db", database)

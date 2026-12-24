@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 import psycopg
 from psycopg import errors as pg_errors
@@ -1646,14 +1646,43 @@ class PgDB(ChatDB):
                     return int(row["id"])
         return self.create_project(name, description)
 
-    def list_projects(self) -> list[dict[str, Any]]:
+    def list_projects(
+        self,
+        *,
+        observe: Callable[[list[dict[str, Any]]], None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Supply the route with the complete result of this one PostgreSQL statement."""
+        columns = (
+            "id", "user_id", "name", "description", "identity_depth", "system_role",
+            "archived_at", "created_at", "updated_at",
+        )
+        select_fields = "SELECT " + ", ".join(columns)
+        source = " FROM projects ORDER BY id DESC"
+        if observe is not None and self._conversation_connection.get() is not None:
+            raise RuntimeError("Project observation requires an independent transaction")
         with self._connect() as conn:
             with conn.cursor() as cur:
+                if observe is None:
+                    cur.execute(select_fields + source)
+                    return [dict(row) for row in cur.fetchall()]
+
+                # The server echoes a fresh statement ID. A prior batch of equal length
+                # cannot satisfy this read. The cursor count also covers a zero-row result.
+                statement_id = uuid.uuid4()
                 cur.execute(
-                    "SELECT id, user_id, name, description, identity_depth, system_role, "
-                    "archived_at, created_at, updated_at FROM projects ORDER BY id DESC"
+                    select_fields + ", %s::uuid AS _statement_id" + source,
+                    (statement_id,),
                 )
                 rows = cur.fetchall()
+                if cur.rowcount != len(rows):
+                    raise RuntimeError("Incomplete Project observation")
+                expected = set(columns)
+                for row in rows:
+                    if row.pop("_statement_id", None) != statement_id or row.keys() != expected:
+                        raise RuntimeError("Stale or incomplete Project row")
+                # Selected fields are scalars. Detach the returned dictionaries so that
+                # a later alteration cannot also alter the route's statement evidence.
+                observe(rows)
                 return [dict(row) for row in rows]
 
     @contextmanager

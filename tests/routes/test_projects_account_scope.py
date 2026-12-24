@@ -11,10 +11,12 @@ from fastapi.testclient import TestClient
 from guardian.core.dependencies import RequestUserScope
 from guardian.core.project_ownership import PROJECT_OWNERSHIP_AUTHORITY_CONFLICT
 from guardian.routes import projects as projects_routes
+from tests.routes.project_observation import bind_mock_project_reader
 from tests.utils import get_test_user_id
 
 
 def _patch_projects_db(monkeypatch, db: MagicMock) -> None:
+    bind_mock_project_reader(db)
     monkeypatch.setattr(projects_routes, "chatlog_db", db)
 
 

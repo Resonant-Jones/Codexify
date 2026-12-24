@@ -41,6 +41,7 @@ from guardian.core.scout_account_transport import (
 from guardian.core.scout_handoff import TTL, ScoutHandoffStore, challenge_for
 from guardian.db.models import AccountActivationCapability, Project, User, UserProfile
 from guardian.routes import auth, chat, projects, scout_auth
+from tests.routes.project_observation import project_reader
 
 ISSUER = "https://air-access.example.test"
 AIR_AUDIENCE = "a" * 64
@@ -216,6 +217,7 @@ def project_flow(flow, monkeypatch):
         )
         db.commit()
 
+    monkeypatch.setattr(database, "list_projects", project_reader(database.list_projects))
     monkeypatch.setattr(projects, "chatlog_db", database)
     return flow
 
