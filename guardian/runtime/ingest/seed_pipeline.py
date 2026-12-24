@@ -85,6 +85,7 @@ def seed_global_system_docs(
     *,
     session_factory: Any | None = None,
     builtin_help_path: Path | None = None,
+    defer_indexing: bool = False,
 ) -> dict[str, Any]:
     """Seed enabled global system docs into the shared runtime vector store.
 
@@ -93,7 +94,6 @@ def seed_global_system_docs(
     - FAISS is process-local, so startup replays the canonical DB rows into
       the current in-memory index after a restart or index reset.
     """
-    store = vector_store or get_vector_store()
     docs = _load_global_system_docs(session_factory=session_factory)
     existing_slugs = {
         str(getattr(doc, "slug", "") or "").strip()
@@ -132,6 +132,13 @@ def seed_global_system_docs(
     if builtin_help_item is not None:
         items.append(builtin_help_item)
 
+    if defer_indexing:
+        return {
+            "seeded": 0,
+            "candidate_count": len(items),
+            "namespace": _SYSTEM_DOC_NAMESPACE,
+            "indexing_deferred": True,
+        }
     if not items:
         return {
             "seeded": 0,
@@ -139,6 +146,7 @@ def seed_global_system_docs(
             "namespace": _SYSTEM_DOC_NAMESPACE,
         }
 
+    store = vector_store or get_vector_store()
     seeded = int(store.add_texts(items))
     logger.info(
         "[startup] seeded global system docs into vector store count=%d",

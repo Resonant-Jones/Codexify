@@ -394,13 +394,17 @@ def _schedule_chatgpt_import_startup_sweep(app: FastAPI) -> asyncio.Task[Any]:
     return task
 
 
-def _run_builtin_help_startup_ingest(guardian_db: Any | None) -> None:
+def _run_builtin_help_startup_ingest(
+    guardian_db: Any | None, defer_indexing: bool = False
+) -> None:
     if guardian_db is None:
         logger.info("[startup] Built-in help ingest skipped: GuardianDB unavailable")
         return
 
     try:
-        result = builtin_help_ingest.ingest_builtin_help_document(guardian_db)
+        result = builtin_help_ingest.ingest_builtin_help_document(
+            guardian_db, defer_indexing=defer_indexing
+        )
     except Exception as exc:
         logger.warning("[startup] Built-in help ingest failed: %s", exc, exc_info=True)
         return
@@ -412,12 +416,13 @@ def _run_builtin_help_startup_ingest(guardian_db: Any | None) -> None:
     vector_written = bool(result.get("vector_written"))
     log_level = logger.warning if status in {"skipped", "unknown"} else logger.info
     log_level(
-        "[startup] Built-in help ingest status=%s doc_id=%s path=%s project_id=%s vector_written=%s",
+        "[startup] Built-in help ingest status=%s doc_id=%s path=%s project_id=%s vector_written=%s indexing_deferred=%s",
         status,
         doc_id,
         source_path,
         project_id,
         vector_written,
+        bool(result.get("indexing_deferred")),
     )
 
 
@@ -646,16 +651,21 @@ async def _app_lifespan_body(app: FastAPI):
     # Initialize shared services (vector store, sensors)
     init_services(db)
 
+    # Keep canonical ingestion independent of startup model work in either IZ profile.
+    defer_indexing = getattr(settings, "CODEXIFY_INFERENCE_ZERO_PROFILE", "off") != "off"
     if not skip_seeding:
         try:
             from guardian.runtime.ingest.seed_pipeline import seed_global_system_docs
 
-            seed_summary = seed_global_system_docs(get_vector_store())
+            seed_summary = seed_global_system_docs(
+                None if defer_indexing else get_vector_store(), defer_indexing=defer_indexing
+            )
             logger.info(
-                "[startup] global system docs seeded count=%s candidates=%s namespace=%s",
+                "[startup] global system docs seeded count=%s candidates=%s namespace=%s indexing_deferred=%s",
                 seed_summary.get("seeded", 0),
                 seed_summary.get("candidate_count", 0),
                 seed_summary.get("namespace"),
+                bool(seed_summary.get("indexing_deferred")),
             )
         except Exception as exc:
             logger.warning(
@@ -712,7 +722,7 @@ async def _app_lifespan_body(app: FastAPI):
 
     try:
         if not skip_seeding:
-            _run_builtin_help_startup_ingest(guardian_db)
+            _run_builtin_help_startup_ingest(guardian_db, defer_indexing)
     except Exception as exc:
         logger.warning("[startup] Built-in help ingest hook failed soft: %s", exc)
 
@@ -740,8 +750,8 @@ async def _app_lifespan_body(app: FastAPI):
     except Exception as e:
         logger.warning("[sync] Failed to ensure sync_jobs table: %s", e)
 
-    if not skip_seeding:
-        # Seed/sync provider control-plane rows from /api/llm/catalog
+    if not skip_seeding and not defer_indexing:
+        # Catalog sync can discover local models. Leave provider rows untouched in IZ.
         try:
             sync_stats = db.sync_inference_provider_rows_from_catalog()
             logger.info(
@@ -754,10 +764,13 @@ async def _app_lifespan_body(app: FastAPI):
         except Exception as exc:
             logger.warning("[startup] Failed to sync inference provider rows: %s", exc)
 
-    if not skip_seeding:
-        _schedule_chatgpt_import_startup_sweep(app)
-    else:
+    app.state.startup_import_embedding_deferred = defer_indexing and not skip_seeding
+    if skip_seeding:
         logger.info("scout_startup_provisioning_disabled")
+    elif defer_indexing:
+        logger.info("[startup] Inference Zero deferred model discovery and import embedding retries")
+    else:
+        _schedule_chatgpt_import_startup_sweep(app)
 
     # Initialize Neo4j connection if graph logging is enabled
     if (

@@ -495,6 +495,10 @@ def run(operation, workload, *, tables=()):
                 fixture.settle("before-cases")
                 a.phase = "startup-readback"
                 fixture.verify_help()
+                if operation != "04B":
+                    a.check("lazy-embedder", dependencies.get_vector_store()._embedder is None)
+                    a.check("retry-deferred-before-scheduling",
+                            app.state.startup_import_embedding_deferred is True and not a.futures)
             a.phase = "synthetic-seed"
             with bounded(30):
                 fixture.seed()
@@ -508,8 +512,16 @@ def run(operation, workload, *, tables=()):
                 a.verify(cold=True)
                 fixture.engine.dispose()
         # Swallowed failures still appear in the traces and attempt counters.
-        for boundary in ("seed_global_system_docs", "ingest_builtin_help_document",
-                         "retry_chatgpt_import_embeddings", "init_services"):
+        required = ["seed_global_system_docs", "ingest_builtin_help_document", "init_services"]
+        if operation == "04B":
+            required.append("retry_chatgpt_import_embeddings")
+        else:
+            entries = [e["entry"] for e in a.events if e["event"] == "enter" and
+                       e["entry"].endswith(("._schedule_background_startup_task",
+                                            "._run_chatgpt_import_startup_sweep",
+                                            ".retry_chatgpt_import_embeddings"))]
+            a.check("no-background-retry", not entries and not a.futures, entries=entries)
+        for boundary in required:
             event = next((e for e in a.events if e["event"] == "enter" and
                           e["entry"].endswith("." + boundary)), None)
             a.check("reached-" + boundary, event is not None)

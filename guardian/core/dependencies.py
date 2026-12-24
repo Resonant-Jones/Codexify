@@ -1374,6 +1374,8 @@ def init_services(db: ChatDB) -> tuple[VectorStore, Sensors]:
         "yes",
         "on",
     }
+    if required and get_core_settings().CODEXIFY_INFERENCE_ZERO_PROFILE != "off":
+        raise RuntimeError("LOCAL_EMBEDDINGS_REQUIRED conflicts with Inference Zero startup")
     _vector_store = VectorStore(initialize_embedder=required)
     _sensors = Sensors(db)
     return _vector_store, _sensors
