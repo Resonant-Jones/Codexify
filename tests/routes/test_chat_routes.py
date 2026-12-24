@@ -447,10 +447,65 @@ class TestChatThreadsGet:
 
         response = test_client.get("/chat/threads")
 
-        # Should return empty list instead of error
-        assert response.status_code == 200
-        data = response.json()
-        assert data["threads"] == []
+        assert response.status_code == 503
+        assert "Database error" not in response.text
+        assert {"ok", "threads", "has_more", "next_offset"}.isdisjoint(response.json())
+
+    def test_scoped_observation_pagination_and_denial(self, test_client, mock_db):
+        test_client.app.dependency_overrides[chat_routes.get_request_user_scope] = (
+            lambda: RequestUserScope(
+                user_id="alice", account_id="alice", multi_user_enabled=True
+            )
+        )
+        rows = [
+            {"id": key, "user_id": "alice", "project_id": 11}
+            for key in (12, 11, 10)
+        ]
+
+        def read_page(*, limit, offset, user_id, project_id, origin_system):
+            assert (user_id, project_id, origin_system) == ("alice", 11, "codexify")
+            return rows[offset : offset + limit]
+
+        mock_db.list_chat_threads.side_effect = read_page
+        url = "/chat/threads?project_id=11&origin_system=codexify&limit=2"
+        denied = test_client.get(url + "&user_id=bob")
+        assert denied.status_code == 403
+        mock_db.list_chat_threads.assert_not_called()
+        for offset in (0, 2, 3):
+            response = test_client.get(f"{url}&offset={offset}")
+            assert response.status_code == 200
+            assert response.json() == {
+                "ok": True,
+                "threads": rows[offset : offset + 2],
+                "offset": offset,
+                "limit": 2,
+                "next_offset": min(offset + 2, len(rows)),
+                "has_more": offset == 0,
+            }
+
+    @pytest.mark.parametrize(
+        "invalid_page",
+        [
+            None,
+            {},
+            {"threads": [], "has_more": True},
+            [None],
+            [{"id": 1, "user_id": "bob", "title": "private"}],
+        ],
+    )
+    def test_unreliable_or_foreign_page_never_exhausts(
+        self, test_client, mock_db, invalid_page
+    ):
+        test_client.app.dependency_overrides[chat_routes.get_request_user_scope] = (
+            lambda: RequestUserScope(
+                user_id="alice", account_id="alice", multi_user_enabled=True
+            )
+        )
+        mock_db.list_chat_threads.return_value = invalid_page
+        response = test_client.get("/chat/threads?offset=10")
+        assert response.status_code == 503
+        assert "private" not in response.text
+        assert {"threads", "has_more", "next_offset"}.isdisjoint(response.json())
 
 
 class TestChatMessagesPost:
