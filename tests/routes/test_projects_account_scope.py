@@ -4,7 +4,8 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from guardian.core.dependencies import RequestUserScope
 from guardian.core.project_ownership import PROJECT_OWNERSHIP_AUTHORITY_CONFLICT
@@ -34,6 +35,110 @@ def _legacy_envelope(description: str, owner_user_id: str) -> str:
         ensure_ascii=False,
         sort_keys=True,
     )
+
+
+@pytest.fixture
+def observation_client(monkeypatch):
+    db = MagicMock()
+    _patch_projects_db(monkeypatch, db)
+    app = FastAPI()
+    app.include_router(projects_routes.api_router)
+    app.include_router(projects_routes.router)
+    app.dependency_overrides[projects_routes.require_api_key] = lambda: "test"
+    app.dependency_overrides[projects_routes.get_request_user_scope] = (
+        lambda: _scope("owner-a")
+    )
+    with TestClient(app) as client:
+        yield client, db
+
+
+@pytest.mark.parametrize("path", ["/api/projects", "/projects"])
+def test_observation_complete_visible_scope_and_independent_lookup(
+    observation_client, path
+):
+    client, db = observation_client
+    db.list_projects.return_value = []
+    empty = client.get(path)
+    assert empty.status_code == 200 and empty.json() == []
+    assert client.patch(f"{path}/9", json={"name": "new"}).status_code == 404
+
+    foreign = {"id": 7, "user_id": "owner-b", "name": "private"}
+    conflict = {
+        "id": 8,
+        "user_id": "owner-a",
+        "name": "hidden",
+        "description": _legacy_envelope("hidden", "owner-b"),
+    }
+    db.list_projects.return_value = [foreign, conflict]
+    visible = client.get(path)
+    assert visible.status_code == 200 and visible.json() == []
+    for key, status in ((7, 403), (8, 409)):
+        denied = client.patch(f"{path}/{key}", json={"name": "new"})
+        assert denied.status_code == status
+        assert "owner-b" not in denied.text
+    db.update_project.assert_not_called()
+    own = {"id": 9, "user_id": "owner-a", "name": "visible"}
+    db.list_projects.return_value = [foreign, conflict, own]
+    assert client.get(path).json() == [own]
+
+
+@pytest.mark.parametrize("path", ["/api/projects", "/projects"])
+@pytest.mark.parametrize("fault", ["storage", "unknown", "page", "malformed"])
+def test_observation_failure_cannot_establish_empty_or_missing(
+    observation_client, path, fault, caplog
+):
+    client, db = observation_client
+    if fault == "storage":
+        db.list_projects.side_effect = RuntimeError("private-storage-detail")
+    else:
+        db.list_projects.return_value = {
+            "unknown": None,
+            "page": {"items": [], "has_more": True},
+            "malformed": [{"id": "?", "user_id": "owner-a"}],
+        }[fault]
+    responses = [
+        client.get(path),
+        client.patch(f"{path}/9", json={"name": "new"}),
+        client.delete(f"{path}/9"),
+    ]
+    assert [r.status_code for r in responses] == [503, 503, 503]
+    assert all("private-storage-detail" not in r.text for r in responses)
+    assert "private-storage-detail" not in caplog.text
+    db.update_project.assert_not_called()
+    db.delete_project.assert_not_called()
+    db.create_project.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", [None, 9, "9", True, 9.5])
+def test_observation_incomplete_or_ambiguous_snapshot_cannot_authorize_write(
+    observation_client, invalid_id
+):
+    client, db = observation_client
+    db.list_projects.return_value = [
+        {"id": 9, "name": "visible", "user_id": "owner-a"},
+        {"id": invalid_id, "name": "private", "user_id": "owner-b"},
+    ]
+    response = client.patch("/api/projects/9", json={"name": "new"})
+    assert response.status_code == 503
+    assert "private" not in response.text
+    db.update_project.assert_not_called()
+
+
+def test_observation_projection_failure_does_not_return_partial_success(
+    observation_client, monkeypatch
+):
+    client, db = observation_client
+    db.list_projects.return_value = [
+        {"id": key, "name": "visible", "user_id": "owner-a"} for key in (1, 2)
+    ]
+    monkeypatch.setattr(
+        projects_routes,
+        "project_row_for_presentation",
+        MagicMock(side_effect=[{"id": 1}, ValueError("private-detail")]),
+    )
+    response = client.get("/api/projects")
+    assert response.status_code == 503
+    assert "private-detail" not in response.text
 
 
 def test_single_user_create_writes_plain_description_without_envelope(

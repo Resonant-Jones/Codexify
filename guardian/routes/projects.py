@@ -171,25 +171,32 @@ def _resolve_project_owner_hint(
     return requested_user_id or account_id
 
 
-def _get_project_record(project_id: int) -> Any | None:
+def _read_project_records() -> dict[int, Any]:
+    """Only a complete, identifiable snapshot can establish a missing Project."""
     try:
-        projects = chatlog_db.list_projects() or []
+        projects = chatlog_db.list_projects()
+        if not isinstance(projects, list):
+            raise ValueError("Expected a complete Project list")
+        records = {}
+        for project in projects:
+            key = (
+                project.get("id")
+                if isinstance(project, dict)
+                else getattr(project, "id", None)
+            )
+            if isinstance(key, str) and key.isdecimal():
+                key = int(key)
+            if type(key) is not int or key <= 0 or key in records:
+                raise ValueError("Invalid or ambiguous Project identity")
+            records[key] = project
+        return records
     except Exception:
-        return None
+        logger.warning("[projects] Project observation unavailable")
+        raise HTTPException(status_code=503, detail="Projects unavailable") from None
 
-    for project in projects:
-        row_id_value = (
-            project.get("id")
-            if isinstance(project, dict)
-            else getattr(project, "id", None)
-        )
-        try:
-            row_id = int(row_id_value)
-        except (TypeError, ValueError):
-            continue
-        if row_id == int(project_id):
-            return project
-    return None
+
+def _get_project_record(project_id: int) -> Any | None:
+    return _read_project_records().get(project_id)
 
 
 def _require_project_account_scope(
@@ -250,11 +257,11 @@ def list_projects(
     """
     Return all projects as a list for compatibility with frontend /api/projects calls.
     """
+    raw_projects = _read_project_records()
     try:
-        raw_projects = chatlog_db.list_projects() or []
         projects = []
         account_id = _request_account_id(request_user_scope)
-        for project in raw_projects:
+        for project in raw_projects.values():
             ownership = classify_project_ownership(project)
             row = project_row_for_presentation(project, ownership)
             if ownership.has_authority_conflict:
@@ -270,11 +277,10 @@ def list_projects(
             ):
                 continue
             projects.append(row)
-        projects = normalize_projects_for_listing(projects)
-    except Exception as exc:
-        logger.warning("[projects] failed to list projects: %s", exc)
-        projects = []
-    return projects
+        return normalize_projects_for_listing(projects)
+    except Exception:
+        logger.warning("[projects] Project listing projection unavailable")
+        raise HTTPException(status_code=503, detail="Projects unavailable") from None
 
 
 @router.post("")
