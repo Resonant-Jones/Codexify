@@ -11,7 +11,7 @@ This guide covers the current backend contract for:
 ## 1) Identity model (what must be present)
 
 1. **Transport authentication.** The route establishes the principal under the configured authentication mode and [credential-purpose rules](../architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md). A session, bearer token or `X-API-Key` is valid only where the route admits that credential for the requested purpose.
-2. **Invocation actor.** The Command Bus requires `actor` and checks `actor.id` and any `actor.delegated_by` claim against the established principal under the applicable delegation rules. Actor fields cannot establish the principal.
+2. **Invocation actor.** The Command Bus requires `actor` and checks `actor.id` against the established principal. If they differ, the delegation check requires `actor.delegated_by` to match that principal. Actor fields cannot establish the principal.
 
 For [in-process dispatch](../architecture/adr/112-trusted-worker-account-bound-dispatch.md#command-bus-orchestration-is-not-http-execution), the caller must supply a verified `auth_subject`. `execute_invoke` checks actor claims against that value without independently authenticating the supplied subject.
 
