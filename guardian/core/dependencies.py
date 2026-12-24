@@ -338,6 +338,10 @@ def _resolve_authenticated_subject(
     authorization: object = None,
     gc_session: object = None,
 ) -> str | None:
+    # Only the remote lane supports this legacy fallback. Local credentials
+    # must be selected once by extract_session_token and verified with storage.
+    if _auth_mode() != "remote":
+        return None
     auth = _coerce_text(authorization)
     token = ""
     if auth.lower().startswith("bearer "):
@@ -455,6 +459,31 @@ def _verified_account_identity(
     return cleaned or None
 
 
+def _local_account_subject(token: str, authorization: str | None) -> str | None:
+    """Return None only for a configured Bearer service key."""
+    if token.isascii() and _valid_local_api_key_candidate(None, _coerce_text(authorization)):
+        return None
+    # Reject ambiguous or noncanonical purpose claims before any store lookup.
+    # Only the signed verifier with a matching live mapping can grant access.
+    if get_unverified_session_token_purpose(token) == ACCOUNT_SESSION_PURPOSE:
+        try:
+            return resolve_account_session_subject(token, require_stored_session=True)
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+    raise HTTPException(status_code=401, detail="Account session required")
+
+
+def _request_session_user_id(
+    token: str | None, authorization: str | None, gc_session: str | None
+) -> str | None:
+    if not token:
+        return None
+    if _auth_mode() == "remote":
+        return resolve_session_user_id(authorization, gc_session)
+    return _local_account_subject(token, authorization)
+
+
 def get_request_user_id(
     request: Request = None,
     x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
@@ -482,9 +511,7 @@ def get_request_user_id(
         return require_preview_principal(request).email
 
     session_token = extract_session_token(authorization, gc_session)
-    session_user_id = (
-        resolve_session_user_id(authorization, gc_session) if session_token else None
-    )
+    session_user_id = _request_session_user_id(session_token, authorization, gc_session)
     if session_user_id:
         return session_user_id
 
@@ -550,9 +577,7 @@ def get_request_user_scope(
         )
 
     session_token = extract_session_token(authorization, gc_session)
-    session_user_id = (
-        resolve_session_user_id(authorization, gc_session) if session_token else None
-    )
+    session_user_id = _request_session_user_id(session_token, authorization, gc_session)
     if session_user_id:
         return RequestUserScope(
             user_id=session_user_id,
@@ -752,6 +777,7 @@ def verify_api_key(
 
     Local mode (default):
     - Accepts static API keys from X-API-Key and Bearer headers.
+    - Account sessions require a signed account purpose and matching live identity.
 
     Remote mode:
     - Rejects static API keys.
@@ -782,10 +808,8 @@ def verify_api_key(
         if mode == "remote":
             if _resolve_remote_account_principal(session_token) is not None:
                 return session_token
-        else:
-            session_user_id = resolve_session_user_id(authorization, gc_session)
-            if session_user_id:
-                return session_token
+        elif _local_account_subject(session_token, authorization) is not None:
+            return session_token
 
     if mode == "remote":
         if x_api_key and x_api_key.strip():
