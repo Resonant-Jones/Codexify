@@ -327,6 +327,23 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     expect(apiSpies.patch).not.toHaveBeenCalled();
   });
 
+  it("purges an open editor when access disappears and does not restore it with the row", () => {
+    const row = { id: "9", name: "Restricted", user_id: "a", updated_at: observedAt };
+    mockSidebarState.projectList = [row];
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+    expect(screen.getByLabelText("Name")).toHaveValue(row.name);
+    mockSidebarState.projectList = [];
+    rerender(<SidebarRoot {...props} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    mockSidebarState.projectList = [row];
+    rerender(<SidebarRoot {...props} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(apiSpies.patch).not.toHaveBeenCalled();
+  });
+
   it("preserves the reviewed rename base through a concurrent refresh", async () => {
     mockSidebarState.projectList = [{ id: "9", name: "Original", user_id: "a", updated_at: observedAt }];
     const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };

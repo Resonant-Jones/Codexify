@@ -1,5 +1,5 @@
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import api from "@/lib/api";
 import useProjectsCache from "../useProjectsCache";
@@ -378,6 +378,164 @@ describe("Project observation evidence", () => {
     await act(() => result.current.refreshProjectsFromServer());
     expect(result.current.accountId).toBe("account-a");
     expect(result.current.projectList).toEqual(prior.projectList);
+  });
+
+  describe("bounded authorized recovery", () => {
+    const old = { ...row, updated_at: "2026-01-01T09:00:00.123955Z" };
+    const latest = { ...row, name: "Renamed", updated_at: "2026-01-01T09:00:00.123956Z" };
+    let online: boolean, hidden: boolean;
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      get.mockResolvedValue({ data: [old] });
+      online = true;
+      hidden = false;
+      vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
+      vi.spyOn(document, "visibilityState", "get").mockImplementation(() => hidden ? "hidden" : "visible");
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("recovers on a tick without a hint, stops on disable, and cleans up", async () => {
+      const { result, rerender, unmount } = renderHook(
+        (enabled) => useProjectsCache({ enabled }), { initialProps: true }
+      );
+      await advance(4999);
+      expect(get).toHaveBeenCalledTimes(1);
+      get.mockResolvedValue({ data: [latest] });
+      await advance(1);
+      expect(result.current.projectList[0].name).toBe(latest.name);
+      expect(get).toHaveBeenCalledTimes(2);
+      rerender(false);
+      await advance(11000);
+      expect(get).toHaveBeenCalledTimes(2);
+      rerender(true);
+      await advance(1);
+      expect(get).toHaveBeenCalledTimes(3);
+      unmount();
+      await advance(10000);
+      window.dispatchEvent(new Event("online"));
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("coalesces restored visibility and connectivity and ignores stale hints", async () => {
+      hidden = true;
+      const { result } = renderHook(() => useProjectsCache());
+      await advance(10000);
+      expect(get).not.toHaveBeenCalled();
+      hidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("online"));
+      });
+      const stamp = result.current.lastSuccessfulAt;
+      expect(get).toHaveBeenCalledTimes(1);
+      online = false;
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      await advance(10000);
+      expect(result.current).toMatchObject({ projectsStale: true, lastSuccessfulAt: stamp });
+      expect(get).toHaveBeenCalledTimes(1);
+      online = true;
+      await act(async () => {
+        for (const hint of ["online", "online", "offline", "online", "focus"]) {
+          window.dispatchEvent(new Event(hint));
+        }
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(result.current.projectsStale).toBe(false);
+      hidden = true;
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      await advance(10000);
+      expect(get).toHaveBeenCalledTimes(2);
+      hidden = false; // restored hint lost
+      await advance(5000);
+      expect(get).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps the five-second cadence after a restored read spans a scheduled tick", async () => {
+      const { result } = renderHook(() => useProjectsCache());
+      await advance(3000);
+      online = false;
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      await advance(200);
+      let committed = false;
+      get.mockImplementation(() => {
+        const observed = committed ? latest : old;
+        return new Promise(resolve => window.setTimeout(() => resolve({ data: [observed] }), 1900));
+      });
+      online = true;
+      act(() => { window.dispatchEvent(new Event("online")); }); // t=3.2, starts R0
+      await advance(100);
+      committed = true; // t=3.3
+      await advance(1800); // t=5.1, R0 still outstanding at the original t=5 tick
+      expect(result.current.projectList[0].name).toBe(old.name);
+      await advance(5000); // t=10.1, R1 is due after the second 1.9 s read
+      expect(result.current.projectList[0].name).toBe(latest.name);
+      expect(get).toHaveBeenCalledTimes(3);
+    });
+
+    it("never reports a missing, regressed or contradictory revision as fresh", async () => {
+      get.mockResolvedValue({ data: [latest] });
+      const { result } = renderHook(() => useProjectsCache());
+      await advance(1);
+      const stamp = result.current.lastSuccessfulAt;
+      for (const invalid of [old, row, { ...old, updated_at: latest.updated_at },
+        { ...old, updated_at: "2026-01-01T10:00:00.123956+01:00" }]) {
+        get.mockResolvedValueOnce({ data: [invalid] });
+        await advance(5000);
+        expect(result.current).toMatchObject({
+          projectList: [expect.objectContaining({ name: latest.name })],
+          projectsStale: true, projectsError: "invalid", lastSuccessfulAt: stamp,
+        });
+      }
+      get.mockResolvedValueOnce({ data: [] });
+      await advance(5000);
+      expect(result.current).toMatchObject({ projectsStale: false, projectList: [], projectsError: null });
+    });
+
+    it("expires a stalled read and rejects late success after denial", async () => {
+      const { result } = renderHook(() => useProjectsCache());
+      await advance(1);
+      const stamp = result.current.lastSuccessfulAt;
+      let release!: (response: unknown) => void;
+      get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      await advance(5000);
+      const signal = get.mock.calls.at(-1)?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      await advance(4500);
+      expect(signal?.aborted).toBe(true);
+      expect(result.current).toMatchObject({ projectsStale: true, lastSuccessfulAt: stamp });
+      get.mockRejectedValueOnce({ response: { status: 403 } });
+      await advance(500);
+      expect(result.current.projectList).toEqual([]);
+      await act(async () => release({ data: [latest] }));
+      expect(result.current.lastSuccessfulAt).toBeNull();
+      await advance(5000);
+      expect(result.current.projectList[0].name).toBe(old.name);
+    });
+
+    it("keeps a post-write read ahead of an older tick and clears timers on logout", async () => {
+      const { result, rerender } = renderHook(() => useProjectsCache());
+      await advance(1);
+      let release!: (response: unknown) => void;
+      get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      await advance(5000);
+      get.mockResolvedValueOnce({ data: [latest] });
+      await act(() => result.current.refreshProjectsFromServer());
+      await act(async () => release({ data: [] }));
+      expect(result.current.projectList[0].name).toBe(latest.name);
+      authTestState.auth = { ...authTestState.auth, ready: false };
+      rerender();
+      await advance(10000);
+      expect(result.current.lastSuccessfulAt).toBeNull();
+      expect(get).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("shows absence only for a successful current empty observation", async () => {

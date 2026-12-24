@@ -262,6 +262,18 @@ export default function SidebarRoot({
     projectsStale,
   } = projectCache ?? ownedProjectCache;
 
+  // A refreshed revision never rebases a draft. Losing the row or the session
+  // immediately hides the editor and discards it before access can return.
+  const renameVisible = projectToRename !== null
+    && renameSession.current === getAuthState()
+    && projectList.some(project => String(project.id) === String(projectToRename.id));
+  React.useEffect(() => {
+    if (projectToRename && !renameVisible) {
+      setProjectToRename(null);
+      setProjectModalError(null);
+    }
+  }, [projectToRename, renameVisible]);
+
   const {
     displayThreads,
     scopeLabel: hookScopeLabel,
@@ -789,8 +801,8 @@ export default function SidebarRoot({
       </div>
 
       <ProjectFormModal
-        open={showProjectModal || projectToRename !== null}
-        initialName={projectToRename?.name}
+        open={showProjectModal || renameVisible}
+        initialName={renameVisible ? projectToRename?.name : undefined}
         onClose={() => {
           if (savingProject) return;
           setShowProjectModal(false);

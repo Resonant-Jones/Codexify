@@ -29,6 +29,8 @@ export type UseProjectsCacheResult = {
   lastSuccessfulAt: number | null;
 };
 
+const REFRESH_INTERVAL_MS = 5000;
+const BACKGROUND_READ_TIMEOUT_MS = 3500;
 const STORAGE_KEY = "cfy.projectsCache";
 const EMPTY_PROJECT_LIST: Project[] = [];
 
@@ -65,6 +67,26 @@ function isProjectTimestamp(value: unknown): boolean {
   // Date.parse silently carries an impossible day into the next month.
   const day = value.slice(0, 10);
   return !day.startsWith("0000") && new Date(day).toISOString().slice(0, 10) === day;
+}
+
+// Date.parse drops microseconds. Compare the remaining digits at equal UTC milliseconds.
+function conflictsWithSnapshot(previous: Project[], next: Project[]): boolean {
+  const known = new Map(previous.map(project => [String(project.id), project]));
+  const revision = (project: Project) => (project as Project & { updated_at?: string }).updated_at;
+  const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(6, "0");
+  return next.some(project => {
+    const before = known.get(String(project.id));
+    if (!before) return false;
+    const base = revision(before);
+    if (!base || !isProjectTimestamp(base)) return false;
+    const observed = revision(project);
+    if (!observed) return true;
+    const delta = Date.parse(observed) - Date.parse(base);
+    if (delta !== 0) return delta < 0;
+    const left = fraction(observed);
+    const right = fraction(base);
+    return left < right || (left === right && project.name !== before.name);
+  });
 }
 
 // 03A returns a bare list. Only the known complete legacy envelope is equivalent.
@@ -212,10 +234,10 @@ export function useProjectsCache({
     [isCurrent, sessionScope]
   );
 
-  const refreshProjectsFromServer = useCallback(async () => {
+  const readProjects = useCallback(async (signal?: AbortSignal) => {
     if (!isCurrent()) return;
     const generation = ++requestGenerationRef.current;
-    const stillCurrent = () => generation === requestGenerationRef.current && isCurrent();
+    const stillCurrent = () => !signal?.aborted && generation === requestGenerationRef.current && isCurrent();
     const failed = (error: "invalid" | "unavailable", denied = false) => {
       if (!stillCurrent()) return;
       setSnapshot((previous) => {
@@ -225,13 +247,21 @@ export function useProjectsCache({
       });
     };
     try {
-      const response = await api.get("/api/projects");
+      const response = signal
+        ? await api.get("/api/projects", { signal })
+        : await api.get("/api/projects");
       if (!stillCurrent()) return;
       if (response?.status === 401 || response?.status === 403) return failed("unavailable", true);
       const observation = normalizeProjectsResponse(response);
       if (!observation) return failed("invalid");
-      setSnapshot({
-        sessionScope, ...observation, lastSuccessfulAt: Date.now(), error: null, stale: false,
+      const lastSuccessfulAt = Date.now();
+      setSnapshot(previous => {
+        const known = previous.sessionScope === sessionScope ? previous.projectList : EMPTY_PROJECT_LIST;
+        if (conflictsWithSnapshot(known, observation.projectList)) {
+          return { ...previous, error: "invalid", stale: true };
+        }
+        const projectList = equalProjectLists(known, observation.projectList) ? known : observation.projectList;
+        return { sessionScope, ...observation, projectList, lastSuccessfulAt, error: null, stale: false };
       });
     } catch (error) {
       const status = isRecord(error) && isRecord(error.response) ? error.response.status : null;
@@ -239,16 +269,75 @@ export function useProjectsCache({
     }
   }, [isCurrent, sessionScope]);
 
+  const refreshProjectsFromServer = useCallback(() => readProjects(), [readProjects]);
+
   useEffect(() => {
     setSnapshot(emptySnapshot(sessionScope));
     if (!canLoadProjects) return;
     activeSession.current = session;
-    void refreshProjectsFromServer();
+    const foreground = () => document.visibilityState !== "hidden" && navigator.onLine !== false;
+    let ready = foreground();
+    let pending: AbortController | null = null;
+    let deadline: number | undefined;
+    const cancel = () => {
+      window.clearTimeout(deadline);
+      pending?.abort();
+      pending = null;
+    };
+    const stale = () => {
+      requestGenerationRef.current += 1;
+      setSnapshot(current => current.lastSuccessfulAt === null ? current : { ...current, stale: true });
+    };
+    const recover = () => {
+      if (pending || !isCurrent()) return;
+      const controller = new AbortController();
+      pending = controller;
+      void readProjects(controller.signal).finally(() => {
+        if (controller === pending) {
+          window.clearTimeout(deadline);
+          pending = null;
+        }
+      });
+      const generation = requestGenerationRef.current;
+      deadline = window.setTimeout(() => {
+        cancel();
+        if (isCurrent() && generation === requestGenerationRef.current) stale();
+      }, BACKGROUND_READ_TIMEOUT_MS);
+    };
+    // Hints carry no data. Check actual state, including on ticks after a missed hint.
+    const reconcile = (tick: boolean) => {
+      const next = foreground();
+      const changed = next !== ready;
+      ready = next;
+      if (!ready && changed) {
+        cancel();
+        stale();
+      }
+      if (ready && changed && !tick) {
+        // A restored read can span the former tick. Keep the next start within
+        // five seconds of this read even if the Project changes mid-request.
+        window.clearInterval(interval);
+        interval = window.setInterval(poll, REFRESH_INTERVAL_MS);
+      }
+      if (ready && (changed || tick)) recover();
+    };
+    const hint = () => reconcile(false);
+    if (ready) void refreshProjectsFromServer();
+    const poll = () => reconcile(true);
+    let interval = window.setInterval(poll, REFRESH_INTERVAL_MS);
+    document.addEventListener("visibilitychange", hint);
+    window.addEventListener("online", hint);
+    window.addEventListener("offline", hint);
     return () => {
       activeSession.current = null;
       requestGenerationRef.current += 1;
+      cancel();
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", hint);
+      window.removeEventListener("online", hint);
+      window.removeEventListener("offline", hint);
     };
-  }, [canLoadProjects, refreshProjectsFromServer, session, sessionScope]);
+  }, [canLoadProjects, isCurrent, readProjects, refreshProjectsFromServer, session, sessionScope]);
 
   const looseCount = useMemo(
     () => (threadsForLooseCount || []).filter((t) => !t.projectId).length,
