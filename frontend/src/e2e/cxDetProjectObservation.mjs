@@ -84,8 +84,8 @@ async function client(key) {
   const user = { page, key, context };
   clients.push(user);
   await page.addInitScript(token => {
-    sessionStorage.setItem("guardian.auth.token", token);
-    localStorage.setItem("cfy.sidebarTab", "projects");
+    globalThis.sessionStorage.setItem("guardian.auth.token", token);
+    globalThis.localStorage.setItem("cfy.sidebarTab", "projects");
   }, tokens[key]);
   page.on("pageerror", e => errors.push(e.name + " " + e.message.slice(0, 175)));
   await context.route("**/*", async route => {
@@ -143,8 +143,8 @@ async function client(key) {
     await route.fulfill({ response });
   });
   await page.goto(origin + "/observe", { timeout: 45000 });
-  await page.waitForFunction(() => window.observed?.stamp, null, { timeout: 30000 });
-  assert(await page.evaluate(() => document.visibilityState === "visible" && navigator.onLine));
+  await page.waitForFunction(() => globalThis.window.observed?.stamp, null, { timeout: 30000 });
+  assert(await page.evaluate(() => globalThis.document.visibilityState === "visible" && globalThis.navigator.onLine));
   return user;
 }
 
@@ -152,13 +152,13 @@ async function observed(user, row, start, limit = 8000) {
   const expected = scope(row);
   const page = user.page;
   await page.waitForFunction(expected => {
-    const view = window.observed;
-    const names = [...document.querySelectorAll(".project-tile__label")];
+    const view = globalThis.window.observed;
+    const names = [...globalThis.document.querySelectorAll(".project-tile__label")];
     return view?.auth === "authenticated" && !view.stale && view.account === expected.owner &&
       view.rows.length === 1 && Object.entries(expected).every(([k, v]) => view.rows[0][k] === v) &&
       names.length === 1 && names[0].textContent === expected.name && names[0].offsetWidth > 0;
   }, expected, { timeout: Math.max(1, limit - (now() - start)) });
-  const view = await page.evaluate(() => window.observed);
+  const view = await page.evaluate(() => globalThis.window.observed);
   const dom = await page.locator(".project-tile__label").allTextContents();
   const elapsed = now() - start;
   log("cache and DOM", user.key, view, dom, { elapsed, limit });
@@ -246,22 +246,22 @@ async function exercise() {
   ]);
   assert.equal(delayed?.rows[0].revision, first.row.revision);
   await a2.context.setOffline(true);
-  await a2.page.waitForFunction(() => !navigator.onLine && window.observed.stale);
-  const offline = await a2.page.evaluate(() => window.observed);
+  await a2.page.waitForFunction(() => !globalThis.navigator.onLine && globalThis.window.observed.stale);
+  const offline = await a2.page.evaluate(() => globalThis.window.observed);
   const second = await rename(a1, first.row, R2, true);
   assert.deepEqual(second.privateRow, b0);
-  assert.deepEqual(await a2.page.evaluate(() => window.observed), offline);
+  assert.deepEqual(await a2.page.evaluate(() => globalThis.window.observed), offline);
   assert.deepEqual(offline.rows, [scope(first.row)]);
   const reconnect = now();
   await a2.context.setOffline(false);
   await a2.page.evaluate(() => {
-    for (const name of ["online", "online", "offline", "online"]) window.dispatchEvent(new Event(name));
-    document.dispatchEvent(new Event("visibilitychange"));
+    for (const name of ["online", "online", "offline", "online"]) globalThis.window.dispatchEvent(new globalThis.Event(name));
+    globalThis.document.dispatchEvent(new globalThis.Event("visibilitychange"));
   });
   await observed(a2, second.row, reconnect);
   release();
-  await a2.page.waitForFunction(() => !window.observed.stale);
-  const until = await a1.page.evaluate(() => window.fuse());
+  await a2.page.waitForFunction(() => !globalThis.window.observed.stale);
+  const until = await a1.page.evaluate(() => globalThis.window.fuse());
   assert(until <= 30000);
   log("lost PATCH response, outage fuse ms remaining", until);
   const enabledBy = now() + until;
@@ -277,11 +277,11 @@ async function exercise() {
   await edit(a2, R2, "Unsubmitted draft");
   const revoke = now();
   assert.equal(await receive("revoke"), true);
-  await a2.page.waitForFunction(() => !window.observed.rows.length &&
-    !window.observed.stamp && !document.querySelector(".project-tile__label, [role=dialog]") &&
-    !document.body.textContent.includes("Copper"), null, { timeout: 8000 });
+  await a2.page.waitForFunction(() => !globalThis.window.observed.rows.length &&
+    !globalThis.window.observed.stamp && !globalThis.document.querySelector(".project-tile__label, [role=dialog]") &&
+    !globalThis.document.body.textContent.includes("Copper"), null, { timeout: 8000 });
   const elapsed = now() - revoke;
-  log("revoked A2 cache, DOM and preview purged", elapsed, await a2.page.evaluate(() => window.observed));
+  log("revoked A2 cache, DOM and preview purged", elapsed, await a2.page.evaluate(() => globalThis.window.observed));
   assert(elapsed <= 8000 && traffic.some(e => e.who === "A2" && [401, 403].includes(e.status)));
   a2.key = "B2";
   const change = now();
@@ -302,7 +302,7 @@ try {
 } catch (err) {
   log("failures", errors, "requests", traffic.length);
   for (const { key, page } of clients) {
-    log(key, await page.evaluate(() => [window.observed, document.body.innerText.slice(0, 300)]).catch(() => null));
+    log(key, await page.evaluate(() => [globalThis.window.observed, globalThis.document.body.innerText.slice(0, 300)]).catch(() => null));
   }
   throw err;
 } finally {
