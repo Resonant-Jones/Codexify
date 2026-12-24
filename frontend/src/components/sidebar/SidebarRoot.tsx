@@ -257,6 +257,9 @@ export default function SidebarRoot({
     projectList,
     setProjectList,
     refreshProjectsFromServer,
+    loadedForCurrentAuth,
+    projectsError,
+    projectsStale,
   } = projectCache ?? ownedProjectCache;
 
   const {
@@ -732,6 +735,13 @@ export default function SidebarRoot({
                   System Docs stay in Settings &gt; Data.
                 </p>
               </div>
+            ) : null}
+            {projectsStale || projectsError || (loadedForCurrentAuth && !projectList.length) ? (
+              <p role="status" className="text-xs" style={{ color: "var(--muted)" }}>
+                {projectsStale
+                  ? "Projects may be out of date."
+                  : projectsError ? "Projects unavailable." : "No projects."}
+              </p>
             ) : null}
             <ProjectList
               scrollRef={scrollRef}
