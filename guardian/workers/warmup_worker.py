@@ -297,7 +297,16 @@ def _log_startup_warmup_failure(task: WarmupTask, detail: str) -> None:
     )
 
 
-def _warm_model(task: WarmupTask, model: str) -> bool:
+def _publish_refusal(task: WarmupTask) -> None:
+    _safe_publish(
+        task.task_id,
+        "task.failed",
+        {"type": task.type, "origin": task.origin, "error": "inference_disabled"},
+    )
+
+
+def _warm_model(task: WarmupTask, model: str) -> bool | None:
+    """Return None on policy refusal so the caller stops the entire task."""
     if _is_embedding_model(model):
         logger.info(
             "[warmup] skipping embedding-only model=%s task=%s",
@@ -320,6 +329,9 @@ def _warm_model(task: WarmupTask, model: str) -> bool:
             )
             clear_cancelled(task.task_id)
             return False
+        # Readiness, a prior model or a retry delay may precede this attempt.
+        if not get_settings().generation_warmup_allowed:
+            return None
         try:
             call_local(
                 [{"role": "user", "content": "."}],
@@ -357,6 +369,10 @@ def _run_task(
     health_base: str,
     endpoints: list[str],
 ) -> None:
+    # Recovered work may predate the policy. Never trust task origin for admission.
+    if not get_settings().generation_warmup_allowed:
+        _publish_refusal(task)
+        return
     startup_best_effort = _is_startup_warmup(task)
     _safe_publish(
         task.task_id,
@@ -398,7 +414,11 @@ def _run_task(
     all_ok = True
     failed_models: list[str] = []
     for model in models:
-        if not _warm_model(task, model.strip()):
+        result = _warm_model(task, model.strip())
+        if result is None:
+            _publish_refusal(task)
+            return
+        if not result:
             all_ok = False
             if startup_best_effort:
                 failed_models.append(model.strip())

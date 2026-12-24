@@ -3,6 +3,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -80,6 +81,18 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
+
+    CODEXIFY_INFERENCE_ZERO_PROFILE: Literal["off", "IZ-A", "IZ-B"] = Field(
+        default="off",
+        description=(
+            "Inference policy for participating capabilities. Both IZ profiles "
+            "forbid generative warmup. Selection alone does not prove coverage."
+        ),
+    )
+
+    @property
+    def generation_warmup_allowed(self) -> bool:
+        return self.CODEXIFY_INFERENCE_ZERO_PROFILE == "off"
 
     LLM_PROVIDER: str = Field(
         default="local",

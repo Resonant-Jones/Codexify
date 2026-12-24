@@ -317,3 +317,45 @@ def test_startup_chatgpt_import_sweep_uses_default_cap(monkeypatch) -> None:
 
     assert captured["user_id"] == "single-user"
     assert captured["limit"] == 128
+
+
+@pytest.mark.parametrize("profile", ["off", "IZ-A", "IZ-B"])
+@pytest.mark.parametrize("skip_seeding", ["0", "1"])
+def test_inference_zero_admission_before_startup_warmup(
+    monkeypatch, profile, skip_seeding
+):
+    from guardian.core.config import Settings
+
+    monkeypatch.setenv("CODEXIFY_SKIP_STARTUP_SEEDING", skip_seeding)
+    monkeypatch.setenv("CODEXIFY_INFERENCE_ZERO_PROFILE", profile)
+    selected = Settings(_env_file=None).CODEXIFY_INFERENCE_ZERO_PROFILE
+    with _loaded_guardian_api(monkeypatch) as api:
+        monkeypatch.setattr(api.get_settings(), "CODEXIFY_INFERENCE_ZERO_PROFILE", selected)
+        monkeypatch.setattr(api, "ensure_system_dirs", lambda: None)
+        monkeypatch.setattr(api, "get_vector_store", lambda: None)
+        monkeypatch.setattr(
+            "guardian.runtime.ingest.seed_pipeline.seed_global_system_docs",
+            lambda *_a, **_kw: {},
+        )
+        monkeypatch.setattr(api, "_schedule_chatgpt_import_startup_sweep", lambda _: None)
+        monkeypatch.setattr(api, "_run_builtin_help_startup_ingest", lambda *_a: None)
+        tasks = []
+        events = []
+        monkeypatch.setattr(api, "enqueue", lambda task, lane: tasks.append((task, lane)))
+        monkeypatch.setattr(api.task_events, "publish", lambda *args: events.append(args))
+        for _ in range(2):
+            with TestClient(api.app):
+                assert api.app.state.supported_profile["valid"] is True
+        if profile == "off":
+            assert len(tasks) == 2
+            assert tasks[0][0].task_id != tasks[1][0].task_id
+            for task, lane in tasks:
+                assert task.models == [_LOCAL_CHAT_ROUTE]
+                assert task.origin == "startup" and lane == "codexify:queue:system"
+            assert events == [
+                (task.task_id, "task.created", {"type": "warmup", "origin": "startup"})
+                for task, _ in tasks
+            ]
+        else:
+            assert tasks == []
+            assert events == []

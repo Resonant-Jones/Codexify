@@ -812,7 +812,9 @@ async def _app_lifespan_body(app: FastAPI):
                 continue
             seen.add(norm)
             models.append(candidate)
-        if models:
+        if models and not settings.generation_warmup_allowed:
+            logger.info("[startup] generative warmup disabled by inference policy")
+        elif models:
             task = WarmupTask(models=list(dict.fromkeys(models)), origin="startup")
             enqueue(task, "codexify:queue:system")
             try:
