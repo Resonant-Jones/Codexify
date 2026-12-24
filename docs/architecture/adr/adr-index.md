@@ -52,6 +52,13 @@ bind this decision to GOV-02 Revision 2 at
 `c2afb38f36963a052556a826e2e90f4dc2793fc2`. Stage 0 requires independent
 mainline verification before the first Stage 1 implementation Task Spec.
 
+[CX-RECALL-GOV-03](../decisions/recall-native-only-sequencing-exception.md),
+ratified on 2026-12-23, establishes a limited sequencing exception for RES-46
+native-only qualification. It preserves the substantive authority and permission
+rules of ADR-005, ADR-016, ADR-081, ADR-084 and ADR-112, the comprehensive
+Stage 1 acceptance requirements and the mandatory imported-history and
+Temporal Recollection Preview gates.
+
 ## Reading Order
 
 1. [[001-Queue-Based-Completion-Acceptance-Model|ADR-001 Queue-Based Completion Acceptance Model]]

@@ -1231,6 +1231,12 @@ This is asserted by test, not assumed. The authorization gates are proven
 independently of that availability failure, so the two concerns cannot mask
 each other.
 
+The [CX-RECALL-GOV-03](decisions/recall-native-only-sequencing-exception.md) native-only sequencing exception permits separately authorized
+qualification of the ordinary-chat binding. Advertisement remains inactive
+until that binding is implemented and qualified. Imported and unproven
+evidence remains excluded. Native-only qualification cannot establish
+imported-history eligibility, source-opening authority or serving approval.
+
 ## 12. Evidence handling in the model context
 
 Each returned record is rendered as a delimited inert block, built
@@ -1584,9 +1590,10 @@ mainline classification work from remaining custody and runtime limitations:
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
 | #5 — 500-thread coverage truncation | **Native reader candidate:** bounded pages and separate cumulative thread and candidate budgets replace the silent caps, with PostgreSQL qualification recorded in the [receipt](proofs/recall-native-reader-coverage.md). Independent acceptance remains outstanding; this does not qualify broader Stage 1. |
 
-Remaining work includes independent evaluation of the native-reader receipt and
-#2 ordinary-chat advertisement, plus separately authorized shared-worker and
-imported-history use. The Stage 1B proof
+The table records the earlier review. RES-43 subsequently qualified the native
+reader and PR #1169 integrated the reader and worker. RES-45 human acceptance
+remains pending. Finding #2 remains open and subject to the sequencing and
+authorization requirements in §11.3. Imported-history use remains separate. The Stage 1B proof
 exercises canonical reads directly on disposable PostgreSQL, without
 qualifying the route or shared worker. Unsupported producers remain unproven,
 and proof-preserving cross-installation restore needs its own authorization.

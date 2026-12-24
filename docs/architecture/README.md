@@ -49,8 +49,16 @@ is supporting research. The repository contracts govern.
 Stage 0 includes this ratification and independently verified mainline
 integration. Mainline verification is a prerequisite to issuing the first
 Stage 1 implementation Task Spec. Each runtime stage requires a separately
-authorized Task Spec and its own evidence receipt. All runtime proof
-obligations are open.
+authorized Task Spec and its own evidence receipt. Comprehensive runtime
+qualification remains open.
+
+**Native-only qualification exception.** The separately ratified
+[CX-RECALL-GOV-03](decisions/recall-native-only-sequencing-exception.md) decision permits RES-46 native-only ordinary-chat qualification
+after explicit acceptance of the native reader and trusted shared-worker
+prerequisites, while imported retrospective qualification remains open.
+This exception does not complete Stage 1, authorize serving, change
+imported-history eligibility or permit progression beyond RES-46. The
+original stage table and comprehensive acceptance obligations remain in force.
 
 | Stage | Required evidence before claiming the capability |
 | --- | --- |
