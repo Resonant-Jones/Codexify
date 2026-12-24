@@ -61,6 +61,11 @@ def build_native_command_specs() -> list[CommandSpec]:
 
 def private_history_command_spec() -> CommandSpec:
     """Private binding of the canonical Recall operation; never advertised."""
+    from guardian.core.account_history_recall import (
+        MAX_DATE_BOUND_CHARACTERS,
+        MAX_QUERY_CHARACTERS,
+        MAX_RETURNED_MATCHES,
+    )
     from guardian.tools.chat_exposure import HISTORY_SEARCH_COMMAND_ID
 
     return CommandSpec(
@@ -79,7 +84,18 @@ def private_history_command_spec() -> CommandSpec:
             "body": {
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string"},
+                    "q": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_QUERY_CHARACTERS,
+                    },
+                    "start": {"type": "string", "maxLength": MAX_DATE_BOUND_CHARACTERS},
+                    "end": {"type": "string", "maxLength": MAX_DATE_BOUND_CHARACTERS},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_RETURNED_MATCHES,
+                    },
                     "scope": {
                         "type": "object",
                         "properties": {"project_id": {"type": "integer", "minimum": 1}},

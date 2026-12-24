@@ -1,4 +1,4 @@
-"""Private trusted-worker binding. No route, queue flag, or model exposure.
+"""Private trusted-worker binding. No public route or queue-supplied authority.
 
 The caller supplies infrastructure, never account authority. Every use resolves
 original custody and current policy. Completed reads live only in CommandRun;
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -46,6 +46,55 @@ def refuse():
     raise ChatAccountCustodyUnavailable("private_recall_unavailable")
 
 
+def bounded_search(grant: reader.HistoryRecallGrant, raw: Mapping) -> dict:
+    """Canonical effective arguments for both the frozen decision and the read.
+
+    Parse the reader's UTC calendar-day semantics *before* intersection. In
+    particular a date-only upper bound includes that entire day. Do not allow
+    null, blank, unzoned or malformed values to become absent restrictions.
+    """
+    if not isinstance(raw, Mapping) or set(raw) - {"q", "start", "end", "limit"}:
+        refuse()
+    query = raw.get("q")
+    if not isinstance(query, str) or len(query) > reader.MAX_QUERY_CHARACTERS:
+        refuse()
+    query = reader.bound_history_recall_query(
+        grant, reader.normalize_recall_query(query)
+    )
+    limit = reader.normalize_recall_limit(raw.get("limit", reader.MAX_RETURNED_MATCHES))
+
+    def instant(key):
+        if key not in raw:
+            return None
+        value = raw[key]
+        if not isinstance(value, str) or len(value) > reader.MAX_DATE_BOUND_CHARACTERS:
+            refuse()
+        parsed = reader.parse_recall_bound(value, is_end=key == "end")
+        if parsed is None:
+            refuse()
+        return parsed.isoformat()
+
+    start, end = reader.bound_history_recall_window(
+        grant, window_start=instant("start"), window_end=instant("end")
+    )
+    if (
+        start
+        and end
+        and reader.parse_recall_bound(start, is_end=False)
+        > reader.parse_recall_bound(end, is_end=True)
+    ):
+        refuse()
+    effective = {"q": query}
+    if start:
+        effective["start"] = start
+    if end:
+        effective["end"] = end
+    # Preserve the existing q-only private checkpoint for the default limit.
+    if limit != reader.MAX_RETURNED_MATCHES:
+        effective["limit"] = limit
+    return effective
+
+
 class _AdmissionAuthority:
     """Borrow one canonical transaction for the existing authority resolvers.
 
@@ -80,12 +129,14 @@ class PrivateHistoryRead:
     task: Any
     sessions: Callable
 
-    def authorize(self, arguments, *, checkpoint=True):
+    @contextmanager
+    def _authority(self):
         if require_accepted_work_budget() is None:
             refuse()
         if isinstance(self.db, _AdmissionAuthority):
             # _admit already owns this transaction and the exact source locks.
-            return self._authorize_locked(arguments, checkpoint=checkpoint)
+            yield self
+            return
         try:
             with (
                 postgres_assistant_retry_cutoff(time.monotonic() + 5.0),
@@ -95,15 +146,32 @@ class PrivateHistoryRead:
                     refuse()
                 session.execute(text("SET LOCAL lock_timeout = '500ms'"))
                 session.execute(text("SET LOCAL statement_timeout = '2s'"))
-                return replace(self, db=_AdmissionAuthority(session))._authorize_locked(
-                    arguments, checkpoint=checkpoint
-                )
+                yield replace(self, db=_AdmissionAuthority(session))
         except ChatAccountCustodyUnavailable:
             raise
-        except Exception:  # noqa: BLE001 - unavailable authority never permits retrieval
+        except Exception:  # noqa: BLE001 - deny unavailable authority
             raise ChatAccountCustodyUnavailable("private_recall_unavailable") from None
 
-    def _authorize_locked(self, arguments, *, checkpoint):
+    def advertisement_grant(self):
+        """Verify accepted work and the dedicated reader before exposing Search."""
+        with self._authority() as locked:
+            identity, grant = locked._live_grant()
+            attempt = (
+                locked.db.session.query(ChatCompletionAttempt)
+                .filter_by(request_id=identity.request_id)
+                .one()
+            )
+            if (
+                attempt.recall_admitted_at is not None
+                or attempt.tool_command_id not in (None, HISTORY_SEARCH_COMMAND_ID)
+            ):
+                refuse()
+        with self._session() as session:
+            self._readonly(session)
+        require_accepted_work_budget()
+        return grant
+
+    def _live_grant(self):
         identity = resolve_accepted_chat_work_identity(self.db, self.task)
         # Keep the verified row stable through the existing grant interpreter.
         # Both reads share this transaction. No lock spans historical retrieval.
@@ -134,27 +202,33 @@ class PrivateHistoryRead:
             project_id=identity.current_project_id,
         ):
             refuse()
-        if arguments.path_params or arguments.query or arguments.headers:
-            refuse()
-        if (
-            not isinstance(arguments.body, dict)
-            or set(arguments.body) != {"q", "scope"}
-            or arguments.body["scope"] != {"project_id": identity.current_project_id}
-        ):
-            refuse()
-        query = reader.bound_history_recall_query(
-            grant, reader.normalize_recall_query(arguments.body["q"])
-        )
-        if checkpoint:
-            resolve_accepted_chat_account(
-                self.db,
-                self.task,
-                command_id=HISTORY_SEARCH_COMMAND_ID,
-                args_hash=compute_args_hash(
-                    arguments.model_dump(mode="json", exclude_none=False)
-                ),
-            )
-        return identity, grant, query
+        return identity, grant
+
+    def authorize(self, arguments, *, checkpoint=True):
+        with self._authority() as locked:
+            identity, grant = locked._live_grant()
+            if arguments.path_params or arguments.query or arguments.headers:
+                refuse()
+            if not isinstance(arguments.body, dict):
+                refuse()
+            raw = dict(arguments.body)
+            scope = raw.pop("scope", None)
+            if (
+                scope != {"project_id": identity.current_project_id}
+                or type(scope["project_id"]) is not int
+            ):
+                refuse()
+            effective = bounded_search(grant, raw)
+            if checkpoint:
+                resolve_accepted_chat_account(
+                    locked.db,
+                    locked.task,
+                    command_id=HISTORY_SEARCH_COMMAND_ID,
+                    args_hash=compute_args_hash(
+                        arguments.model_dump(mode="json", exclude_none=False)
+                    ),
+                )
+            return identity, grant, effective
 
     def _session(self):
         return self.sessions()
@@ -175,12 +249,15 @@ class PrivateHistoryRead:
             refuse()
         # Infrastructure must use a separate role with no write privileges,
         # rather than merely setting a serving owner's transaction read-only.
-        ok = session.execute(
-            text("""
+        ok = session.execute(text("""
             SELECT NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb
                 AND NOT rolbypassrls
                 AND current_setting('transaction_read_only')='on'
                 AND current_setting('transaction_isolation')='read committed'
+                AND has_table_privilege(current_user, 'public.projects', 'SELECT')
+                AND has_table_privilege(current_user, 'public.chat_threads', 'SELECT')
+                AND has_table_privilege(current_user, 'public.chat_messages', 'SELECT')
+                AND has_table_privilege(current_user, 'public.chat_completion_attempts', 'SELECT')
                 AND NOT EXISTS (
                     SELECT 1 FROM information_schema.tables t
                     WHERE t.table_schema='public' AND (
@@ -188,8 +265,7 @@ class PrivateHistoryRead:
                     )
                 )
             FROM pg_roles WHERE rolname=current_user
-        """)
-        ).scalar_one()
+        """)).scalar_one()
         if not ok:
             refuse()
 
@@ -397,7 +473,7 @@ class PrivateHistoryRead:
             refuse()
 
     def execute(self, arguments):
-        identity, grant, query = self.authorize(arguments)
+        identity, _, search = self.authorize(arguments)
         from guardian.core.dependencies import RequestUserScope
 
         # A committed admission cannot be replayed by creating another run,
@@ -420,9 +496,10 @@ class PrivateHistoryRead:
                     user_id=identity.account_id, account_id=identity.account_id
                 ),
                 project_id=identity.current_project_id,
-                query=query,
-                start_at=reader.parse_recall_bound(grant.window_start, is_end=False),
-                end_at=reader.parse_recall_bound(grant.window_end, is_end=True),
+                query=search["q"],
+                start_at=reader.parse_recall_bound(search.get("start"), is_end=False),
+                end_at=reader.parse_recall_bound(search.get("end"), is_end=True),
+                result_limit=search.get("limit", reader.MAX_RETURNED_MATCHES),
             )
             packet = result.to_payload()
             sources = self._source_versions(session, identity, packet)
@@ -433,7 +510,7 @@ class PrivateHistoryRead:
         return {"recall": packet, "versions": before, "source_versions": sources}
 
     def deliver(self, *, store, run_id, arguments, consume):
-        identity, grant, query = self.authorize(arguments)
+        identity, _, search = self.authorize(arguments)
         binding = resolve_accepted_chat_account(
             self.db,
             self.task,
@@ -464,19 +541,28 @@ class PrivateHistoryRead:
             refuse()
         cached = run.get("result_json") or {}
         packet = cached.get("recall")
-        window = {
-            "start": reader._iso(
-                reader.parse_recall_bound(grant.window_start, is_end=False)
-            ),
-            "end": reader._iso(
-                reader.parse_recall_bound(grant.window_end, is_end=True)
-            ),
-        }
         if (
             not isinstance(packet, dict)
-            or packet.get("query") != query
-            or packet.get("window") != window
+            or packet.get("query") != search["q"]
+            or packet.get("window") != {k: search.get(k) for k in ("start", "end")}
+            or not isinstance(packet.get("results"), list)
+            or len(packet["results"]) > search.get("limit", reader.MAX_RETURNED_MATCHES)
         ):
+            refuse()
+        # The answer consumes the rendered blocks, while source freshness
+        # validates the typed excerpts. Require one exact projection so that
+        # an unrelated or reordered cached block cannot cross admission.
+        blocks = []
+        for item in packet["results"]:
+            fields = dict(item)
+            fields["thread_title"] = fields.pop("conversation")
+            excerpt = reader.HistoryRecallExcerpt(**fields)
+            if item != excerpt.to_payload():
+                refuse()
+            blocks.append(excerpt.to_evidence_block())
+        if packet.get("evidence_blocks") != blocks or packet["coverage"][
+            "returned_records"
+        ] != len(blocks):
             refuse()
         with self._session() as session:
             self._readonly(session)

@@ -459,7 +459,11 @@ def resolve_ordinary_chat_tools(
             native_command
         ):
             tools.append(_native_read_file_model_tool())
-    if isinstance(history_recall_grant, HistoryRecallGrant):
+    # Search requires free-form terms and a correlated native tool result.
+    # The strict single-tool Whoosh'd lane cannot express that projection.
+    if normalized_provider == "deepseek" and isinstance(
+        history_recall_grant, HistoryRecallGrant
+    ):
         history_command = _find_command(
             commands,
             expected_command_id=HISTORY_SEARCH_COMMAND_ID,
