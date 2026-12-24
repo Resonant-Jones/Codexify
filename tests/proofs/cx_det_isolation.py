@@ -22,9 +22,91 @@ QUEUE_KEY = "codexify:queue:system"
 PROFILE = "v1-local-core-web-mcp"
 
 
+# Both the accepted pre-correction control and the campaign use this history.
+MIGRATION_HEAD = "e45a20261222"
+MIGRATION_DIGEST = "d5a7e8a194e27fe2b1ad5ce12ff5f84d3e9dabc8e1559aca4fa40e88a819d76c"
+COLD_DATABASE = """
+    SELECT current_database(), current_user, pg_get_userbyid(datdba),
+           current_setting('server_version_num'), to_regclass('public.alembic_version'),
+           (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema')
+    FROM pg_database WHERE datname=current_database()
+"""
+
+
+def migration_digest():
+    inputs = [Path("backend/alembic.ini"), Path("guardian/db/migrations/env.py")]
+    versions = sorted(Path("guardian/db/migrations/versions").glob("*.py"))
+    assert len(versions) == 170
+    result = hashlib.sha256()
+    for path in sorted(inputs + versions):
+        assert path.is_file() and path.resolve() == Path.cwd() / path
+        result.update(path.as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return result.hexdigest()
+
+
+def install_fixture(audit, dsn):
+    import psycopg
+    from alembic import command
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from importlib.metadata import version
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine, make_url
+
+    db = "cxdet_" + audit.run
+    url = make_url(dsn)
+    assert dsn == f"postgresql://cxdet@127.0.0.1:{url.port}/{db}" == os.environ["DATABASE_URL"]
+    assert url.port in audit.ports and version("alembic") == "1.20.1"
+    expected = (db, "cxdet", "cxdet", "150020", None, 0)
+
+    def admissible(identity, source):
+        return tuple(identity) == expected and source == MIGRATION_DIGEST
+
+    source = migration_digest()
+    with psycopg.connect(dsn) as connection:
+        identity = connection.execute(COLD_DATABASE).fetchone()
+    assert admissible(identity, source)
+    for index, bad in enumerate(("other", "other", "other", "0", "alembic_version", 1)):
+        assert not admissible(identity[:index] + (bad,) + identity[index + 1:], source)
+    assert not admissible(identity, "changed")
+    audit.log("migration-admission", identity=identity, digest=source, refusals=7,
+              alembic=version("alembic"), driver="psycopg")
+    config = Config("backend/alembic.ini")
+    graph = ScriptDirectory.from_config(config)
+    assert Path(graph.dir).resolve() == Path.cwd() / "guardian/db/migrations"
+    assert graph.get_heads() == [MIGRATION_HEAD] and len(list(graph.walk_revisions())) == 170
+    checked = []
+
+    def before_upgrade(connection):
+        # Validate the exact Alembic connection before it enters its DDL transaction.
+        assert not checked and connection.engine.url == url.set(drivername="postgresql+psycopg")
+        actual = tuple(connection.exec_driver_sql(COLD_DATABASE).one())
+        connection.rollback()
+        assert admissible(actual, migration_digest())
+        checked.append(actual)
+        audit.log("migration-connection", identity=actual)
+
+    event.listen(Engine, "engine_connect", before_upgrade)
+    try:
+        command.upgrade(config, MIGRATION_HEAD)
+    finally:
+        event.remove(Engine, "engine_connect", before_upgrade)
+    assert checked == [identity]
+    with psycopg.connect(dsn) as connection:
+        connection.execute("SET TRANSACTION READ ONLY")
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchall() == [(MIGRATION_HEAD,)]
+        applied = connection.execute(COLD_DATABASE).fetchone()
+        assert applied[:4] == expected[:4] and applied[4] and applied[5] > 0
+    audit.log("migration-installed", head=MIGRATION_HEAD, identity=applied, revisions=170)
+
+
 class Fixture:
     def __init__(self, audit, tables):
         self.audit = audit
+        # This pinned history seeds the local system owner before startup.
+        assert os.environ["CODEXIFY_SINGLE_USER_ID"] == "fixture-system"
+        os.environ["CODEXIFY_SINGLE_USER_ID"] = "local"
         self.tokens = {}
         self.accepted = set()
         self.terminal = {}
@@ -58,27 +140,84 @@ class Fixture:
             if required <= selected:
                 break
             selected |= required
-        metadata.create_all(self.engine, tables=sorted(selected, key=lambda table: table.name))
+        install_fixture(audit, self.dsn)
         catalog = inspect(self.engine)
+        available = set(catalog.get_table_names())
+        required = {t.name for t in selected}
+        assert required <= available
         self.columns = {}
+        triggers = self.sql(
+            "SELECT c.relname, t.tgname, t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal "
+            "ORDER BY 1,2")
+        assert len(triggers) == 18 and all(t["tgenabled"] == "O" for t in triggers)
+        assert not self.sql("SELECT conname FROM pg_constraint WHERE NOT convalidated "
+                            "AND connamespace = 'public'::regnamespace")
+        assert not self.sql("SELECT indexrelid FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid "
+                            "WHERE c.relnamespace='public'::regnamespace AND NOT (indisready AND indisvalid)")
+        audit.log("migrated-catalog", tables=sorted(available), triggers=triggers)
         for table in sorted(selected, key=lambda t: t.name):
-            columns = catalog.get_columns(table.name)
-            fields = {col["name"]: col["nullable"] for col in columns}
-            assert fields == {col.name: col.nullable for col in table.columns}, table.name
+            fields = {col["name"]: col["nullable"] for col in catalog.get_columns(table.name)}
+            expected = {col.name: col.nullable for col in table.columns}
             pk = catalog.get_pk_constraint(table.name)["constrained_columns"]
-            assert pk == [col.name for col in table.primary_key]
             checks = catalog.get_check_constraints(table.name)
             fks = catalog.get_foreign_keys(table.name)
-            assert len(fks) == len(table.foreign_key_constraints)
-            assert {c.name for c in table.constraints if c.name} <= {
-                c["name"] for c in checks + fks + catalog.get_unique_constraints(table.name)
-            } | {catalog.get_pk_constraint(table.name)["name"]}
+            unique = catalog.get_unique_constraints(table.name)
             self.columns[table.name] = sorted(fields)
             audit.log("catalog", table=table.name, columns=sorted(fields), pk=pk,
-                      checks=[c["name"] for c in checks], foreign=len(fks))
-        audit.log("schema", source=digest(models.__file__), migrated=False,
-                  thread_metadata="metadata" in self.columns["chat_threads"])
-        self.snapshot("before-startup")
+                      added=sorted(fields.keys() - expected.keys()), missing=sorted(expected.keys() - fields.keys()),
+                      nullability=sorted(k for k in fields.keys() & expected.keys() if fields[k] != expected[k]),
+                      checks=[c["name"] for c in checks], unique=[c["column_names"] for c in unique],
+                      foreign=[(c["constrained_columns"], c["referred_table"], c["referred_columns"]) for c in fks])
+            # Migrated-only fields support thread queries and embedding receipts.
+            if table.name == "uploaded_documents":
+                expected["project_id"] = False  # d1a6b9f2c4e7 makes this mandatory
+            assert expected.items() <= fields.items(), table.name
+            constraints = {c["name"] for c in checks + fks + unique}
+            constraints.add(catalog.get_pk_constraint(table.name)["name"])
+            missing = {c.name for c in table.constraints if c.name} - constraints
+            audit.log("constraint-diff", table=table.name, missing=sorted(missing),
+                      model_fk=len(table.foreign_key_constraints), actual_fk=len(fks))
+            assert not missing and len(fks) == len(table.foreign_key_constraints), table.name
+            for fk in table.foreign_key_constraints:
+                assert any((spec["constrained_columns"], spec["referred_table"], spec["referred_columns"])
+                           == ([c.parent.name for c in fk.elements], fk.referred_table.name,
+                               [c.column.name for c in fk.elements]) for spec in fks), table.name
+            assert pk == [col.name for col in table.primary_key], table.name
+        assert "metadata" in self.columns["chat_threads"]
+        assert {"embedding_backend", "embedding_model", "embedding_schema_version",
+                "embedded_at"} <= set(self.columns["chat_messages"])
+        audit.log("schema", source=digest(models.__file__), migrated=True, head=MIGRATION_HEAD, thread_metadata=True)
+        assert self.sql("SELECT id FROM users") == [{"id": "local"}]
+        assert self.snapshot("before-startup") == {
+            "users": 1, "projects": 0, "threads": 0, "messages": 0, "documents": 0, "imports": 0,
+        }
+        audit.log("system-owner", user="local", source="f2b3c4d5e6f8")
+
+    def verify_help(self):
+        from guardian.services.builtin_help_ingest import BUILTIN_HELP_DOCUMENT_ID, BUILTIN_HELP_REL_PATH
+
+        rows = self.sql(
+            "SELECT d.user_id, p.user_id AS owner, d.embedding_status, d.parsed_text, "
+            "d.embedding_started_at, d.embedding_completed_at, l.is_enabled, d.project_id "
+            "FROM uploaded_documents d JOIN projects p ON p.id=d.project_id "
+            "JOIN project_document_links l ON l.document_id=d.id AND l.project_id=d.project_id "
+            "WHERE d.id=%s AND d.source_tag='builtin_help' AND d.deleted_at IS NULL "
+            "AND l.document_type='uploaded'", (BUILTIN_HELP_DOCUMENT_ID,))
+        for row in rows:
+            row["sha256"] = hashlib.sha256((row.pop("parsed_text") or "").encode()).hexdigest()
+        expected = digest(BUILTIN_HELP_REL_PATH)
+        canonical = (len(rows) == 1 and rows[0]["sha256"] == expected and rows[0]["is_enabled"]
+                     and rows[0]["user_id"] == rows[0]["owner"] == "local")
+        self.audit.check("canonical-help", canonical, source=expected, rows=rows)
+        if self.audit.operation == "04B":
+            self.audit.check("blocked-help-index", canonical and rows[0]["embedding_status"] == "failed"
+                             and rows[0]["embedding_started_at"] is not None
+                             and rows[0]["embedding_completed_at"] is not None)
+        else:
+            self.audit.check("deferred-help", canonical and rows[0]["embedding_status"] == "pending"
+                             and rows[0]["embedding_started_at"] is None
+                             and rows[0]["embedding_completed_at"] is None)
 
     def sql(self, statement, args=()):
         import psycopg
@@ -307,7 +446,9 @@ def run(operation, workload, *, tables=()):
             from fastapi.testclient import TestClient
 
             from guardian.core.db import EXPECTED_TABLES
-            absent = EXPECTED_TABLES - set(fixture.columns)
+            absent = EXPECTED_TABLES - set(fixture.sql(
+                "SELECT array_agg(tablename ORDER BY tablename) AS names FROM pg_tables "
+                "WHERE schemaname='public'")[0]["names"])
             a.log("facade-requirements", required=len(EXPECTED_TABLES), missing_count=len(absent),
                   alembic_version_present="alembic_version" not in absent)
             if absent:
@@ -352,6 +493,8 @@ def run(operation, workload, *, tables=()):
                 fixture.snapshot("after-startup")
                 fixture.worker()
                 fixture.settle("before-cases")
+                a.phase = "startup-readback"
+                fixture.verify_help()
             a.phase = "synthetic-seed"
             with bounded(30):
                 fixture.seed()
@@ -370,6 +513,11 @@ def run(operation, workload, *, tables=()):
             event = next((e for e in a.events if e["event"] == "enter" and
                           e["entry"].endswith("." + boundary)), None)
             a.check("reached-" + boundary, event is not None)
+            if operation != "04B":
+                a.check("completed-" + boundary, event is not None and
+                        any(e["event"] == "return" and e.get("entry") == event["entry"] for e in a.events)
+                        and not any(e["event"] == "exception" and e.get("entry") == event["entry"]
+                                    for e in a.events))
         if "metadata" not in fixture.columns["chat_threads"]:
             a.missing.append("chat_threads.metadata for startup retry scan")
         result = verdict(profile, a.counts(), covered=not a.missing, pending=0,
