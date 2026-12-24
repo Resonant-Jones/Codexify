@@ -516,7 +516,7 @@ export function canTransitionRequestState(
 
 ### Lifecycle evidence
 
-Apply the [ADR-115 lifecycle distinctions](./adr/115-deterministic-execution-and-observational-integrity.md#lifecycle-evidence) to each attempt. Each claim requires evidence from its own boundary.
+Apply the [ADR-119 lifecycle distinctions](./adr/119-deterministic-execution-and-observational-integrity.md#lifecycle-evidence) to each attempt. Each claim requires evidence from its own boundary.
 
 | Claim | Chat evidence |
 | --- | --- |

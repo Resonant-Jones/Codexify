@@ -170,7 +170,7 @@ Temporal Recollection Preview gates.
 
 114. [[114-project-memory-ceiling-and-dispatch-policy|ADR-114 Project Memory Ceiling and Dispatch Policy]] — Accepted 2026-11-27 by Resonant Jones. Defines Global and Project-only memory ceilings on the canonical account-owned Project, preserves independent source and recall authority, and requires revision-bound revalidation for every provider dispatch. Implementation and activation require separate work and proof.
 
-115. [[115-deterministic-execution-and-observational-integrity|ADR-115 Deterministic Execution and Observational Integrity]] — Accepted 2026-12-24 by Resonant Jones. The [decision and proof requirements](115-deterministic-execution-and-observational-integrity.md) govern explicit operations, scoped observations, mutation evidence, account-scoped coherence and capability-specific Inference Zero qualification. Existing qualification and release gates remain in force.
+119. [[119-deterministic-execution-and-observational-integrity|ADR-119 Deterministic Execution and Observational Integrity]] — Accepted 2026-12-24 by Resonant Jones. The [decision and proof requirements](119-deterministic-execution-and-observational-integrity.md) govern explicit operations, scoped observations, mutation evidence, account-scoped coherence and capability-specific Inference Zero qualification. Existing qualification and release gates remain in force.
 
 ---
 
