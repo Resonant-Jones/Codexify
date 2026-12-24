@@ -163,7 +163,7 @@ mainline verification before the first Stage 1 implementation Task Spec.
 
 114. [[114-project-memory-ceiling-and-dispatch-policy|ADR-114 Project Memory Ceiling and Dispatch Policy]] — Accepted 2026-11-27 by Resonant Jones. Defines Global and Project-only memory ceilings on the canonical account-owned Project, preserves independent source and recall authority, and requires revision-bound revalidation for every provider dispatch. Implementation and activation require separate work and proof.
 
-115. [[115-collaborative-space-participation-and-publication-authority|ADR-115 Collaborative Space Participation and Publication Authority]] — Proposed. Resonant Jones approved D1–D5 on 2026-12-23. Formal ADR review pending. One derived workshop, independent accounts, revocable publication, conditional edits and scoped Guardian participation. No implementation or qualification.
+115. [[115-collaborative-space-participation-and-publication-authority|ADR-115 Collaborative Space Participation and Publication Authority]] — Accepted 2026-12-24 by Resonant Jones after Axis review. D1–D5 approved 2026-12-23. One derived workshop, independent accounts, revocable publication, conditional edits and scoped Guardian participation. No implementation or qualification.
 
 ---
 

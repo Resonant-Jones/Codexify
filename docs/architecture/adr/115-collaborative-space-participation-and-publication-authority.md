@@ -2,13 +2,15 @@
 
 ## Status
 
-**Proposed** · CX-COLLAB-C0-R · 2026-12-23
+**Status:** Accepted
 
-Resonant Jones approved D1–D5 on 2026-12-23 following Axis review of the [published C0 record](https://github.com/Resonant-Jones/Codexify/blob/1f8d84e823617d20e1c93039834c9f7ee09d0107/docs/tasks/CX-COLLAB-C0-architecture-convergence.md). The operator's C0-R Task Spec records that approval. The wording of this ADR awaits Axis review and formal acceptance. C0 retains its original historical disposition. No accepted decision is superseded. No runtime work, schema, credential, deployment or qualification is authorized. [Release HOLD](../00-current-state.md) remains unchanged.
+**Accepted:** 2026-12-24 by Resonant Jones under CX-COLLAB-C0-A. Axis reviewed the complete [published ADR-115 at `1c9c00f1556e45a461d30a77933da5c8ec4fa231`](https://github.com/Resonant-Jones/Codexify/blob/1c9c00f1556e45a461d30a77933da5c8ec4fa231/docs/architecture/adr/115-collaborative-space-participation-and-publication-authority.md) and recommended acceptance. Resonant Jones formally accepted that exact text and authorized documentation-only ratification.
+
+Resonant Jones approved D1–D5 on 2026-12-23 following Axis review of the [published C0 record](https://github.com/Resonant-Jones/Codexify/blob/1f8d84e823617d20e1c93039834c9f7ee09d0107/docs/tasks/CX-COLLAB-C0-architecture-convergence.md). The operator's C0-R Task Spec records that approval. C0 retains its original historical disposition. No accepted decision is superseded. No runtime work, schema, credential, deployment or qualification is authorized. [Release HOLD](../00-current-state.md) remains unchanged.
 
 ## Why a decision is needed
 
-A person can read a private document or join a guest conversation without establishing that a second account can edit one published resource. The [C0 evidence matrix](../../tasks/CX-COLLAB-C0-architecture-convergence.md#capability-reconciliation) identifies separate gaps in admission, continuing access, conflict handling and context isolation. The [product contract](../library-projects-spaces-product-surface-contract.md#adr-impact) requires an ADR for publication and revocation storage. This candidate specifies the smallest shared environment using existing domain authorities. A screen, socket or second document copy cannot supply these guarantees.
+A person can read a private document or join a guest conversation without establishing that a second account can edit one published resource. The [C0 evidence matrix](../../tasks/CX-COLLAB-C0-architecture-convergence.md#capability-reconciliation) identifies separate gaps in admission, continuing access, conflict handling and context isolation. The [product contract](../library-projects-spaces-product-surface-contract.md#adr-impact) requires an ADR for publication and revocation storage. This ADR specifies the smallest shared environment using existing domain authorities. A screen, socket or second document copy cannot supply these guarantees.
 
 ## D1. One governed workshop
 
@@ -118,6 +120,6 @@ The following scope applies only to this workshop. All three earlier records rem
 
 ## Campaign limits
 
-C0 is complete, published and reviewed. C0-R records the approved decisions for formal review. After acceptance, each phase still requires separately authorized atomic Task Specs. C1 covers membership and revocation, C2 artifact correctness, C3 Familiar isolation, C4 participation and recovery UX, and C5 experimental qualification in that order. C6 conversational management requires separate admission.
+C0 and C0-R are complete, published and reviewed. CX-COLLAB-C0-A records formal acceptance of ADR-115. Each implementation phase still requires separately authorized atomic Task Specs. C1 covers membership and revocation, C2 artifact correctness, C3 Familiar isolation, C4 participation and recovery UX, and C5 experimental qualification in that order. C6 conversational management requires separate admission.
 
 Atlas proceeds independently through A1 source review, A2 authorized Library projection and A3 native destination qualification. Only separate authorization after both C5 and A3 may admit collaborative projection. Keep [Room entry proof](../atlas-v0-1-interaction-contract.md) distinct. Defer federation, distributed execution, managed connectivity, arbitrary plugins, live cursors and autonomous delegation. No change to Recall, Familiar Studio or release posture.
