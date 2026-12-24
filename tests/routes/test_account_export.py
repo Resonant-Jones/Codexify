@@ -736,3 +736,219 @@ def test_account_export_zip_refuses_a_foreign_owned_project(
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Failed to build account export"
+
+
+@pytest.fixture
+def ndjson_headers(monkeypatch):
+    from guardian.core import auth, session_store
+
+    monkeypatch.setenv("GUARDIAN_AUTH_MODE", "remote")
+    monkeypatch.setenv("GUARDIAN_SESSION_SECRET", "synthetic-export-session")
+    mapping = {}
+    store = SimpleNamespace(verify=mapping.get)
+    monkeypatch.setattr(session_store, "get_session_store", lambda: store)
+
+    def headers(subject=USER_ID, purpose=auth.ACCOUNT_SESSION_PURPOSE):
+        token, _ = auth.issue_session_token(subject=subject, purpose=purpose)
+        mapping[token] = subject
+        return {
+            "Authorization": f"Bearer {token}",
+            "X-Guardian-Identity": "foreign",
+        }
+
+    return headers
+
+
+def _observe_ndjson(app, headers, events):
+    """Capture the ASGI completion event, independent of status and row count."""
+    async def record(scope, receive, send):
+        async def observe(message):
+            if message["type"].startswith("http.response."):
+                events.append(dict(message))
+            await send(message)
+
+        await app(scope, receive, observe)
+
+    return TestClient(record).get("/exports/threads.ndjson", headers=headers)
+
+
+def _ndjson_bodies(events):
+    return [e for e in events if e["type"] == "http.response.body"]
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_ndjson_complete_exact_bytes(app, ndjson_headers, empty, monkeypatch):
+    rows = [] if empty else [{"id": 1}, '{"id":2}', b'{"id":3}\n', b'{"id":4}\r\n']
+    expected = b"" if empty else b'{"id":1}\n{"id":2}\n{"id":3}\n{"id":4}\r\n'
+    calls = []
+
+    def fetch(uid):
+        calls.append(uid)
+        return rows
+
+    monkeypatch.setattr(api_exports, "db", SimpleNamespace(fetch_threads_for_user=fetch))
+    events = []
+    response = _observe_ndjson(app, ndjson_headers(), events)
+    assert calls == [USER_ID]
+    assert response.status_code == 200 and response.content == expected
+    assert response.headers["content-type"] == "application/x-ndjson"
+    assert response.headers["content-disposition"] == 'attachment; filename="threads.ndjson"'
+    assert len(response.content.splitlines()) == len(rows)
+    bodies = _ndjson_bodies(events)
+    assert [e.get("more_body", False) for e in bodies] == [True] * len(rows) + [False]
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("mode", ["encode", "cursor"])
+def test_ndjson_aborts_before_false_completion(
+    app, ndjson_headers, monkeypatch, position, mode, caplog
+):
+    visited = []
+    closed = []
+
+    def fetch(uid):
+        assert uid == USER_ID
+        try:
+            for index in range(3):
+                visited.append(index)
+                if index == position:
+                    if mode == "cursor":
+                        raise OSError("private storage detail")
+                    yield {"private record": object()}
+                else:
+                    yield {"id": index}
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(api_exports, "db", SimpleNamespace(fetch_threads_for_user=fetch))
+    events = []
+    with pytest.raises(RuntimeError, match="Thread export incomplete") as fault:
+        _observe_ndjson(app, ndjson_headers(), events)
+    assert visited == list(range(position + 1))
+    assert closed == [True]
+    assert events[0]["status"] == 200  # Headers precede the first row.
+    bodies = _ndjson_bodies(events)
+    assert all(e.get("more_body") is True for e in bodies)
+    assert [json.loads(e["body"]) for e in bodies] == [{"id": i} for i in range(position)]
+    assert "private" not in str(fault.value) + str(events) + caplog.text
+
+
+@pytest.mark.parametrize("bad", [
+    b"\xff", b"", "no-json", "{}\n{}\n", "{}\n\n", "{\n}", "[]", None,
+    {"user_id": "foreign"}, '{"user_id":"foreign"}',
+])
+def test_ndjson_rejects_invalid_or_out_of_scope_rows(app, ndjson_headers, monkeypatch, bad):
+    backend = SimpleNamespace(fetch_threads_for_user=lambda uid: [bad, {"id": 2}])
+    monkeypatch.setattr(api_exports, "db", backend)
+    events = []
+    with pytest.raises(RuntimeError, match="Thread export incomplete"):
+        _observe_ndjson(app, ndjson_headers(), events)
+    assert not _ndjson_bodies(events)
+
+
+def test_ndjson_auth_precedes_read(client, ndjson_headers, monkeypatch):
+    def forbidden(uid):
+        pytest.fail("must not fetch without an account session")
+
+    monkeypatch.setattr(api_exports, "db", SimpleNamespace(fetch_threads_for_user=forbidden))
+    for headers in ({}, ndjson_headers(purpose="operator_session")):
+        assert client.get("/exports/threads.ndjson", headers=headers).status_code == 401
+
+
+def test_ndjson_postgres_cursor_matches_canonical_account(client, ndjson_headers, monkeypatch):
+    import importlib
+    import re
+    from uuid import uuid4
+
+    import psycopg
+    from sqlalchemy.engine import make_url
+
+    marker = os.getenv("CXDET_RUN_ID")
+    if not marker:
+        pytest.skip("requires disposable CX-DET PostgreSQL")
+    url = make_url(os.environ["DATABASE_URL"])
+    assert re.fullmatch("[0-9a-f]{12}", marker)
+    assert url.host == "127.0.0.1" and url.database == "cxdet_" + marker
+    assert url.username == "cxdet" and not url.query
+    schema = "export_" + uuid4().hex
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as admin:
+        assert admin.execute("SELECT current_database(), current_user").fetchone() == (
+            url.database, "cxdet"
+        )
+        admin.execute(f"CREATE SCHEMA {schema}")
+        try:
+            admin.execute(f"SET search_path={schema}")
+            admin.execute("""
+                CREATE TABLE chat_threads (
+                    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, title TEXT, summary TEXT,
+                    project_id INTEGER, parent_id INTEGER, archived_at TIMESTAMPTZ,
+                    metadata JSONB, active_profile_id TEXT,
+                    created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now()
+                )
+            """)
+            admin.execute(
+                "INSERT INTO chat_threads(id,user_id,title) VALUES "
+                "(1,%s,'one'), (2,'foreign','other'), (3,%s,'three')", (USER_ID, USER_ID)
+            )
+            # Both the route and the real server-side cursor must resolve the test schema.
+            scoped = os.environ["DATABASE_URL"] + f"?options=-csearch_path%3D{schema}"
+            monkeypatch.setenv("DATABASE_URL", scoped)
+            monkeypatch.setenv("GUARDIAN_DATABASE_URL", scoped)
+            monkeypatch.setattr("guardian.core.dependencies.PG_DSN", scoped)
+            # Importing guardian_api first binds the SQLite helper to guardian.core.db.
+            monkeypatch.setattr(api_exports, "db", importlib.import_module("guardian.core.db"))
+            for subject in (USER_ID, "foreign", "empty"):
+                canonical = admin.execute(
+                    "SELECT id, user_id, title FROM chat_threads WHERE user_id = %s "
+                    "ORDER BY updated_at DESC, id DESC", (subject,)
+                ).fetchall()
+                response = client.get("/exports/threads.ndjson", headers=ndjson_headers(subject))
+                assert response.status_code == 200
+                rows = [json.loads(line) for line in response.content.splitlines()]
+                assert [(r["id"], r["user_id"], r["title"]) for r in rows] == canonical
+            monkeypatch.setattr("guardian.core.dependencies.PG_DSN", "postgresql://different")
+            assert client.get("/exports/threads.ndjson", headers=ndjson_headers()).status_code == 500
+        finally:
+            admin.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_ndjson_incomplete_body_is_detected_by_http_client(app, ndjson_headers, monkeypatch):
+    import socket
+    import tempfile
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("requires a local Unix socket")
+
+    rows = [{"id": 1}, {"id": 2}]
+    backend = SimpleNamespace(fetch_threads_for_user=lambda uid: rows)
+    monkeypatch.setattr(api_exports, "db", backend)
+    with tempfile.TemporaryDirectory() as directory:
+        address = str(Path(directory) / "http.sock")
+        server = uvicorn.Server(uvicorn.Config(
+            app, uds=address, log_config=None, access_log=False, lifespan="off", ws="none",
+        ))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not server.started and thread.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert server.started
+            with httpx.Client(transport=httpx.HTTPTransport(uds=address), trust_env=False) as client:
+                url = "http://localhost/exports/threads.ndjson"
+                headers = ndjson_headers()
+                assert client.get(url, headers=headers).content == b'{"id":1}\n{"id":2}\n'
+                rows.append({"id": object()})
+                with client.stream("GET", url, headers=headers) as response:
+                    assert response.status_code == 200
+                    with pytest.raises(httpx.RemoteProtocolError):
+                        response.read()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
+            assert not thread.is_alive()

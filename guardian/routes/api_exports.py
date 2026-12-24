@@ -26,17 +26,20 @@ router = APIRouter(
 )
 
 
-def _serialize_chunk(row: Any) -> bytes:
-    """
-    Normalize the backend row into NDJSON bytes.
-    """
-    if isinstance(row, bytes):
-        return row if row.endswith(b"\n") else row + b"\n"
-    if isinstance(row, str):
-        payload = row if row.endswith("\n") else row + "\n"
-        return payload.encode("utf-8")
-    # Fallback: assume a mapping/dict-like object.
-    return orjson.dumps(row) + b"\n"
+def _serialize_chunk(row: Any, user_id: str) -> bytes:
+    """Preserve one complete thread object per line, including legacy encoded rows."""
+    if isinstance(row, (bytes, str)):
+        payload = row.encode("utf-8") if isinstance(row, str) else row
+        line = payload.removesuffix(b"\n").removesuffix(b"\r")
+        if b"\n" in line or b"\r" in line:
+            raise ValueError("Invalid NDJSON framing")
+        record = orjson.loads(line)
+    else:
+        record = row
+        payload = orjson.dumps(row)
+    if not isinstance(record, dict) or record.get("user_id", user_id) != user_id:
+        raise ValueError("Invalid thread export record")
+    return payload if payload.endswith(b"\n") else payload + b"\n"
 
 
 def _safe_slug(value: Any, *, default: str = "untitled", max_length: int = 72) -> str:
@@ -244,7 +247,22 @@ def _render_markdown(
 )
 def export_threads(user: AuthenticatedUser = Depends(require_user)):
     """Stream every thread the authenticated user can access in NDJSON format."""
-    fetch_fn = getattr(db, "fetch_threads_for_user", None)
+    from guardian.core import _detect_database_url, pgdb
+    from guardian.core.dependencies import get_database_dsn
+
+    # Importing the SQLite helper before the route can shadow the selected
+    # adapter on guardian.core. Use only the existing configured PG reader,
+    # and refuse to read if its DSN and Guardian's active scope disagree.
+    backend = db
+    if db is pgdb or getattr(db, "__name__", "") == "guardian.core.db":
+        dsn = _detect_database_url().strip()
+        if (
+            not dsn.lower().startswith(("postgresql://", "postgres://"))
+            or dsn != get_database_dsn()
+        ):
+            raise HTTPException(status_code=500, detail="Thread export not available")
+        backend = pgdb
+    fetch_fn = getattr(backend, "fetch_threads_for_user", None)
     if fetch_fn is None:
         logger.error(
             "Active DB backend %s lacks fetch_threads_for_user; cannot export threads",
@@ -254,35 +272,25 @@ def export_threads(user: AuthenticatedUser = Depends(require_user)):
 
     def generate() -> Iterable[bytes]:
         try:
-            for row in fetch_fn(user.id):
-                try:
-                    yield _serialize_chunk(row)
-                except Exception as encode_err:
-                    logger.exception(
-                        "Failed to encode thread row for user %s: %s",
-                        user.id,
-                        encode_err,
-                    )
-        except Exception as stream_err:
-            logger.exception(
-                "Thread export stream failed for user %s: %s",
-                user.id,
-                stream_err,
-            )
-            # Re-raise so the client receives a 500 instead of hanging.
-            raise
+            rows = fetch_fn(user.id)
+            try:
+                for row in rows:
+                    yield _serialize_chunk(row, user.id)
+            finally:
+                close = getattr(rows, "close", None)
+                if close is not None:
+                    close()
+        except Exception:
+            # Headers may already be sent. Abort before ASGI's final body so
+            # even a failure on the last record is a failed transfer.
+            logger.error("Thread export interrupted")
+            raise RuntimeError("Thread export incomplete") from None
 
-    try:
-        return StreamingResponse(
-            generate(),
-            media_type="application/x-ndjson",
-            headers={"Content-Disposition": 'attachment; filename="threads.ndjson"'},
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Failed to start thread export for user %s: %s", user.id, exc)
-        raise HTTPException(status_code=500, detail="Failed to start export") from exc
+    return StreamingResponse(
+        generate(),
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="threads.ndjson"'},
+    )
 
 
 @router.get(
