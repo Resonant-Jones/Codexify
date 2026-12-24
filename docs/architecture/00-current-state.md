@@ -12,6 +12,8 @@ This file is authoritative for release readiness, the supported install path, ac
 
 Operational and release claims are tied to independently verified mainline or deployed revisions. Source-graph and implementation statements describe the repository tree containing this document. Mainline integration and serving state require their own verification. Local or branch proof applies to its evaluated source and environment.
 
+[ADR-115](./adr/115-deterministic-execution-and-observational-integrity.md) defines ratified execution and observation requirements. Implementation and runtime qualification each require separate evidence.
+
 ## Current phase
 
 `main` is in local-first Beta hardening with a separately gated Private Preview lane. The release gate remains `HOLD`.

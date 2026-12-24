@@ -10,15 +10,10 @@ This guide covers the current backend contract for:
 
 ## 1) Identity model (what must be present)
 
-There are two identity layers:
+1. **Transport authentication.** The route establishes the principal under the configured authentication mode and [credential-purpose rules](../architecture/adr/092-credential-purpose-and-mixed-principal-authentication-boundary.md). A session, bearer token or `X-API-Key` is valid only where the route admits that credential for the requested purpose.
+2. **Invocation actor.** The Command Bus requires `actor` and checks `actor.id` and any `actor.delegated_by` claim against the established principal under the applicable delegation rules. Actor fields cannot establish the principal.
 
-1. Transport auth (`X-API-Key`, optional bearer/cookie depending on auth mode)
-2. Invocation actor (required by command bus invoke contract)
-
-For command execution, the server validates both:
-
-- request is authenticated by API key/session
-- `actor.id` claim matches the authenticated subject (or delegated rules)
+For [in-process dispatch](../architecture/adr/112-trusted-worker-account-bound-dispatch.md#command-bus-orchestration-is-not-http-execution), the caller must supply a verified `auth_subject`. `execute_invoke` checks actor claims against that value without independently authenticating the supplied subject.
 
 ### Actor payload shape
 
@@ -36,6 +31,8 @@ Use:
 Do not use `type`; use `kind`.
 
 ## 2) Canonical run lifecycle (how `run_id` is created)
+
+This is the Command Bus run lifecycle, not a mandatory lifecycle for every application operation. Run completion proves only the effects and durability established by that operation’s contract.
 
 `run_id` is created by `POST /api/guardian/commands/invoke`.
 

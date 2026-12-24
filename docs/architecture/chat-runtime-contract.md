@@ -514,6 +514,20 @@ export function canTransitionRequestState(
 1. Preserve deadline failure finality for the same attempt.
    Durable completion already established inside the server envelope wins over an earlier observer timeout. Without durable completion, authoritative deadline exhaustion wins, and that same failed attempt must not later transition to `completed`. Partial streamed output is not durable completion, and replay requires a new request identity.
 
+### Lifecycle evidence
+
+Apply the [ADR-115 lifecycle distinctions](./adr/115-deterministic-execution-and-observational-integrity.md#lifecycle-evidence) to each attempt. Each claim requires evidence from its own boundary.
+
+| Claim | Chat evidence |
+| --- | --- |
+| Request accepted | Successful enqueue under [completion acceptance ownership](#completion-acceptance-ownership). A pre-enqueue attempt row alone is insufficient. |
+| Durable state changed | A canonical commit for the specific effect, such as a recorded cancellation request or an assistant message linked to its exact attempt. |
+| Event publication | Evidence that the publisher emitted the event. Publication alone leaves receipt by any particular client unknown. |
+| Client observation | An authorized client received or refetched the relevant state for that attempt. Other clients may still have older projections. |
+| Verified completion | For a request-bearing reply, the [durable assistant link to the exact attempt](#message-identity-vs-attempt-identity) establishes completion. Readback can establish it before event delivery. |
+
+The worker retains terminal authority. For account-owned, request-bearing completions, a cancellation acknowledgement confirms durable intent. It does not prove execution stopped. Under the [private native Recall rules](#cancellation-and-private-native-recall-on-the-integration-candidate), committed admission permits at most one handoff and proves neither delivery nor a completed reply. Reconciliation preserves the original deadline and cannot replay an admitted packet.
+
 ## What To Implement First
 
 For beta shipping, implement this contract in three cuts:
