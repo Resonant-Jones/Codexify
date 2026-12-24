@@ -18,6 +18,7 @@ import {
 } from "./sidebarPresentation";
 import { useLegacyThreads } from "@/contexts/LegacyThreadsContext";
 import api from "@/lib/api";
+import { getAuthState } from "@/lib/authState";
 
 type ToastMessage = { kind: "success" | "error"; message: string };
 type ActiveToast = ToastMessage & { id: number };
@@ -109,24 +110,79 @@ async function deleteProjectApi(projectId: string | number) {
   throw lastErr || new Error("Project delete route unavailable");
 }
 
+type ObservedProject = Project & { updated_at?: string; user_id?: string };
+type ProjectChange = { name: string } | { archived: boolean };
+
+function projectUpdateError(err: any, fallback: string): string {
+  const data = err?.response?.data;
+  const values = [data?.message, data?.detail?.message, data?.detail, err?.message];
+  return values.find(value => typeof value === "string" && value.trim()) ?? fallback;
+}
+
+function hasRevision(value: unknown): value is string {
+  return typeof value === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+function isLaterRevision(observed: string, base: string): boolean {
+  const delta = Date.parse(observed) - Date.parse(base);
+  if (delta !== 0) return delta > 0;
+  // JS truncates the last three digits of PostgreSQL microsecond timestamps.
+  const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(6, "0");
+  return fraction(observed) > fraction(base);
+}
+
 async function patchProjectApi(
-  projectId: string | number,
-  payload: Record<string, unknown>
+  project: ObservedProject | undefined,
+  change: ProjectChange,
+  session: ReturnType<typeof getAuthState>
 ) {
-  const paths = [`/api/projects/${projectId}`, `/projects/${projectId}`];
-  let lastErr: any = null;
-  for (const path of paths) {
-    try {
-      return await api.patch(path, payload);
-    } catch (err: any) {
-      if (err?.response?.status === 404) {
-        lastErr = err;
-        continue;
-      }
-      throw err;
+  const base = project?.updated_at;
+  if (!project?.user_id || !hasRevision(base) || session !== getAuthState()) {
+    throw new Error("Refresh the project and review it before editing.");
+  }
+
+  async function readCurrent() {
+    const { data } = await api.get("/api/projects");
+    const matches = Array.isArray(data)
+      ? data.filter(row => String(row?.id) === String(project?.id))
+      : [];
+    const row = matches[0];
+    if (getAuthState() !== session || matches.length !== 1
+      || row.user_id !== project?.user_id || !hasRevision(row.updated_at)) {
+      throw new Error("Cannot confirm the current project. Refresh before editing.");
+    }
+    return row;
+  }
+
+  // Reconcile any prior uncertainty without rebasing the human's chosen revision.
+  const current = await readCurrent();
+  if (current.updated_at !== base) {
+    throw new Error("Project changed. Reopen it to review the latest version.");
+  }
+  try {
+    // Send the original timestamp, preserving all six fractional digits.
+    const response = await api.patch(`/api/projects/${project.id}`, {
+      ...change,
+      expected_updated_at: base,
+    });
+    if (response.data?.ok === true && getAuthState() === session) return;
+  } catch (err: any) {
+    const status = err?.response?.status;
+    if (status >= 400 && status < 500 && status !== 408) throw err;
+  }
+
+  // Response loss is not a retry instruction. Confirm the state, not authorship.
+  if (session === getAuthState()) {
+    const row = await readCurrent().catch(() => null);
+    if (row && isLaterRevision(row.updated_at, base)) {
+      if ("name" in change && row.name === change.name) return;
+      if ("archived" in change && (change.archived
+        ? hasRevision(row.archived_at) : row.archived_at === null)) return;
     }
   }
-  throw lastErr || new Error("Project update route unavailable");
+  throw new Error("Could not confirm the project update. Refresh before retrying.");
 }
 
 async function createProjectApi(payload: ProjectCreatePayload) {
@@ -181,6 +237,7 @@ export default function SidebarRoot({
   const [toast, setToast] = React.useState<ActiveToast | null>(null);
   const [showProjectModal, setShowProjectModal] = React.useState(false);
   const [projectToRename, setProjectToRename] = React.useState<Project | null>(null);
+  const renameSession = React.useRef(getAuthState());
   const [savingProject, setSavingProject] = React.useState(false);
   const [projectModalError, setProjectModalError] = React.useState<string | null>(null);
   const [showProjectKnowledgeBaseNotice, setShowProjectKnowledgeBaseNotice] = React.useState(() => {
@@ -494,61 +551,46 @@ export default function SidebarRoot({
   );
 
   const handleRenameProject = React.useCallback(
-    async (projectId: string, name: string) => {
+    async (name: string) => {
+      const session = renameSession.current;
       setSavingProject(true);
       setProjectModalError(null);
       try {
-        const response = await patchProjectApi(projectId, { name });
-        if (response.data?.ok !== true) {
-          throw new Error("Guardian did not confirm the project rename.");
-        }
-        setProjectList((previous) =>
-          previous.map((project) =>
-            String(project.id) === projectId ? { ...project, name } : project
-          )
-        );
-        await refreshProjectsFromServer();
+        await patchProjectApi(projectToRename ?? undefined, { name }, session);
+        if (getAuthState() === session) await refreshProjectsFromServer();
         setProjectToRename(null);
-      } catch (err: any) {
-        const message = err?.response?.data?.message
-          || err?.response?.data?.detail
-          || err?.message
-          || "Project rename failed. Please try again.";
-        setProjectModalError(message);
+      } catch (err) {
+        if (getAuthState() !== session) {
+          setProjectToRename(null);
+          return;
+        }
+        void refreshProjectsFromServer();
+        setProjectModalError(projectUpdateError(err, "Project rename failed."));
       } finally {
         setSavingProject(false);
       }
     },
-    [refreshProjectsFromServer, setProjectList]
+    [projectToRename, refreshProjectsFromServer]
   );
 
   const setProjectArchived = React.useCallback(
     async (projectId: string, archived: boolean) => {
-      const archivedAt = archived ? new Date().toISOString() : null;
+      const project = projectList.find(item => String(item.id) === projectId);
+      const session = getAuthState();
       try {
-        await patchProjectApi(projectId, { archived });
-        setProjectList((previous) =>
-          previous.map((project) =>
-            String(project.id) === projectId
-              ? { ...project, archivedAt }
-              : project
-          )
-        );
-        if (archived && String(currentProjectId) === projectId) {
-          setScope(resolveSidebarGeneralProjectId(projectList));
-        }
-        await refreshProjectsFromServer();
-      } catch (err: any) {
-        const message = err?.response?.data?.message
-          || err?.response?.data?.detail
-          || err?.message
-          || `Project ${archived ? "archive" : "restore"} failed. Please try again.`;
+        await patchProjectApi(project, { archived }, session);
+        // The existing selection effect evaluates the latest scope after refresh.
+        if (getAuthState() === session) await refreshProjectsFromServer();
+      } catch (err) {
+        if (getAuthState() !== session) return;
+        void refreshProjectsFromServer();
+        const message = projectUpdateError(err, `Project ${archived ? "archive" : "restore"} failed.`);
         window.dispatchEvent(new CustomEvent("cfy:toast", {
           detail: { kind: "error", message },
         }));
       }
     },
-    [currentProjectId, projectList, refreshProjectsFromServer, setProjectList, setScope]
+    [projectList, refreshProjectsFromServer]
   );
 
   return (
@@ -699,6 +741,7 @@ export default function SidebarRoot({
               onPick={(id) => { selectTab("threads"); setScope(id); }}
               onRequestRename={(project) => {
                 setProjectModalError(null);
+                renameSession.current = getAuthState();
                 setProjectToRename(project);
               }}
               onArchiveProject={(id) => setProjectArchived(id, true)}
@@ -746,7 +789,7 @@ export default function SidebarRoot({
         }}
         onSubmit={
           projectToRename
-            ? ({ name }) => handleRenameProject(String(projectToRename.id), name)
+            ? ({ name }) => handleRenameProject(name)
             : handleCreateProject
         }
         isSaving={savingProject}

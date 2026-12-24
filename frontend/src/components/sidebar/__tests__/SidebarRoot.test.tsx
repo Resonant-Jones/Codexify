@@ -4,6 +4,9 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import SidebarRoot from "../SidebarRoot";
 import type { Thread } from "@/types/ui";
 
+const observedAt = "2026-12-24T12:00:00.123456+00:00";
+const later = "2026-12-24T12:00:00.123457+00:00";
+
 function createThread(id: string): Thread {
   return {
     id,
@@ -25,6 +28,8 @@ const mockSidebarState = vi.hoisted(() => ({
     description?: string;
     systemRole?: "general" | "imports" | null;
     archivedAt?: string | null;
+    updated_at?: string;
+    user_id?: string;
   }>,
 }));
 const sidebarSpies = vi.hoisted(() => ({
@@ -34,6 +39,7 @@ const sidebarSpies = vi.hoisted(() => ({
 }));
 const apiSpies = vi.hoisted(() => ({
   patch: vi.fn(),
+  get: vi.fn(),
   delete: vi.fn(),
   post: vi.fn(),
 }));
@@ -96,7 +102,10 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     window.localStorage.setItem("cfy.sidebarTab", "threads");
     mockSidebarState.currentProjectId = null;
     mockSidebarState.projectList = [];
-    apiSpies.patch.mockResolvedValue({ data: { ok: true } });
+    apiSpies.get.mockReset().mockImplementation(async () => ({
+      data: mockSidebarState.projectList.map(p => ({ ...p, archived_at: p.archivedAt ?? null })),
+    }));
+    apiSpies.patch.mockReset().mockResolvedValue({ data: { ok: true } });
     apiSpies.delete.mockResolvedValue({ data: { ok: true } });
     apiSpies.post.mockResolvedValue({ data: { ok: true } });
     sidebarSpies.refreshProjectsFromServer.mockResolvedValue(undefined);
@@ -266,26 +275,32 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     mockSidebarState.currentProjectId = "project-42";
     mockSidebarState.projectList = [
       { id: "general", name: "Home", systemRole: "general", archivedAt: null },
-      { id: "project-42", name: "Launch Project", systemRole: null, archivedAt: null },
+      { id: "project-42", name: "Launch Project", systemRole: null, archivedAt: null, user_id: "a", updated_at: observedAt },
     ];
 
-    render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
     fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
     fireEvent.click(screen.getByRole("button", { name: "archive-project-42" }));
 
     await waitFor(() => {
       expect(apiSpies.patch).toHaveBeenCalledWith(
         "/api/projects/project-42",
-        { archived: true }
+        { archived: true, expected_updated_at: observedAt }
       );
     });
+    await waitFor(() => expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled());
+    expect(sidebarSpies.setScope).not.toHaveBeenCalled();
+    mockSidebarState.projectList = mockSidebarState.projectList.map(row =>
+      row.id === "project-42" ? { ...row, archivedAt: later, updated_at: later } : row
+    );
+    rerender(<SidebarRoot {...props} />);
     expect(sidebarSpies.setScope).toHaveBeenCalledWith("general");
-    expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled();
   });
 
   it("keeps the attempted name in the dialog when Guardian rejects a rename", async () => {
-    mockSidebarState.projectList = [{ id: "project-9", name: "Original" }];
-    apiSpies.patch.mockRejectedValueOnce({ response: { data: { message: "Name already used" } } });
+    mockSidebarState.projectList = [{ id: "project-9", name: "Original", user_id: "a", updated_at: observedAt }];
+    apiSpies.patch.mockRejectedValueOnce({ response: { status: 409, data: { message: "Name already used" } } });
 
     render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
@@ -301,11 +316,155 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("never sends an unversioned selection or invents a revision at submit", async () => {
+    mockSidebarState.projectList = [{ id: "9", name: "Draft", user_id: "a" }];
+    render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/refresh/i);
+    expect(apiSpies.patch).not.toHaveBeenCalled();
+  });
+
+  it("preserves the reviewed rename base through a concurrent refresh", async () => {
+    mockSidebarState.projectList = [{ id: "9", name: "Original", user_id: "a", updated_at: observedAt }];
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+    mockSidebarState.projectList = [{ id: "9", name: "Another writer", user_id: "a", updated_at: later }];
+    rerender(<SidebarRoot {...props} />);
+    const form = within(screen.getByRole("dialog"));
+    fireEvent.change(form.getByLabelText("Name"), { target: { value: "My edit" } });
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+    expect(await form.findByRole("alert")).toHaveTextContent(/changed/i);
+    expect(apiSpies.patch).not.toHaveBeenCalled();
+    expect(form.getByLabelText("Name")).toHaveValue("My edit");
+  });
+
+  it("renders a structured ownership conflict as safe text without replay", async () => {
+    mockSidebarState.projectList = [{ id: "9", name: "Draft", user_id: "a", updated_at: observedAt }];
+    const detail = { code: "project_ownership_authority_conflict", message: "Ownership conflict." };
+    apiSpies.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Ownership conflict.");
+    expect(apiSpies.patch).toHaveBeenCalledTimes(1);
+    expect(sidebarSpies.setProjectList).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 409, 428])("never replays rejected PATCH through another alias (%i)", async (status) => {
+    mockSidebarState.projectList = [{ id: "9", name: "Draft", user_id: "a", updated_at: observedAt }];
+    apiSpies.patch.mockRejectedValueOnce({ response: { status, data: { message: "Refresh required" } } });
+    render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh required");
+    expect(apiSpies.patch).toHaveBeenCalledTimes(1);
+    expect(sidebarSpies.setProjectList).not.toHaveBeenCalled();
+  });
+
+  it("reconciles an archive after response loss from an authorized, newer row", async () => {
+    const row = { id: "9", name: "Draft", user_id: "a", updated_at: observedAt };
+    mockSidebarState.projectList = [row];
+    mockSidebarState.currentProjectId = "9";
+    apiSpies.patch.mockImplementationOnce(async () => {
+      apiSpies.get.mockResolvedValueOnce({
+        data: [{ ...row, updated_at: later, archived_at: later }],
+      });
+      throw new Error("transport lost");
+    });
+    const props = { threads: [], activeId: null, onSelect: vi.fn(), onNewChat: vi.fn() };
+    const { rerender } = render(<SidebarRoot {...props} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "archive-9" }));
+    await waitFor(() => expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled());
+    expect(sidebarSpies.setScope).not.toHaveBeenCalled();
+    mockSidebarState.projectList = [{ ...row, archivedAt: later, updated_at: later }];
+    rerender(<SidebarRoot {...props} />);
+    expect(sidebarSpies.setScope).toHaveBeenCalled();
+    expect(apiSpies.get).toHaveBeenLastCalledWith("/api/projects");
+    expect(apiSpies.get.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      apiSpies.patch.mock.invocationCallOrder[0]
+    );
+    expect(apiSpies.patch).toHaveBeenCalledTimes(1);
+    expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled();
+    expect(sidebarSpies.setProjectList).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "retains a newer selection while archive is pending (lost response %s)", async lost => {
+      const row = { id: "9", name: "Draft", user_id: "a", updated_at: observedAt };
+      const other = { id: "10", name: "Review", user_id: "a", updated_at: later };
+      mockSidebarState.currentProjectId = "9";
+      mockSidebarState.projectList = [row, other];
+      let complete!: () => void;
+      const pending = new Promise<void>(resolve => { complete = resolve; });
+      apiSpies.patch.mockImplementationOnce(async () => {
+        await pending;
+        if (lost) {
+          apiSpies.get.mockResolvedValueOnce({
+            data: [{ ...row, archived_at: later, updated_at: later }, other],
+          });
+          throw new Error("response lost");
+        }
+        return { data: { ok: true } };
+      });
+      const props = { threads: [], activeId: "thread", onSelect: vi.fn(), onNewChat: vi.fn() };
+      const { rerender } = render(<SidebarRoot {...props} projectId="9" />);
+      fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+      fireEvent.click(screen.getByRole("button", { name: "archive-9" }));
+      await waitFor(() => expect(apiSpies.patch).toHaveBeenCalledTimes(1));
+      mockSidebarState.currentProjectId = "10";
+      rerender(<SidebarRoot {...props} projectId="10" />);
+      complete();
+      await waitFor(() => expect(sidebarSpies.refreshProjectsFromServer).toHaveBeenCalled());
+      mockSidebarState.projectList = [{ ...row, archivedAt: later, updated_at: later }, other];
+      rerender(<SidebarRoot {...props} projectId="10" />);
+      expect(sidebarSpies.setScope).not.toHaveBeenCalled();
+      expect(apiSpies.patch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(["foreign", "unavailable", "incomplete", "older", "same revision"])(
+    "keeps an uncertain rename unresolved on %s readback", async (problem) => {
+      const row = { id: "9", name: "Draft", user_id: "a", updated_at: observedAt };
+      mockSidebarState.projectList = [row];
+      apiSpies.patch.mockImplementationOnce(async () => {
+        if (problem === "unavailable") apiSpies.get.mockRejectedValueOnce(new Error("offline"));
+        else apiSpies.get.mockResolvedValueOnce({
+          data: problem === "foreign"
+            ? [{ ...row, user_id: "b", name: "New", updated_at: later }]
+            : [{ ...row, name: "New", updated_at: problem === "older"
+              ? "2026-12-24T12:00:00.123455+00:00"
+              : problem === "same revision" ? observedAt : null }],
+        });
+        throw new Error("response lost");
+      });
+      render(<SidebarRoot threads={[]} activeId={null} onSelect={vi.fn()} onNewChat={vi.fn()} />);
+      fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+      fireEvent.click(screen.getByRole("button", { name: "rename-9" }));
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/confirm/i);
+      expect(apiSpies.patch).toHaveBeenCalledTimes(1);
+      expect(sidebarSpies.setProjectList).not.toHaveBeenCalled();
+    }
+  );
+
   it("preserves lifecycle payloads for rename, restore, and archived deletion", async () => {
     mockSidebarState.projectList = [
       {
         id: "project-9",
         name: "Old Project",
+        user_id: "a",
+        updated_at: observedAt,
         systemRole: null,
         archivedAt: "2026-08-30T12:00:00Z",
       },
@@ -328,11 +487,11 @@ describe("SidebarRoot canonical origin filter wiring", () => {
     await waitFor(() => {
       expect(apiSpies.patch).toHaveBeenCalledWith(
         "/api/projects/project-9",
-        { name: "Renamed" }
+        { name: "Renamed", expected_updated_at: observedAt }
       );
       expect(apiSpies.patch).toHaveBeenCalledWith(
         "/api/projects/project-9",
-        { archived: false }
+        { archived: false, expected_updated_at: observedAt }
       );
       expect(apiSpies.delete).toHaveBeenCalledWith("/api/projects/project-9");
     });

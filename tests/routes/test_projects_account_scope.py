@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -297,7 +298,7 @@ def test_patch_authorization_uses_canonical_owner_and_writes_plain_text(
 
     result = projects_routes.patch_project(
         22,
-        {"description": "  replacement text  "},
+        {"description": "  replacement text  ", "expected_updated_at": "2026-12-24T10:00:00Z"},
         request_user_scope=_scope("owner-a"),
     )
 
@@ -306,6 +307,9 @@ def test_patch_authorization_uses_canonical_owner_and_writes_plain_text(
         22,
         name=None,
         description="  replacement text  ",
+        owner_id="owner-a",
+        expected_updated_at=datetime.fromisoformat("2026-12-24T10:00:00+00:00"),
+        archived=None,
     )
     persisted = db.update_project.call_args.kwargs["description"]
     assert "__codexify_project_owner__" not in persisted

@@ -66,6 +66,10 @@ from guardian.core.project_memory_policy import (
     ProjectMemoryPolicy,
     ProjectMemoryPolicyError,
 )
+from guardian.core.project_lifecycle import (
+    ProjectLifecycleError,
+    require_mutable_project_container,
+)
 from guardian.core.project_ownership import classify_project_ownership
 from guardian.db.models import (
     EventOutbox,
@@ -1646,7 +1650,8 @@ class PgDB(ChatDB):
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, user_id, name, description, identity_depth, created_at, updated_at FROM projects ORDER BY id DESC"
+                    "SELECT id, user_id, name, description, identity_depth, system_role, "
+                    "archived_at, created_at, updated_at FROM projects ORDER BY id DESC"
                 )
                 rows = cur.fetchall()
                 return [dict(row) for row in rows]
@@ -1758,24 +1763,91 @@ class PgDB(ChatDB):
         project_id: int,
         name: str | None = None,
         description: str | None = None,
+        *,
+        owner_id: str,
+        expected_updated_at: datetime,
+        archived: bool | None = None,
     ) -> None:
-        fields: list[str] = []
-        params: list[Any] = []
-        if name is not None:
-            fields.append("name = %s")
-            params.append(name)
-        if description is not None:
-            fields.append("description = %s")
-            params.append(description)
-        if not fields:
-            return
-        params.append(project_id)
+        """Check the observed base under lock, then verify on a new connection."""
+        if self._conversation_connection.get() is not None:
+            raise RuntimeError("Project PATCH requires its own transaction")
+        if archived is not None and (name is not None or description is not None):
+            raise ValueError("Separate lifecycle and metadata mutations")
+
+        columns = "user_id, name, description, system_role, archived_at, updated_at"
+        read = f"SELECT {columns} FROM projects WHERE id = %s AND user_id = %s"
+        key = (project_id, owner_id)
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    f"UPDATE projects SET {', '.join(fields)} WHERE id = %s",
-                    params,
-                )
+                cur.execute(read + " FOR UPDATE", key)
+                row = cur.fetchone()
+                if not owner_id or row is None:
+                    raise ProjectLifecycleError(
+                        "project_owner_changed", "Project access changed."
+                    )
+                ownership = classify_project_ownership(row)
+                if ownership.has_authority_conflict:
+                    raise ProjectLifecycleError(
+                        ownership.classification, "Project ownership metadata conflicts."
+                    )
+                if archived is not None:
+                    require_mutable_project_container(row)
+                if row["updated_at"] != expected_updated_at:
+                    raise ProjectLifecycleError(
+                        "project_revision_conflict", "Project changed. Refresh before editing."
+                    )
+
+                fields = []
+                values = []
+                if name is not None and name != row["name"]:
+                    fields.append("name = %s")
+                    values.append(name)
+                if (
+                    description is not None
+                    and description != ownership.human_description
+                ):
+                    fields.append("description = %s")
+                    values.append(description)
+                if archived is not None and archived != (row["archived_at"] is not None):
+                    fields.append(
+                        "archived_at = clock_timestamp()" if archived
+                        else "archived_at = NULL"
+                    )
+                if fields:
+                    # Keep the revision strictly increasing even on clock rollback.
+                    fields.append(
+                        "updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')"
+                    )
+                    cur.execute(
+                        f"UPDATE projects SET {', '.join(fields)} "
+                        "WHERE id = %s AND user_id = %s AND updated_at = %s "
+                        f"RETURNING {columns}",
+                        (*values, *key, expected_updated_at),
+                    )
+                    written = cur.fetchone()
+                    if written is None or written["updated_at"] <= expected_updated_at:
+                        raise RuntimeError("Project revision did not advance")
+                else:
+                    written = row
+
+                result = classify_project_ownership(written)
+                if (
+                    result.has_authority_conflict
+                    or (name is not None and written["name"] != name)
+                    or (description is not None and result.human_description != description)
+                    or (archived is not None and archived != (written["archived_at"] is not None))
+                ):
+                    raise RuntimeError("Project postcondition failed")
+
+        # A lost notification or an unavailable read cannot undo this commit.
+        with self._connect() as observer:
+            with observer.cursor() as cur:
+                cur.execute(read, key)
+                if cur.fetchone() != written:
+                    raise ProjectLifecycleError(
+                        "project_observation_changed",
+                        "Project state changed after verification began. Refresh before editing.",
+                    )
 
     def table_exists(self, table_name: str) -> bool:
         with self._connect() as conn:

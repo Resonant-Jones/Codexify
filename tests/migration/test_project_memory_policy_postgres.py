@@ -267,9 +267,10 @@ def test_service_cas_preserves_strict_history_and_blocks_downgrade(
     assert results.count(ProjectMemoryPolicyErrorCode.REVISION_CONFLICT) == 1
 
     monkeypatch.setattr(project_routes, "chatlog_db", db)
-    assert project_routes.patch_project(project_id, {"name": "Renamed"}, _scope()) == {
-        "ok": True
-    }
+    observed = next(row for row in project_routes.list_projects(_scope()) if row["id"] == project_id)
+    assert project_routes.patch_project(
+        project_id, {"name": "Renamed", "expected_updated_at": observed["updated_at"].isoformat()}, _scope()
+    ) == {"ok": True}
     public_row = next(
         row for row in project_routes.list_projects(_scope()) if row["id"] == project_id
     )

@@ -7,6 +7,8 @@ Includes default "General" project initialization.
 """
 
 import logging
+import re
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -596,53 +598,67 @@ def patch_project(
     body: Dict[str, object] = Body(...),
     request_user_scope: RequestUserScope = Depends(get_request_user_scope),
 ):
-    """
-    Update an existing project's name, description, or archive state.
+    """Update one authorized Project from the caller's observed revision."""
+    project = _require_project_account_scope(project_id, request_user_scope)
+    if "expected_updated_at" not in body:
+        raise HTTPException(status_code=428, detail="expected_updated_at is required")
+    raw_revision = body["expected_updated_at"]
+    try:
+        if not isinstance(raw_revision, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])",
+            raw_revision,
+        ):
+            raise ValueError
+        expected = datetime.fromisoformat(raw_revision.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid Project revision") from None
 
-    Args:
-        project_id: Project ID to update
-        body: Updated fields (name, description)
-
-    Returns:
-        Success status
-    """
     name = body.get("name")
     description = body.get("description")
     archived = body.get("archived")
-    project = _require_project_account_scope(project_id, request_user_scope)
+    if (
+        body.keys() - {"expected_updated_at", "name", "description", "archived"}
+        or ("archived" in body and ("name" in body or "description" in body))
+        or ("archived" in body and not isinstance(archived, bool))
+        or (name is not None and (not isinstance(name, str) or len(name) > 255))
+        or (description is not None and not isinstance(description, str))
+        or classify_project_ownership({"description": description}).has_legacy_envelope
+    ):
+        raise HTTPException(status_code=422, detail="Invalid Project mutation")
     if (
         isinstance(name, str)
         and is_default_project_name(name)
         and not project.get("system_role")
     ):
         name = DEFAULT_PROJECT_NAME
-    if archived is not None and not isinstance(archived, bool):
-        return JSONResponse(
-            status_code=422,
-            content={
-                "ok": False,
-                "error": "invalid_project_archive_state",
-                "message": "archived must be a boolean",
-            },
-        )
     try:
         if archived is not None:
             require_mutable_project_container(project)
         chatlog_db.update_project(
             project_id,
-            name=name if name is not None else None,
-            description=description if description is not None else None,
+            name=name,
+            description=description,
+            archived=archived,
+            owner_id=project["user_id"],
+            expected_updated_at=expected,
         )
-        if archived is not None:
-            chatlog_db.archive_project(project_id, archived)
         return {"ok": True}
     except ProjectLifecycleError as exc:
+        if exc.code == "project_owner_changed":
+            raise HTTPException(status_code=403, detail="Project access changed") from None
         return _project_lifecycle_error_response(exc)
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.warning("[projects] Unable to confirm Project update")
         return JSONResponse(
-            status_code=400, content={"ok": False, "error": str(e)}
+            status_code=503,
+            content={
+                "ok": False,
+                "error": "project_update_unconfirmed",
+                "message": "Unable to confirm the update. Refresh before retrying.",
+            },
         )
 
 
