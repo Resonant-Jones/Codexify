@@ -82,7 +82,7 @@ class FixtureChats:
 
     def list_chat_threads(self, *, user_id, **_):
         return [
-            {"id": number, "title": "Synthetic thread"}
+            {"id": number, "user_id": owner, "title": "Synthetic thread"}
             for number, owner in self.owners.items()
             if owner == user_id
         ]
@@ -407,6 +407,7 @@ def test_air_opt_in_admits_the_same_approved_account_without_activation(
     threads = client.get("/api/chat/threads", headers=headers)
     assert threads.status_code == 200
     assert [thread["id"] for thread in threads.json()["threads"]] == [3]
+    assert threads.json()["threads"][0]["user_id"] == UNINVITED_ACCOUNT
     owned = client.get("/api/chat/3/messages", headers=headers)
     assert owned.status_code == 200
     assert owned.json()["messages"][0]["content"] == "Synthetic text"
