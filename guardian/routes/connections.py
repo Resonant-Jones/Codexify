@@ -88,7 +88,7 @@ def _get_db() -> Any | None:
         return None
 
 
-def _user_channel_configs(db: Any, user_id: str) -> set[str]:
+def _user_channel_configs(db: Any, user_id: str) -> set[str] | None:
     try:
         with db.get_session() as session:
             rows = (
@@ -97,12 +97,12 @@ def _user_channel_configs(db: Any, user_id: str) -> set[str]:
                 .all()
             )
             return {str(row.channel) for row in rows}
-    except Exception as exc:  # pragma: no cover - DB degraded
+    except Exception as exc:
         logger.warning(
             "[connections] channel config lookup failed kind=%s",
             exc.__class__.__name__,
         )
-        return set()
+        return None
 
 
 def _sanitize_oauth_error_kind(status: str, last_error: str | None) -> str | None:
@@ -127,7 +127,7 @@ def _sanitize_oauth_error_kind(status: str, last_error: str | None) -> str | Non
     return None
 
 
-def _user_oauth_rows(db: Any, user_id: str) -> dict[str, dict[str, Any]]:
+def _user_oauth_rows(db: Any, user_id: str) -> dict[str, dict[str, Any]] | None:
     try:
         with db.get_session() as session:
             rows = (
@@ -135,11 +135,15 @@ def _user_oauth_rows(db: Any, user_id: str) -> dict[str, dict[str, Any]]:
                 .filter_by(user_id=user_id)
                 .all()
             )
-    except Exception as exc:  # pragma: no cover - DB degraded
+            return _project_oauth_rows(rows)
+    except Exception as exc:
         logger.warning(
             "[connections] oauth lookup failed kind=%s", exc.__class__.__name__
         )
-        return {}
+        return None
+
+
+def _project_oauth_rows(rows: list[db_models.OAuthConnection]) -> dict[str, dict[str, Any]]:
     projected: dict[str, dict[str, Any]] = {}
     for row in rows:
         # Safe fields only: never access token columns.
@@ -249,8 +253,8 @@ def _inference_authorization(
 def _resolve_setup_state(
     entry: ConnectionCatalogEntry,
     *,
-    channel_configs: set[str],
-    oauth_rows: dict[str, dict[str, Any]],
+    channel_configs: set[str] | None,
+    oauth_rows: dict[str, dict[str, Any]] | None,
     notion_validation: dict[str, Any] | None,
     inference_authorization: dict[str, Any] | None,
 ) -> str:
@@ -265,13 +269,17 @@ def _resolve_setup_state(
         )
 
     oauth_key = entry.oauth_provider_key
-    if oauth_key and oauth_key in oauth_rows:
+    if oauth_key and oauth_rows is None:
+        return ConnectionSetupState.UNAVAILABLE.value
+    if oauth_key and oauth_rows and oauth_key in oauth_rows:
         status = str(oauth_rows[oauth_key].get("status") or "")
         return _OAUTH_STATUS_TO_SETUP_STATE.get(
             status, entry.default_setup_state
         )
 
     if entry.category == ConnectionCategory.MESSAGING.value:
+        if channel_configs is None:
+            return ConnectionSetupState.UNAVAILABLE.value
         if entry.id in channel_configs:
             return ConnectionSetupState.CONFIGURED.value
         return entry.default_setup_state
@@ -297,8 +305,8 @@ def _resolve_setup_state(
 def _project_entry(
     entry: ConnectionCatalogEntry,
     *,
-    channel_configs: set[str],
-    oauth_rows: dict[str, dict[str, Any]],
+    channel_configs: set[str] | None,
+    oauth_rows: dict[str, dict[str, Any]] | None,
     notion_validation: dict[str, Any] | None,
     github_validation: dict[str, Any] | None = None,
     github_setup_available: bool = False,
@@ -322,7 +330,7 @@ def _project_entry(
             "backend_handler_exists": (
                 entry.runtime_binding.oauth_backend_handler_exists
             ),
-            "connection": oauth_rows.get(oauth_key),
+            "connection": oauth_rows.get(oauth_key) if oauth_rows is not None else None,
             "launchable": False,
             "node_configured": False,
         }
@@ -336,6 +344,16 @@ def _project_entry(
                 item["setup_state"] = ConnectionSetupState.UNAVAILABLE.value
     else:
         item["oauth"] = None
+    # The node may be configured even when this account's storage cannot be read.
+    # Mark just the affected generic entries, leaving provider validation independent.
+    if entry.implementation_state != "unimplemented" and (
+        (entry.category == ConnectionCategory.MESSAGING.value and channel_configs is None)
+        or (oauth_key and oauth_rows is None)
+    ):
+        item["setup_error_kind"] = "storage_unavailable"
+        item["runtime_binding"]["setup_route"] = None
+        if item["oauth"] is not None:
+            item["oauth"]["launchable"] = False
     item["validation"] = notion_validation if entry.id == "notion" else None
     item["authorization"] = inference_authorization
     if entry.id == "github_knowledge":
@@ -444,8 +462,8 @@ def _github_projection(db: Any, user_id: str, request: Request) -> dict[str, Any
 
 def _project_all(user_id: str, request: Request) -> list[dict[str, Any]]:
     db = _get_db()
-    channel_configs: set[str] = set()
-    oauth_rows: dict[str, dict[str, Any]] = {}
+    channel_configs = None
+    oauth_rows = None
     notion_validation: dict[str, Any] | None = None
     if db is not None:
         channel_configs = _user_channel_configs(db, user_id)
@@ -486,8 +504,8 @@ def get_connection_details(
             status_code=404, detail={"error": "Connection not found"}
         )
     db = _get_db()
-    channel_configs: set[str] = set()
-    oauth_rows: dict[str, dict[str, Any]] = {}
+    channel_configs = None
+    oauth_rows = None
     notion_validation: dict[str, Any] | None = None
     if db is not None:
         channel_configs = _user_channel_configs(db, user_id)
