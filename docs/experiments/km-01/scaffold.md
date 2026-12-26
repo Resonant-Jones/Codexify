@@ -8,6 +8,18 @@ This receipt records the evidence at that revision. The full frontend suite had 
 unresolved failure, reproduced on unchanged main. The model here is provisional.
 No operator assessment or adoption decision has taken place.
 
+## Operator exception · RES-268 only
+
+On 26 December 2026 the operator [accepted the scaffold evidence](https://linear.app/resonant-constructs/issue/RES-268/km-01b-scaffold-isolated-kinetic-materials-workshop-and-live-controls#comment-6ec90d0f)
+for advancement to RES-269. The one-time exception covers the passing scoped suites,
+isolated runtime checks, successful builds and byte-for-byte production build comparison.
+The full-suite failure on the unavailable Git LFS corpus remains unresolved. The same
+failure occurred on unchanged main. The canonical corpus and failing test remain untouched.
+
+This exception ends at the RES-268 gate. Every later issue retains its own proof requirements.
+Complete frontend qualification, production integration and deployment remain outside this
+decision. Release remains **HOLD**.
+
 ![The running scaffold with the Dusk scene, editable text and Balanced controls](captures/B-scaffold.jpg)
 
 ## Reproduce the scaffold
