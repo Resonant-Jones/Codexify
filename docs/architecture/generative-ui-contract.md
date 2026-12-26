@@ -5,7 +5,7 @@ interfaces inside ordinary Codexify chat, including the artifact channel,
 rendering authority, sandbox containment, host bridge, persistence association,
 and security invariants.
 
-Last updated: 2026-10-17
+Last updated: 2026-12-26
 
 Source anchors:
 
@@ -30,23 +30,23 @@ Source anchors:
 ### Relationship to the Saved Widget contract
 
 The [Saved Widget Contract](./saved-widget-contract.md) and
-[ADR-102](./adr/102-saved-widget-identity-and-revision-boundary.md) propose a
-later, separate architecture for promoting eligible generated UI into durable,
-account-owned, revisioned resources that can be invoked from any thread.
+[ADR-102](./adr/102-saved-widget-identity-and-revision-boundary.md) govern
+promotion separately. Resonant Jones **accepted** ADR-102 on 2026-10-25.
+An in-message Presentation Artifact belongs to its canonical
+message under ADR-003. A Widget Candidate is a transient server judgment of
+eligibility with no record or identity of its own. Only an explicit user
+action can promote an eligible artifact with server-verified provenance to a
+Saved Widget. The server resolves its account owner. The widget ID and
+immutable `(widget_id, revision)` snapshots are distinct from message,
+request and attempt identities.
 
-That proposal is **not** part of this contract, and nothing in it changes the
-artifact channel, the renderer, the sandbox, the bridge, the artifact envelope,
-or the wire format described here. The statement above — that this contract
-creates no new backend subsystem, table, route, or identity — remains true of
-*this* contract; the Saved Widget proposal is a distinct document with a
-distinct status, and it is **Proposed**, not accepted.
-
-A saved widget is rendered through the existing renderer and the existing
-sandbox frame, so the containment, bridge, and provider-hygiene rules in this
-document continue to govern it unchanged. A saved widget's *identity* is a
-resource identity and is not a message, request, or attempt identity, so
-ADR-003 continues to hold for both. See the Saved Widget contract for the
-classification, ownership, revision, invocation, and editing boundaries.
+Promotion leaves the artifact channel, envelope and wire format unchanged.
+Rendering continues through the existing renderer with the same sandbox
+containment, bridge and provider-hygiene rules. Direct Library launch of an
+authorized revision implies no conversation attachment or provider call.
+See [current state](./00-current-state.md) for implementation and qualification
+limits. Architectural acceptance alone establishes neither server-side
+invocation nor release support.
 
 ## Upstream reference and pinned revision
 
@@ -356,19 +356,32 @@ Admission refuses, in addition to the version-1 denials:
 Any refusal renders **no** native artifact, and surrounding transcript prose is
 untouched.
 
-**Appearance.** Components install no theme provider and accept no styling prop.
-Color, surface, radius, spacing, and typography resolve from inherited Codexify
-shell tokens; no component hard-codes a color, shadow, radius, or spacing scale.
-Semantic HTML and accessible names are used throughout. Content stays inside the
-host conversation width and avoids fixed pixel widths.
+**Appearance.** Components inherit Codexify shell variables, install no theme
+provider and accept no arbitrary styling prop. The pack also uses local
+literals for font sizes and badge padding. These values define no new design
+tokens. The pack uses semantic markup, accessible names and host-relative
+widths.
 
-Four contract tokens — `--card-pad`, `--card-radius`, `--radius-micro`, and
-`--shell-gap` — have **no declaration anywhere in the current tree**. They are
-consumed with a `var(--token, <fallback>)` fallback following the existing
-generative-UI pattern, and the gap is exported as
-`OPENUI_UNDECLARED_TOKEN_DEPENDENCIES` rather than being silently absorbed. This
-pack creates no new runtime theme tokens; declaring them is a separate
-token-layer decision.
+The [token generator](../../scripts/design_system/generate_codexify_tokens.py)
+maps these four CSS properties in `CSS_BINDINGS` to the existing
+[design tokens](../../design-system/codexify.tokens.json).
+
+| CSS property | Binding |
+| --- | --- |
+| `--card-pad` | `components.cardPadding` |
+| `--card-radius` | Alias of `--radius-tile` → `semantic.tileRadius` |
+| `--radius-micro` | `semantic.microRadius` |
+| `--shell-gap` | `semantic.shellGap` |
+
+The [generated adapter](../../frontend/src/theme/generated/codexifyTokens.ts)
+exports `codexifyRootCssVars`. Separately, the [web theme](../../frontend/src/theme/index.ts)
+declares all four in `BASE_VARS` for `injectCssVars`. The
+[foundation pack](../../frontend/src/features/chat/components/generativeUi/openuiFoundationLibrary.tsx)
+retains CSS fallbacks and the historical `OPENUI_UNDECLARED_TOKEN_DEPENDENCIES`
+list. Its [test](../../frontend/src/features/chat/components/generativeUi/openuiFoundationLibrary.test.tsx)
+checks the list's contents. Neither the list nor the dated proof below
+establishes a missing declaration today. Verify inheritance, overrides and
+fallback use on each mounted surface before claiming effective token coverage.
 
 **Still not granted.** The renderer receives no tool provider and no action
 callback. There is no host network, credential, filesystem, command-bus, or
