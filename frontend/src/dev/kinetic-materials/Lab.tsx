@@ -25,10 +25,15 @@ function Choice<T extends string>({ label, values, value, change }: {
   );
 }
 
-function Section({ title, icon: Icon, children }: { title: string; icon: LucideIcon; children: ReactNode }) {
+function Section({ title, icon: Icon, children, action }: {
+  title: string; icon: LucideIcon; children: ReactNode; action?: ReactNode;
+}) {
   return (
     <section className="km-section">
-      <h3><Icon size={16} />{title}</h3>
+      <div className="km-section-title">
+        <h3><Icon size={16} />{title}</h3>
+        {action}
+      </div>
       {children}
     </section>
   );
@@ -172,11 +177,17 @@ export function Lab() {
             {sliders(["radius"])}
           </Section>
           <Section title="Light & depth" icon={Sun}>
-            {sliders(["angle", "light"], !optical)}
-            {sliders(["lift", "blur"])}
+            {sliders(["angle"])}
+            {sliders(["light"], !optical)}
+            {sliders(["lift", "blur", "shadow"])}
             {sliders(["smoke"], solid)}
           </Section>
-          <Section title="Orientation" icon={Compass}>
+          <Section title="Orientation" icon={Compass} action={
+            <button type="button" className="km-level" disabled={readOnly || !optical}
+              onClick={() => setMaterial({ ...material, roll: 0, pitch: 0 })}>
+              <RotateCcw size={13} aria-hidden="true" />Level
+            </button>
+          }>
             {sliders(["roll", "pitch"], !optical)}
           </Section>
         </aside>

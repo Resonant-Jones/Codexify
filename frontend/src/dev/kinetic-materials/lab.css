@@ -111,7 +111,8 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / .22);
   pointer-events: none;
 }
-.km-smoke { background-color: rgb(var(--paper) / var(--density)); }
+/* The optical filter is independent of the ink and its readability backing. */
+.km-smoke { background-color: rgb(32 39 53 / var(--density)); }
 .km-scene:is([data-render="CSS fallback"], [data-render="No WebGL"]) .km-pane { backdrop-filter: blur(12px); }
 .km-content {
   position: relative;
@@ -128,9 +129,9 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: rgb(var(--paper) / .64);
-  mask: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent),
-        linear-gradient(transparent, black 18px, black calc(100% - 18px), transparent);
+  background: rgb(var(--paper) / .66);
+  mask: linear-gradient(to right, transparent, black 17px, black calc(100% - 17px), transparent),
+        linear-gradient(transparent, black 13px, black calc(100% - 13px), transparent);
   mask-composite: intersect;
 }
 .km-pane[data-solid="true"] { background: var(--surface-sheet); backdrop-filter: none; }
@@ -147,7 +148,8 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
 }
 .km-content textarea::placeholder { color: inherit; opacity: 1; }
 .km-content :focus-visible, .km-content[data-posture="Focus"] textarea { outline: 2px solid var(--ink); outline-offset: 3px; }
-.km-tools { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+/* Whole line boxes keep the caption baseline stable when the preview sticks. */
+.km-tools { display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 20px; }
 .km-tools button { width: 36px; height: 36px; border: 1px solid currentColor; border-radius: 50%; }
 .km-tools button:hover { background: var(--ink); color: var(--surface-sheet); }
 .km-tools button:last-child { margin-left: auto; }
@@ -181,10 +183,13 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
 .km-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 0 23px; }
 .km-panel-top { min-height: 72px; }
 h2 { font-weight: 550; font-size: 17px; letter-spacing: -.3px; }
-h3 { font-size: 14px; font-weight: 550; margin-bottom: 6px; }
+h3 { font-size: 14px; font-weight: 550; }
 h3 svg { color: var(--accent); }
 .km-section { border-top: 1px solid var(--line); padding: 16px 0 13px; }
-.km-slider { display: grid; align-items: center; gap: 10px; grid-template-columns: 86px minmax(50px, 1fr) 50px; min-height: clamp(34px, 4.7vh, 47px); }
+.km-section-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.km-level { font-size: 13px; gap: 5px; height: 32px; margin-block: -6px; color: var(--accent); padding-inline: 6px; border-radius: 6px; }
+.km-level:disabled { color: var(--quiet); opacity: .64; }
+.km-slider { display: grid; align-items: center; gap: 10px; grid-template-columns: 86px minmax(50px, 1fr) 50px; min-height: clamp(34px, 4.4vh, 47px); }
 .km-slider span { font-size: 13px; color: #d3d3de; }
 .km-slider span:last-child { font: 12px var(--mono); text-align: right; color: #dfd9fc; }
 .km-slider input {
@@ -235,7 +240,8 @@ h3 svg { color: var(--accent); }
   .km-layout { margin-top: 16px; }
   .km-preview { gap: 12px; }
   .km-panel-top { min-height: 60px; }
-  .km-section { padding-block: 12px; }
+  .km-section { padding-block: 10px; }
+  .km-slider { min-height: clamp(32px, 4.4vh, 35px); }
   .km-stage { height: clamp(320px, calc(100svh - 370px), 450px); }
 }
 @media (max-width: 560px) {
@@ -244,7 +250,7 @@ h3 svg { color: var(--accent); }
   .km-header > svg { width: 28px; height: 28px; }
   h1 { font-size: 17px; }
   .km-id { display: none; }
-  .km-status { order: 1; margin: 1px 0 0; width: 100%; font-size: 12px; }
+  .km-status { order: 1; margin: 1px 0 0; width: 100%; font-size: 12px; line-height: 18px; }
   .km-reset { margin-left: auto; min-height: 32px; padding-inline: 9px; }
   .km-choice { gap: 0; }
   .km-choice button { font-size: 12px; padding-inline: 8px; }

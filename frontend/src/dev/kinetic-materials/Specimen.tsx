@@ -4,7 +4,7 @@ import { LandingComposerGlass, resolveLandingComposerGlass } from "@/features/ch
 import { prefersReducedTransparency, onReducedTransparencyChange } from "@/theme/glassTreatment";
 import { mountRenderer, type RenderStatus } from "./renderer";
 import { scenes, type Scene } from "./scenes";
-import type { Material, Polarity, Posture, Rendering } from "./material";
+import { castShadow, type Material, type Polarity, type Posture, type Rendering } from "./material";
 
 export function useReducedTransparency() {
   const [reduced, setReduced] = useState(prefersReducedTransparency);
@@ -106,10 +106,10 @@ export function Specimen({ original, scene, theme, rendering, draft, showText, m
   useLayoutEffect(() => renderer.current?.update(material), [automatic, material]);
 
   const params = new URLSearchParams({ reference: "1", scene, theme, render: rendering });
-  const style = {
-    "--corner": (original ? 24 : material.radius) + "px",
-    "--density": solid ? 1 : material.smoke / 100,
-    "--shadow": `0 ${material.lift}px ${material.blur}px rgb(0 0 0 / ${Math.min(0.55, material.lift * 0.04)})`,
+  const style = original ? {} : {
+    "--corner": material.radius + "px",
+    "--density": material.smoke / 100,
+    "--shadow": castShadow(material, automatic && status === "WebGL 2"),
   } as CSSProperties;
 
   return (
@@ -120,7 +120,7 @@ export function Specimen({ original, scene, theme, rendering, draft, showText, m
         src={`./index.html?${params}`} />}
       <div className={original ? "km-pane" : "km-pane km-experiment"} data-solid={solid}>
         {automatic && <canvas aria-hidden="true" ref={canvas} style={{ visibility: status === "WebGL 2" ? "visible" : "hidden" }} />}
-        {!original && <div className="km-smoke" />}
+        {!original && !solid && <div className="km-smoke" aria-hidden="true" />}
         {showText && <Content {...draft} />}
       </div>
     </section>

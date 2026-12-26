@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Lab } from "@/dev/kinetic-materials/Lab";
-import { balanced, controls, presets, type Axis } from "@/dev/kinetic-materials/material";
+import { balanced, castShadow, controls, presets, projectLight, type Axis } from "@/dev/kinetic-materials/material";
 import * as renderer from "@/dev/kinetic-materials/renderer";
 import { scenes } from "@/dev/kinetic-materials/scenes";
 
@@ -50,6 +50,37 @@ describe("KM-01 optical coordinates", () => {
   });
 });
 
+describe("KM-01 simulated orientation", () => {
+  it("keeps projected light finite and shadow distance constant at the tilt limits", () => {
+    for (const angle of [0, 45, 90, 135, 180, 225, 270, 315, 360]) {
+      for (const roll of [-30, 0, 30]) {
+        for (const pitch of [-30, 0, 30]) {
+          const material = { ...balanced, angle, roll, pitch };
+          const { lightX, lightY, tiltX, tiltY } = projectLight(material);
+          expect(Math.hypot(lightX, lightY)).toBeCloseTo(1);
+          expect(tiltX).toBeCloseTo(roll / 60);
+          expect(tiltY).toBeCloseTo(pitch / 60);
+          const [x, y, blur] = castShadow(material, true).split(" ").map(Number.parseFloat);
+          expect(Math.hypot(x, y)).toBeCloseTo(material.lift);
+          expect(x * lightX + y * lightY).toBeCloseTo(-material.lift);
+          expect(blur).toBe(material.blur);
+        }
+      }
+    }
+  });
+
+  it("keeps density, bend and dispersion out of the light and shadow projection", () => {
+    const tilted = presets["Tilt study"];
+    const other = { ...tilted, smoke: 98, bend: 0, fringe: 5.5 };
+    expect(projectLight(tilted)).toEqual(projectLight(other));
+    expect(castShadow(tilted, true)).toEqual(castShadow(other, true));
+    expect(projectLight(tilted).lightX).toBeGreaterThan(0);
+    expect(projectLight(tilted).lightY).toBeLessThan(0);
+    expect(castShadow(tilted, false)).toBe(castShadow({ ...tilted, roll: 0, pitch: 0 }, true));
+    expect(castShadow({ ...tilted, shadow: 0 }, true)).toContain(" / 0)");
+  });
+});
+
 describe("KM-01 isolated workshop", () => {
   it("isolates coherent bend, dispersion and directional light from a flat comparison", () => {
     const { update, mount, scene } = fakeRenderer();
@@ -58,7 +89,7 @@ describe("KM-01 isolated workshop", () => {
     click("Text");
     select("Material preset", "Flat control");
     const flat = presets["Flat control"];
-    expect(flat).toMatchObject({ bend: 0, fringe: 0, light: 0, smoke: 0, lift: 0, roll: 0, pitch: 0 });
+    expect(flat).toMatchObject({ bend: 0, fringe: 0, light: 0, smoke: 0, lift: 0, shadow: 0, roll: 0, pitch: 0 });
     expect(update).toHaveBeenLastCalledWith(flat);
     select("Material preset", "Bend only");
     expect(update).toHaveBeenLastCalledWith({ ...flat, bend: 18 });
@@ -72,6 +103,33 @@ describe("KM-01 isolated workshop", () => {
     expect(update).toHaveBeenLastCalledWith({ ...flat, light: 100, angle: 180, bend: 9, falloff: 2.4, fringe: 1.2 });
     expect(mount).toHaveBeenCalledTimes(1);
     expect(scene).toHaveBeenCalledTimes(2);
+  });
+
+  it("changes theme without changing smoke, and levels tilt without resetting the specimen", () => {
+    const { update, mount } = fakeRenderer();
+    render(<Lab />);
+    select("Material preset", "Tilt study");
+    fireEvent.change(slider("Smoke"), { target: { value: 57 } });
+    fireEvent.change(slider("Shadow"), { target: { value: 63 } });
+    const material = { ...presets["Tilt study"], smoke: 57, shadow: 63 };
+    const pane = screen.getByRole("region", { name: "Experimental material" });
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Stay here" } });
+    const shadow = pane.style.getPropertyValue("--shadow");
+    const draws = update.mock.calls.length;
+    click("Light");
+    expect(pane).toHaveAttribute("data-theme", "Light");
+    expect(pane.style.getPropertyValue("--density")).toBe("0.57");
+    expect(pane.style.getPropertyValue("--shadow")).toBe(shadow);
+    expect(update).toHaveBeenCalledTimes(draws);
+    click("Level");
+    expect(pane.style.getPropertyValue("--shadow")).not.toBe(shadow);
+    expect(update).toHaveBeenLastCalledWith({ ...material, roll: 0, pitch: 0 });
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(input).toHaveValue("Stay here");
+    expect(mount).toHaveBeenCalledTimes(1);
+    click("Reset");
+    expect(update).toHaveBeenLastCalledWith(balanced);
   });
 
   it("submits all labelled controls without re-creating the context or reloading its scene", () => {
@@ -128,6 +186,9 @@ describe("KM-01 isolated workshop", () => {
     expect(screen.getByRole("status")).toHaveTextContent("CSS fallback");
     expect(slider("Bend")).toBeDisabled();
     expect(slider("Smoke")).toBeEnabled();
+    expect(slider("Shadow")).toBeEnabled();
+    expect(slider("Roll")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Level" })).toBeDisabled();
     click("Idle");
     click("Insert next sample");
     expect(screen.getByRole("textbox")).not.toHaveValue("");
@@ -138,6 +199,7 @@ describe("KM-01 isolated workshop", () => {
     expect(document.querySelector("canvas")).toBeNull();
     select("Rendering", "Solid");
     expect(slider("Smoke")).toBeDisabled();
+    expect(document.querySelector(".km-smoke")).toBeNull();
     click("Reset");
     expect(context).toHaveBeenCalledTimes(2);
   });
@@ -161,6 +223,8 @@ describe("KM-01 isolated workshop", () => {
     expect(screen.getByRole("combobox", { name: "Rendering" })).toBeDisabled();
     expect(document.querySelector("canvas")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("Reduced transparency");
+    expect(document.querySelector(".km-smoke")).toBeNull();
+    expect(slider("Pitch")).toBeDisabled();
     signal(false);
     expect(mount).toHaveBeenCalledTimes(2);
     expect(slider("Bend")).toBeEnabled();

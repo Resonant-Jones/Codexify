@@ -70,8 +70,8 @@ rectangles with progressively smaller corners. At inward depth `d`, the
 displacement fraction is `(1 − smoothstep(0, shoulder, d)) ^ falloff`.
 The slope reaches zero at both ends. Greater falloff concentrates the bend
 near the outer edge. The center contributes transparent black, leaving the
-underlying wallpaper visible at its native sampling. Source transparency is
-composited over the scene's slate background before the channels separate.
+underlying wallpaper visible at its native sampling. Each displaced color
+sample accounts for source transparency over the scene's slate background.
 The last 0.75 CSS px of displacement fades into the unmodified scene.
 
 The white highlight uses a separate directional lobe and two soft depth
@@ -80,6 +80,43 @@ change does not move it. Texture filtering can soften dense stripes on the
 shoulders, especially at narrow widths and high bend. This model does not
 simulate a measured index of refraction. Optical distances stay in CSS pixels
 while the canvas backing resolution is capped at 2×.
+
+## Evaluate density, depth and tilt
+
+Use **Dawn** with **Text** off first. Changing **Light** to **Dark** should
+leave the experimental material identical. Change **Smoke** and repeat. Turn
+**Text** back on to see the separate theme-dependent ink and backing. The backing
+is present at idle, during typing and while focused. It reduces the detail
+visible under text. At 100% smoke the opaque filter hides the optical detail.
+
+Choose **Tilt study**, then **Level**. Adjust **Roll** and **Pitch** with the
+pointer or arrow keys. Compare the light, displaced lines and shadow against
+the stationary text and buttons. **Level** resets both angles and preserves
+the other settings and draft. **Reset** restores the entire fixture.
+
+| Control | Range | Effect |
+| --- | --- | --- |
+| Bend | 0–28 px | Shared sample offset at the edge when level |
+| Shoulder | 8–64 px | Depth of the refracted region |
+| Falloff | 1–4× | Power applied to the smooth profile |
+| Dispersion | 0–6 px | Extra outward red and inward blue offset |
+| Radius | 12–48 px | Shape of the pane and its nested contours |
+| Light angle | 0–360° | Direction of the highlight and opposing shadow |
+| Intensity | 0–100% | Strength of the directional highlight |
+| Elevation | 0–28 px | Shadow offset distance, with fixed pane geometry |
+| Softness | 0–60 px | Shadow blur radius |
+| Shadow | 0–100% | Shadow opacity, independent of distance and softness |
+| Smoke | 0–100% | Opacity of a graphite filter, RGB (32, 39, 53) |
+| Roll and pitch | −30° to 30° each | Manual horizontal and vertical tilt, positive right and down |
+
+Roll and pitch contribute their sines to the projected light direction. The
+shadow falls opposite that direction. Tilt also biases the coherent bend by
+60% of the tilt vector, preserving zero displacement when Bend and Dispersion
+are zero. The shader runs on changes. There is no animation clock, inertia,
+motion sensor or permission prompt. Reduced motion uses the same static path.
+The CSS fallback retains the level shadow, smoke and readability backing.
+Solid mode also removes smoke and blur from the pane. Shadow softness still
+controls the shadow outside it. The reference retains its original settings.
 
 ## Checks
 

@@ -1,7 +1,10 @@
-import type { Material } from "./material";
+import { projectLight, type Material } from "./material";
 
 export type RenderStatus = "Loading" | "WebGL 2" | "CSS fallback";
 type GL = WebGL2RenderingContext;
+
+const scalarInputs = ["radius", "bend", "shoulder", "falloff", "fringe", "light"] as const;
+const opticalInputs = [...scalarInputs, "angle", "roll", "pitch"] as const;
 
 const vertex = `#version 300 es
 out vec2 uv;
@@ -16,8 +19,8 @@ precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform sampler2D wallpaper;
-uniform vec2 size, cover, sceneOffset;
-uniform float radius, bend, shoulder, falloff, fringe, angle, light, roll, pitch;
+uniform vec2 size, cover, sceneOffset, tilt, lightDirection;
+uniform float radius, bend, shoulder, falloff, fringe, light;
 
 vec3 sampleScene(vec2 point) {
   vec4 texel = texture(wallpaper, 0.5 + (point + sceneOffset) / cover);
@@ -51,9 +54,8 @@ float depthAndNormal(vec2 p, out vec2 normal) {
 // Light has its own depth response. Direction selects the illuminated part
 // of the perimeter. Positive y points down.
 float illumination(vec2 p, vec2 normal, float depth) {
-  vec2 direction = vec2(cos(radians(angle)), sin(radians(angle)));
-  float facing = max(dot(normal, direction), 0.0);
-  float tangent = dot(2.0 * p / size, vec2(-direction.y, direction.x));
+  float facing = max(dot(normal, lightDirection), 0.0);
+  float tangent = dot(2.0 * p / size, vec2(-lightDirection.y, lightDirection.x));
   float lobe = pow(facing, 1.5) * exp2(-1.6 * tangent * tangent);
   float glint = 1.0 - smoothstep(0.0, 2.8, depth);
   float glow = 1.0 - smoothstep(0.0, 15.0, depth);
@@ -65,7 +67,8 @@ void main() {
   vec2 normal;
   float depth = depthAndNormal(p, normal);
   float weight = pow(1.0 - smoothstep(0.0, shoulder, depth), falloff);
-  vec2 shift = weight * (normal * bend + vec2(roll, pitch) * 0.22);
+  // Tilt steers only the shared bend. Zero bend stays flat at any pose.
+  vec2 shift = weight * bend * (normal + 0.6 * tilt);
   vec2 split = weight * normal * fringe;
   vec2 sampleAt = p + shift;
   vec3 rgb = vec3(sampleScene(sampleAt + split).r,
@@ -179,7 +182,10 @@ export function mountRenderer(
     gl.uniform2f(gl.getUniformLocation(program, "size"), pane.width, pane.height);
     gl.uniform2f(gl.getUniformLocation(program, "cover"), frame.coverWidth, frame.coverHeight);
     gl.uniform2f(gl.getUniformLocation(program, "sceneOffset"), frame.offsetX, frame.offsetY);
-    for (const axis of ["radius", "bend", "shoulder", "falloff", "fringe", "angle", "light", "roll", "pitch"] as const) {
+    const { tiltX, tiltY, lightX, lightY } = projectLight(material);
+    gl.uniform2f(gl.getUniformLocation(program, "tilt"), tiltX, tiltY);
+    gl.uniform2f(gl.getUniformLocation(program, "lightDirection"), lightX, lightY);
+    for (const axis of scalarInputs) {
       gl.uniform1f(gl.getUniformLocation(program, axis), material[axis]);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -236,6 +242,8 @@ export function mountRenderer(
       image.src = url;
     },
     update(next: Material) {
+      // Smoke and shadow composite in CSS without invalidating the texture.
+      if (material && opticalInputs.every(key => next[key] === material[key])) return;
       material = next;
       draw();
     },
