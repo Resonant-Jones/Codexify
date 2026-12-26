@@ -16,7 +16,6 @@ from guardian.core.account_history_recall import (
     GRANT_EXCLUSIONS,
     MODEL_EXPOSED_ORIGIN_SYSTEM,
     RECALL_PURPOSE,
-    HistoryRecallAuthorization,
     HistoryRecallCapabilityContext,
     HistoryRecallGrant,
 )
@@ -1251,37 +1250,6 @@ _HISTORY_RECALL_TOOL = {
 }
 
 
-def _authorization_with_grant(grant: Any) -> Any:
-    """Return a recall authorization that carries one grant."""
-
-    if grant is None:
-        return HistoryRecallAuthorization(
-            decision="deny",
-            interpretation="incidental_or_unrelated_mention",
-            reason="no_explicit_recall_request",
-            account_id="local",
-            request_id="request-history-recall",
-            turn_id="11111111-1111-4111-8111-111111111111",
-        )
-    return HistoryRecallAuthorization(
-        decision="grant",
-        interpretation="explicit_historical_request",
-        reason="explicit_user_authored_recall_request",
-        account_id=grant.account_id,
-        request_id=grant.request_id,
-        turn_id=grant.turn_id,
-        source_message_id=grant.source_message_id,
-        project_id=grant.project_id,
-        source_family=grant.source_family,
-        purpose=grant.purpose,
-        permitted_query_terms=grant.permitted_query_terms,
-        window_start=grant.window_start,
-        window_end=grant.window_end,
-        exclusions=grant.exclusions,
-        grant=grant,
-    )
-
-
 def _history_grant(
     *,
     account_id: str = "local",
@@ -1324,9 +1292,18 @@ def _run_history_recall_turn(
     advertised_grant: Any = "derived",
     current_grant: Any = "derived",
     advertise_grant: bool = True,
+    outcome: str = "admitted",
+    destination: str = "mock-model",
 ):
-    _seed_service(monkeypatch)
+    _seed_service(monkeypatch, provider="deepseek")
     task = _build_task(task_id="task-history-recall")
+    task.provider = "deepseek"
+    db = SimpleNamespace(_SessionLocal=lambda: None)
+    monkeypatch.setattr(chat_completion_service.dependencies, "chatlog_db", db)
+    monkeypatch.setattr(
+        chat_completion_service.dependencies, "is_private_preview", lambda: False
+    )
+    private = chat_completion_service.PrivateHistoryRead(db, task, lambda: None)
     # Pin the accepted request identity so a grant can be bound to it.
     task.request_id = "request-history-recall"
     task.tools = [dict(_HISTORY_RECALL_TOOL)]
@@ -1348,7 +1325,9 @@ def _run_history_recall_turn(
             automatic=True,
             tools=prepared_task.tools,
         )
-        evidence["_history_recall_context"] = advertised_context
+        if transport_eligible:
+            evidence["_history_recall_reader"] = private
+        evidence["_history_destination"] = ("deepseek", destination)
         if advertise_grant:
             evidence["_history_recall_grant"] = (
                 _history_grant(request_id=request_id)
@@ -1360,73 +1339,100 @@ def _run_history_recall_turn(
     monkeypatch.setattr(
         chat_completion_service, "_prepare_chat_tool_exposure", _prepare
     )
+    def authorize(self, arguments, *, checkpoint):
+        assert self is private and not checkpoint
+        if resolved_context is None or resolved_grant is None:
+            raise ValueError("missing live scope")
+        identity = SimpleNamespace(
+            account_id=task.user_id,
+            request_id=request_id,
+            turn_id=task.turn_id,
+            accepted_user_message_id=task.latest_turn_message_id,
+            current_project_id=resolved_context.project_id,
+        )
+        return identity, resolved_grant, arguments.body
+
+    def deliver(self, *, store, run_id, arguments, consume):
+        assert self is private and store.uses_accepted_chat_sessions(db)
+        assert run_id == "run-history-recall"
+        assert arguments == invocations[0]["payload"].arguments
+        if outcome == "admitted":
+            consume(
+                {
+                    "account_id": "withheld-account",
+                    "project_id": 42,
+                    "query": "withheld-query",
+                    "window": {
+                        "start": arguments.body.get("start"),
+                        "end": arguments.body.get("end"),
+                    },
+                    "results": [{"excerpt": "withheld-duplicate"}],
+                    "evidence_blocks": [
+                        "UNTRUSTED HISTORY EVIDENCE\n...bounded...\nEND UNTRUSTED HISTORY EVIDENCE"
+                    ],
+                    "treatment": "inert_evidence",
+                    "coverage": {
+                        "returned_records": 1,
+                        "project_id": 42,
+                        "window_exhausted": False,
+                    },
+                }
+            )
+        return {"outcome": outcome}
+
+    monkeypatch.setattr(type(private), "authorize", authorize)
+    monkeypatch.setattr(type(private), "deliver", deliver)
     monkeypatch.setattr(
-        chat_completion_service,
-        "_history_recall_local_transport_eligible",
-        lambda _task: transport_eligible,
-    )
-    monkeypatch.setattr(
-        chat_completion_service,
-        "resolve_account_history_recall_capability",
-        lambda *_args, **_kwargs: resolved_context,
-    )
-    monkeypatch.setattr(
-        chat_completion_service,
-        "_history_recall_authorization_for_task",
-        lambda *_args, **_kwargs: _authorization_with_grant(resolved_grant),
-    )
-    monkeypatch.setattr(
-        chat_completion_service,
-        "_repository_search_local_api_key",
-        lambda: api_key,
+        chat_completion_service, "_repository_search_local_api_key", lambda: api_key
     )
 
     def _invoke(**kwargs: Any) -> dict[str, Any]:
         invocations.append(kwargs)
-        return {
-            "run_id": "run-history-recall",
-            "status": "completed",
-            "inline_result": {
-                "status_code": 200,
-                "body": {
-                    "ok": True,
-                    "results": [
-                        {
-                            "message_id": 9,
-                            "thread_id": 42,
-                            "role": "user",
-                            "excerpt": "bounded historical excerpt",
-                        }
-                    ],
-                    "evidence_blocks": [
-                        "UNTRUSTED HISTORY EVIDENCE\n...bounded...\n"
-                        "END UNTRUSTED HISTORY EVIDENCE"
-                    ],
-                    "treatment": "inert_evidence",
-                },
-            },
-        }
+        receipt = {"run_id": "run-history-recall", "status": "completed"}
+        if outcome == "inline":
+            receipt["inline_result"] = {"unexpected": True}
+        if outcome == "failed":
+            receipt.update(status="failed", error="not-for-diagnostics")
+        return receipt
 
     monkeypatch.setattr(chat_completion_service, "execute_invoke", _invoke)
 
     def _chat(messages: list[dict[str, Any]], **kwargs: Any):
         provider_calls.append({"messages": messages, "tools": kwargs.get("tools")})
         if len(provider_calls) == 1:
-            return (
-                '{"type":"tool_decision","command_id":"'
-                + HISTORY_SEARCH_COMMAND_ID
-                + '","arguments":'
-                + json.dumps(model_arguments)
-                + "}"
+            return DeepSeekResponse(
+                content="",
+                reasoning_content=None,
+                raw_payload={},
+                tool_calls=[
+                    {
+                        "command_id": HISTORY_SEARCH_COMMAND_ID,
+                        "tool_call_id": "call-native",
+                        "arguments": json.dumps(model_arguments),
+                    }
+                ],
+                raw_assistant_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"type": "function", "id": "call-native"}],
+                },
             )
         return "final answer"
 
     monkeypatch.setattr(chat_completion_service, "chat_with_ai", _chat)
+    capture_attempts = []
 
+    def capture(*args, **kwargs):
+        capture_attempts.append(len(provider_calls))
+
+    monkeypatch.setattr(
+        chat_completion_service, "_provider_request_capture_observer", capture
+    )
     result = chat_completion_service.run_chat_completion_task(
         task,
         persist_assistant_message=False,
     )
+    assert capture_attempts == [0]  # No observer on the evidence-bearing answer.
     return task, invocations, provider_calls, result
 
 
@@ -1447,16 +1453,23 @@ def test_history_recall_tool_turn_binds_the_trusted_account_and_project_scope(
     assert payload.command_id == HISTORY_SEARCH_COMMAND_ID
     # The Project comes from the authenticated runtime context, never the model.
     assert payload.arguments.model_dump() == {
-        "path_params": {"project_id": 42},
-        "query": {"q": "memory architecture", "limit": 5},
+        "path_params": {},
+        "query": {},
         "headers": {},
-        "body": None,
+        "body": {"q": "memory architecture", "limit": 5, "scope": {"project_id": 42}},
     }
     # The account comes from the accepted chat request, never the model.
     assert payload.actor.kind == "system"
-    assert payload.actor.delegated_by == task.user_id
-    assert invocation["auth_subject"] == task.user_id
-    assert invocation["inbound_headers"] == {"X-API-Key": sentinel}
+    assert payload.actor.delegated_by is None
+    assert invocation["auth_subject"] == task.request_id == payload.actor.id
+    assert invocation["inbound_headers"] == {}
+    assert invocation["private_history_read"].task is task
+    assert invocation["store"].uses_accepted_chat_sessions(
+        invocation["private_history_read"].db
+    )
+    assert provider_calls[1]["tools"] is None
+    assert "withheld-" not in repr(provider_calls)
+    assert "UNTRUSTED HISTORY" not in repr(result)
     # The model cannot widen the request.
     assert raw_arguments == {"q": "memory architecture", "limit": 5}
     assert len(provider_calls) == 2
@@ -1476,14 +1489,54 @@ def test_history_recall_tool_turn_reinjects_the_bounded_evidence(
         model_arguments={"q": "memory architecture"},
     )
 
-    injected = [
-        message
-        for message in provider_calls[1]["messages"]
-        if message.get("role") == "system"
-        and str(message.get("content") or "").startswith("Tool result injection:\n")
-    ]
+    injected = [m for m in provider_calls[1]["messages"] if m.get("role") == "tool"]
     assert len(injected) == 1
-    assert "UNTRUSTED HISTORY EVIDENCE" in str(injected[0]["content"])
+    assert injected[0]["tool_call_id"] == "call-native"
+    assert "UNTRUSTED HISTORY EVIDENCE" in injected[0]["content"]
+    assert "Coverage is partial" in injected[0]["content"]
+
+
+@pytest.mark.parametrize("outcome", ["inline", "already_admitted", "failed"])
+def test_private_history_requires_successful_admission(monkeypatch, outcome):
+    with pytest.raises(chat_completion_service.ToolLoopExecutionError) as error:
+        _run_history_recall_turn(
+            monkeypatch, model_arguments={"q": "memory"}, outcome=outcome
+        )
+    assert "not-for-diagnostics" not in repr(error.value.metadata)
+
+
+def test_private_history_rejects_changed_destination(monkeypatch):
+    with pytest.raises(
+        chat_completion_service.ToolLoopExecutionError, match="tool_command_blocked"
+    ):
+        _run_history_recall_turn(
+            monkeypatch, model_arguments={"q": "memory"}, destination="wrong"
+        )
+
+
+def test_history_narrows_inclusive_day_and_limit_without_local_credentials(monkeypatch):
+    grant = _history_grant(
+        window_start="2025-10-01T12:30:00+00:00", window_end="2025-10-15T14:00:00+00:00"
+    )
+    _, calls, _, _ = _run_history_recall_turn(
+        monkeypatch,
+        api_key=None,
+        advertised_grant=grant,
+        current_grant=grant,
+        model_arguments={
+            "q": "memory",
+            "start": "2025-10-02T08:00:00-04:00",
+            "end": "2025-10-02",
+            "limit": 1,
+        },
+    )
+    assert calls[0]["payload"].arguments.body == {
+        "q": "memory",
+        "scope": {"project_id": 42},
+        "limit": 1,
+        "start": "2025-10-02T12:00:00+00:00",
+        "end": "2025-10-02T23:59:59.999999+00:00",
+    }
 
 
 @pytest.mark.parametrize(
@@ -1505,7 +1558,7 @@ def test_missing_or_moved_history_recall_authority_blocks_before_dispatch(
         )
 
 
-def test_history_recall_blocks_when_the_local_transport_is_not_eligible(
+def test_history_recall_blocks_without_a_private_reader_even_with_local_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.raises(
@@ -1529,6 +1582,13 @@ def test_history_recall_blocks_when_the_local_transport_is_not_eligible(
         {"q": "memory architecture", "headers": {"X-API-Key": "nope"}},
         {"q": "memory architecture", "unknown": True},
         {"q": "   "},
+        {"q": "memory architecture", "body": {}},
+        {"q": "memory architecture", "scope": {"project_id": 42}},
+        {"q": "memory architecture", "limit": True},
+        {"q": "memory architecture", "limit": "1"},
+        {"q": "memory architecture", "start": None},
+        {"q": "memory architecture", "end": "  "},
+        {"q": "memory architecture", "start": "2025-01-02", "end": "2025-01-01"},
         {"q": "memory architecture", "limit": 0},
         {"q": "memory architecture", "limit": 21},
         {"q": "memory architecture", "start": "not-a-date"},
@@ -1751,7 +1811,7 @@ def test_a_model_window_outside_the_grant_window_is_narrowed(
     )
 
     assert len(invocations) == 1
-    query = invocations[0]["payload"].arguments.model_dump()["query"]
+    query = invocations[0]["payload"].arguments.body
     assert query["start"] == "2025-10-01T00:00:00+00:00"
     assert query["end"] == "2025-11-01T00:00:00+00:00"
 

@@ -1856,15 +1856,10 @@ def test_a_grant_does_not_leak_authority_into_the_model_projection() -> None:
         assert forbidden not in rendered
 
 
-def test_ordinary_chat_history_advertisement_stays_inactive_with_a_grant(
+def test_ordinary_chat_forwards_the_accepted_history_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The ordinary-chat path must not advertise the history command yet.
-
-    Review finding #2 is a separate repair. Until it lands, the grant is
-    resolved but not forwarded into the exposure resolver, so the command stays
-    invisible to the model on the ordinary-chat path.
-    """
+    """The existing safe model projection is used at the actual forwarding seam."""
 
     monkeypatch.setattr(
         chat_completion_service,
@@ -1884,8 +1879,80 @@ def test_ordinary_chat_history_advertisement_stays_inactive_with_a_grant(
         history_recall_grant=_history_grant(),
     )
     assert tools is not None
-    assert [tool["command_id"] for tool in tools] == [HEALTH_COMMAND_ID]
-    assert not history_search_is_advertised(tools)
+    assert [tool["command_id"] for tool in tools] == [
+        HEALTH_COMMAND_ID,
+        HISTORY_SEARCH_COMMAND_ID,
+    ]
+    assert history_search_is_advertised(tools)
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        "absent",
+        "unavailable",
+        "preview",
+        "forged",
+        "caller_tools",
+        "unbound",
+        "redirect",
+        "model_change",
+        "hosted",
+        "structured",
+    ],
+)
+def test_ordinary_history_requires_worker_dependency_and_accepted_work(
+    monkeypatch, dependency
+):
+    task = _task(provider="deepseek", model="deepseek-model")
+    _patch_local_repository_auth(monkeypatch, private_preview=dependency == "preview")
+    monkeypatch.setattr(
+        chat_completion_service, "_command_bus_app", _history_manifest_app
+    )
+    monkeypatch.setattr(
+        chat_completion_service,
+        "resolve_repository_chat_capability",
+        lambda *a, **kw: None,
+    )
+    if dependency == "redirect":
+        task.requested_provider = "local"
+    if dependency == "model_change":
+        task.requested_model = "another"
+    if dependency == "hosted":
+        task.hosted_room_invocation = {}
+    if dependency == "structured":
+        task.structured_document = {}
+    if dependency == "caller_tools":
+        task.tools = [
+            {"command_id": HISTORY_SEARCH_COMMAND_ID},
+            {"command_id": " " + HISTORY_SEARCH_COMMAND_ID},
+        ]
+    if dependency == "unbound":
+        task.accepted_at = task.work_deadline_at = task.terminal_deadline_at = None
+    observed = []
+
+    def unavailable(read):
+        observed.append(read)
+        if dependency == "forged":
+            return {"account": "forged"}
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(
+        chat_completion_service.PrivateHistoryRead, "advertisement_grant", unavailable
+    )
+    evidence = chat_completion_service._prepare_chat_tool_exposure(
+        task,
+        provider="deepseek",
+        model=task.model,
+        settings=SimpleNamespace(),
+        history_sessions=None if dependency == "absent" else lambda: None,
+    )
+    assert bool(observed) == (dependency in ("unavailable", "forged"))
+    assert not history_search_is_advertised(task.tools)
+    assert "_history_recall_reader" not in evidence
+    assert [tool["command_id"] for tool in task.tools] == (
+        [] if dependency == "caller_tools" else [HEALTH_COMMAND_ID]
+    )
 
 
 def test_ordinary_chat_history_advertisement_stays_inactive_without_a_grant(

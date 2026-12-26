@@ -29,8 +29,9 @@ provider continuation and deterministic coverage proof.
 
 **CX-RECALL-IMPRINT-GOV-01 · Ratified by Resonant Jones, 2026-11-25.**
 At the reviewed revision the search route returns bounded excerpts, scans at most
-500 threads, and admits native history in one authorized Project. The model worker
-is limited to local single-account transport and ordinary chat withholds the tool.
+500 threads, and admits native history in one authorized Project. At that revision the worker
+was limited to local single-account transport and withheld the ordinary-chat tool.
+Section 11 describes the local worker candidate.
 The ratified traversal, source open and Preview dispatch require separate implementation.
 
 **Search.** Derive identity from the accepted owner request. Default to its Project.
@@ -549,8 +550,8 @@ custody gap is distinguished in
 
 Origin classification never grants recall permission; the request grant cannot
 override origin exclusion. Imported human inspection and ADR-016's separately
-bounded Chronicle authorizations remain unchanged. Ordinary-chat advertisement
-stays inactive, and this document makes no PostgreSQL or live-worker claim.
+bounded Chronicle authorizations remain unchanged. That origin check alone
+permits no ordinary-chat advertisement. See §11 for the separate worker gate.
 
 ### 3.11 Native user-message origin stamping (2026-11-02)
 
@@ -925,6 +926,9 @@ are resolved by Guardian and injected server-side.
 
 ### 4.3 Result surface
 
+This example shows the authenticated route. Section 12 describes the
+smaller projection that can reach the answer callback.
+
 ```json
 {
   "ok": true,
@@ -975,8 +979,8 @@ do, so a caller can distinguish "no match" from "scope excluded".
 
 ## 5. Trusted account binding
 
-The account identity is resolved in three independent places, and all three
-must agree.
+The route and worker supply independently verified principals to the same
+reader. Their account and ownership rules must agree.
 
 1. **Route principal** (`guardian/routes/chat.py::_history_recall_principal`).
    The principal is built from authenticated authority only:
@@ -997,11 +1001,13 @@ must agree.
    pass a different one. It then compares `projects.user_id` against that
    account and rejects any mismatch or ownership conflict.
 
-3. **Worker tool turn** (`guardian/core/chat_completion_service.py`). For a
-   queued tool call, the Command Bus dispatch is bound to
-   `auth_subject = task.user_id` — the trusted account of the accepted chat
-   request — and the Project scope is re-resolved from that same account
-   immediately before the query runs.
+3. **Worker tool turn** (`guardian/core/chat_completion_service.py`). The
+   private Command Bus actor and `auth_subject` identify the accepted
+   request. The tool turn identifies its session. Guardian re-reads the
+   original account, task, turn, user message and revision from the live
+   accepted attempt, then verifies current Project and thread ownership.
+   Only the server adds the authorized Project to the internal command.
+   No operator key, loopback request or delegated actor supplies authority.
 
 The model can therefore never select a different account: it has no field that
 names one, and every server-side resolution is anchored to the authenticated
@@ -1089,22 +1095,18 @@ an authenticated current-request choice and a Guardian-issued grant bounded
 by the owner's eligible resources and strict Project restrictions. The
 implemented resolver remains Project-scoped.
 
-### 9.2 Multi-user and remote deployments — worker lane not eligible
+### 9.2 Shared-worker qualification and serving boundary
 
-The route itself works in every mode in which an account session resolves. The
-**worker-executed tool lane** is confined to the accepted local posture —
-local auth mode, single account, no private preview — exactly like the existing
-`repository.search` tool lane. In that posture the transport carries the
-configured account identity, so the account binding is unambiguous.
+The route keeps its authenticated access rules. The worker uses the
+[ADR-112 accepted-work binding](adr/112-trusted-worker-account-bound-dispatch.md#recall-on-the-trusted-preview-worker)
+and the private Command Bus handler. A process-local session factory supplies
+dedicated read-only PostgreSQL connections. Each accepted task must establish
+fresh authority. Worker slots share no grants, account state or evidence.
 
-In remote or multi-user deployments the loopback Command Bus transport carries
-only the operator key, so the account cannot be recovered from the transport.
-Rather than resolve a possibly-wrong account, the lane fails closed.
-
-GOV-01 extends the [ADR-112 accepted-work binding](adr/112-trusted-worker-account-bound-dispatch.md#recall-on-the-trusted-preview-worker) to Recall. Guardian must
-bind the accepting account, accepted message, task, live attempt and exact
-Recall operation to current policy. The connector pilot grants no Recall
-permission. Implementation and shared-worker isolation proof remain pending.
+The synthetic qualification uses two authenticated accounts on one queue
+worker. Normal startup supplies no factory. Remote deployment, Private
+Preview and live model exposure require separate decisions. The connector
+pilot and local operator credential grant no Recall authority.
 
 ### 9.3 Imported archive model exposure in the initial search
 
@@ -1163,16 +1165,16 @@ invalid index that requires inspection and concurrent removal before retry.
 The deadline remains the physical execution bound; row budgets do not guarantee
 fixed physical I/O or a particular PostgreSQL plan.
 
-The authorization layer adds a bounded read of its own, on the same canonical
-store: one thread row, one Project row, and exactly one message row fetched
-**by primary key**. It reads no historical evidence. It runs only in the
-accepted local single-user posture, because that is the only posture in which
-the transport can carry the configured account identity.
+The worker resolves accepted intent and live account, attempt, thread,
+Project and source custody before exposing Search. This step reads the
+accepted request and verifies the restricted connection. It performs no
+historical search. The existing private verification and admission limits
+still apply, including refusal on a Project version scan overflow.
 
 ## 11. Tool advertisement and execution
 
-The two boundaries are independent, and each re-derives the grant from the
-trusted request context.
+Guardian derives authority from the accepted request at advertisement,
+execution and evidence admission. Any later denial stops evidence use.
 
 ### 11.1 Advertisement gate
 
@@ -1195,47 +1197,47 @@ trusted request context.
 
 ### 11.2 Execution gate
 
-Immediately before the history command is dispatched, the worker:
+The worker requires one correlated call from the original destination,
+actual advertisement to that model, and the same live grant for the
+accepted message and revision. It rechecks the account, task, turn,
+Project, permitted topic, purpose, exclusions and original work deadline.
+A missing reader, denied permission, changed destination or stale attempt
+cannot authorize a search.
 
-1. requires the advertised recall capability context;
-2. requires the accepted local transport posture;
-3. re-resolves the canonical Project from the authenticated account;
-4. requires the advertised grant to be present and to be a real grant;
-5. **re-derives the authorization from the trusted request context** and
-   compares it against the advertised grant;
-6. checks that both grants are still live for this account, request, turn,
-   source message, and Project, and that the accepted request has not expired;
-7. binds the model's formulation to the grant — the search text must stay
-   inside the grant's topic and the window inside the grant's temporal
-   bounds.
+The worker validates the unchanged §4.2 schema before the tool checkpoint.
+Only `q`, `start`, `end` and `limit` are permitted. It parses the optional
+bounds using §4.1, intersects them with the grant, and rejects disjoint,
+invalid, blank, null or unzoned bounds. An omitted limit means 20. A supplied
+limit must be an integer from 1 through 20. The effective UTC window, query,
+nondefault limit and server-resolved Project determine the frozen arguments.
+An equivalent instant reuses the checkpoint. A changed effective window or
+limit conflicts with it.
 
-A stale, mismatched, missing, expired, or revoked execution context denies
-retrieval before the Command Bus is reached. A direct or forged invocation
-cannot bypass the gate: the command is absent from the advertised set, the
-advertised grant is absent from the evidence, or the re-derived grant
-disagrees with the advertised one.
+The in-process handler validates those bounds again and passes them to
+the typed reader. Only the private run holds the packet. Its public receipt
+has no inline evidence. Before admission Guardian checks the stored query,
+effective window, count, rendering and exact source versions. A successful
+conditional claim commit permits one handoff to the answer callback.
+Cancellation, observed revocation or a changed source can still withhold
+unsent evidence. Retries cannot renew the deadline or repeat a committed
+handoff.
 
-- The existing one-tool-turn limit, command allowlisting, checkpoint behavior,
-  and tool-result reinjection semantics are unchanged.
-- The grant itself is never rendered into the provider payload.
+### 11.3 Ordinary-chat binding under RES-46
 
-### 11.3 Ordinary-chat advertisement is still inactive
+The [CX-RECALL-GOV-03](decisions/recall-native-only-sequencing-exception.md)
+exception covers local implementation and synthetic qualification of explicit
+native requests in the current Project. Only the ordinary accepted worker
+path with a dedicated reader and a compatible DeepSeek tool projection
+can offer Search. The strict single-tool local transport cannot represent
+the free-form schema. Hosted rooms, structured-document requests, Preview
+and caller-supplied tool lists receive no Recall capability. No fallback
+destination inherits the advertisement or the answer.
 
-The ordinary-chat path resolves the grant but does not yet forward it into
-the exposure resolver, because review finding #2 — the missing forwarding of
-the history capability in the main ordinary-chat integration — is a separate
-repair. The command therefore stays invisible to the model on that path even
-when a grant exists.
-
-This is asserted by test, not assumed. The authorization gates are proven
-independently of that availability failure, so the two concerns cannot mask
-each other.
-
-The [CX-RECALL-GOV-03](decisions/recall-native-only-sequencing-exception.md) native-only sequencing exception permits separately authorized
-qualification of the ordinary-chat binding. Advertisement remains inactive
-until that binding is implemented and qualified. Imported and unproven
-evidence remains excluded. Native-only qualification cannot establish
-imported-history eligibility, source-opening authority or serving approval.
+The fixture supplies the factory directly at worker construction and
+replaces inference at the transport boundary. Neither queue data nor any
+serving configuration enables this path. The default worker continues to
+withhold Search. Imported, unproven and conflicting origins remain
+excluded. This work grants no original-source opening or serving approval.
 
 ## 12. Evidence handling in the model context
 
@@ -1265,11 +1267,18 @@ content inside a recalled message remains inert: it is delimited, carries
 `Instruction authority: none`, and travels as data inside the existing bounded
 tool-result channel.
 
-The transport for that channel is the pre-existing tool-result reinjection
-mechanism, which places the result in a system-role message. That mechanism is
-preserved rather than redesigned, because it is shared by every command-bus
-tool. The recall block itself carries no authority fields; it is data inside
-that channel.
+The private answer uses a single correlated `tool` message after the
+assistant call. Only the bounded evidence blocks, time window, selected
+coverage fields and evidence-handling instructions reach the answer.
+The continuation offers no tools. Guardian withholds the grant, private
+run, query envelope, account and Project bindings, and raw result objects.
+The answer request is excluded from provider capture and durable tool
+transcript replay.
+
+Coverage describes the final READ COMMITTED statement at read time.
+Observed coverage drift downgrades a negative result to unconfirmed.
+Truncation, a reached limit or incomplete verification must be disclosed.
+Cancellation, expiry and read or admission failure supply no empty result.
 
 Guardian is expected to distinguish, in its answer:
 
@@ -1295,6 +1304,23 @@ service converts an unexpected read failure into
 `AccountHistoryRecallUnavailable`, which the route maps to `503`.
 
 ## 14. Validation results
+
+### RES-46 local synthetic qualification
+
+The local implementation check exercised the six reader, route, exposure,
+tool-loop, account custody and intent suites (372 tests). The
+`test_ordinary_native_recall_on_shared_worker` fixture drove 82 accepted
+synthetic requests through Redis, a shared worker and disposable PostgreSQL.
+It observed ten synchronized repetitions each of overlapping accounts,
+source revision, Project revocation and cancellation before and after the
+admission commit. It also checked bounded retries, altered rendering,
+negative coverage and the exclusion of imported and unproven matches.
+
+The fixture uses mocked inference. Its checks cover the actual wire
+projection and a synthetic answer. They cannot establish a live model's
+reasoning, citation quality or resistance to instructions inside evidence.
+Independent qualification of the exact candidate and a separate serving
+decision remain required. Earlier results below describe their own revisions.
 
 The 2026-11-05 architecture acceptance supplies no runtime proof for the new
 custody column or reader. Historical results below describe their dated
@@ -1565,7 +1591,9 @@ is not repaired here; it is analyzed in
 | `guardian/core/account_history_recall.py` | Bounded retrieval service, the worker capability resolver, and the request-scoped authorization decision, grant, and conservative recognizer |
 | `guardian/routes/chat.py` | `_history_recall_principal` and the authenticated read-only route |
 | `guardian/tools/chat_exposure.py` | Grant-gated advertisement and the fixed model projection |
-| `guardian/core/chat_completion_service.py` | Trusted scope binding, grant re-derivation, grant-bounded argument hydration, and bounded dispatch |
+| `guardian/core/chat_completion_service.py` | Grant forwarding, effective argument checkpoint, bounded private dispatch and correlated answer |
+| `guardian/workers/chat_worker.py` | Per-task reader factory binding and destination enforcement |
+| `guardian/native_tools/handlers/history_recall.py` | Accepted authority, restricted reads, result validation and evidence admission |
 | `guardian/core/db.py` | The shared reserved message-origin custody rule, the trusted `NativeOriginAssertion` capability, its backend-owned producer, the source-lineage conflict detector, and the canonical enrichment statement |
 | `guardian/core/pgdb.py` | Canonical Postgres message insert, applying the custody rule; the trusted native-creation method `create_native_user_message`; and the accepted assistant-completion writer `create_assistant_message_for_completion_attempt`, which mints the native-origin assertion inside its attempt-binding transaction |
 | `guardian/workers/chat_worker.py` | Worker enrichment merges, applying the canonical custody statement; and the atomic assistant persistence branch that calls the accepted completion writer |
@@ -1585,17 +1613,16 @@ mainline classification work from remaining custody and runtime limitations:
 | Finding | Status |
 | --- | --- |
 | #1 — PostgreSQL `get_session` mismatch | **Route wiring repaired; qualification partial.** The authenticated route now uses the existing session factory fallback and starts a PostgreSQL read-only transaction. A disposable PostgreSQL route test exercises a native result; coverage and other qualification gaps remain. See the [partial receipt](proofs/recall-native-reader-coverage.md). |
-| #2 — Missing ordinary-chat advertisement forwarding | **Open.** Deliberately not repaired. The ordinary-chat path resolves the grant but does not forward it, so the command stays invisible to the model there. |
+| #2 — Missing ordinary-chat advertisement forwarding | The local RES-46 candidate forwards a verified worker grant under §11.3. Serving remains disabled. |
 | #3 — Message-level imported provenance filtering | **Stage 1B candidate, with disposable PostgreSQL proof.** The classifier verifies same-row native custody or exact trusted legacy assistant evidence. The content-bearing PostgreSQL statement requires that same evidence, including the current binding set and Project/thread scope. The reader preserves origin exclusions and emits content-free counters. Imported history remains excluded from this native reader. |
 | #4 — Ownership treated as sufficient authorization | **Closed by this change.** A request-scoped, Guardian-owned authorization decision now gates both advertisement and execution. |
 | #5 — 500-thread coverage truncation | **Native reader candidate:** bounded pages and separate cumulative thread and candidate budgets replace the silent caps, with PostgreSQL qualification recorded in the [receipt](proofs/recall-native-reader-coverage.md). Independent acceptance remains outstanding; this does not qualify broader Stage 1. |
 
 The table records the earlier review. RES-43 subsequently qualified the native
-reader and PR #1169 integrated the reader and worker. RES-45 human acceptance
-remains pending. Finding #2 remains open and subject to the sequencing and
-authorization requirements in §11.3. Imported-history use remains separate. The Stage 1B proof
-exercises canonical reads directly on disposable PostgreSQL, without
-qualifying the route or shared worker. Unsupported producers remain unproven,
+reader and PR #1169 integrated the reader and worker. The local RES-46 candidate addresses
+finding #2 only within §11.3. Imported-history use remains separate. The
+Stage 1B proof exercises canonical reads directly on disposable PostgreSQL,
+without qualifying the route or shared worker. Unsupported producers remain unproven,
 and proof-preserving cross-installation restore needs its own authorization.
 
 

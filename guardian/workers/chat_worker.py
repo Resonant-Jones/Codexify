@@ -1999,11 +1999,13 @@ def _run_chat_completion_task_compat(
             },
         )
     settings = get_settings()
+    reader_factory = _history_sessions.get()
     tool_exposure = _chat_completion_service._prepare_chat_tool_exposure(
         task,
         provider=provider,
         model=model,
         settings=settings,
+        **({"history_sessions": reader_factory} if reader_factory is not None else {}),
     )
     turn_id = _extract_turn_id(task)
     requested_provider = _normalize_provider_override(
@@ -2204,11 +2206,16 @@ def _run_chat_completion_task_compat(
         if _is_accepted_chat_deadline_failure(exc):
             _add_deadline_failure_context(exc)
         failure_meta = _task_error_metadata(exc)
-        should_rescue = _provider_fallback_allowed(
-            exc,
-            selection_source=selection_source,
-            provider_pinned=provider_pinned,
-            visible_output_emitted=visible_output_emitted,
+        # A different destination cannot inherit a history advertisement,
+        # continuation, or even a partially consumed private admission.
+        should_rescue = (
+            "_history_recall_reader" not in tool_exposure
+            and _provider_fallback_allowed(
+                exc,
+                selection_source=selection_source,
+                provider_pinned=provider_pinned,
+                visible_output_emitted=visible_output_emitted,
+            )
         )
         fallback_candidates = []
         if should_rescue:
@@ -2874,6 +2881,10 @@ def _project_terminal_authority(
 
 
 _worker_attempt: ContextVar[dict | None] = ContextVar("worker_attempt", default=None)
+# Infrastructure only. Never read a factory, scope or permission from a task.
+_history_sessions: ContextVar[Callable | None] = ContextVar(
+    "history_sessions", default=None
+)
 
 
 async def _execute_private_history_read(task, *, query, sessions, store, app):
@@ -3916,7 +3927,12 @@ def _initialize_worker() -> None:
     _publish_worker_heartbeat("starting")
 
 
-def run_forever() -> None:
+def run_forever(*, history_sessions: Callable | None = None) -> None:
+    """Run the queue. Only an explicit in-process composition can supply a reader.
+
+    The normal worker entry point supplies none. A factory creates dedicated
+    read-only sessions, never a shared user context, grant or evidence cache.
+    """
     _initialize_worker()
     logger.info(
         "[chat-worker] started queue=%s concurrency=%s",
@@ -3945,9 +3961,11 @@ def run_forever() -> None:
         heartbeat_wake.set()
 
     def run_owned_task(task: ChatCompletionTask) -> None:
+        reader_token = _history_sessions.set(history_sessions)
         try:
             _run_chat_task(task)
         finally:
+            _history_sessions.reset(reader_token)
             # _run_chat_task owns terminal persistence and lock cleanup. Keep
             # activity until that entire lifecycle has returned or raised.
             release_activity()

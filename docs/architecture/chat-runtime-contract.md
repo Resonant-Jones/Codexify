@@ -337,8 +337,19 @@ Intent is nonterminal. The worker still owns terminal evidence and the
 durable assistant link still establishes completion. A successful request
 does not prove that generation stopped.
 
-The private, in-process Recall binding is confined to qualification. It
-uses the original accepted work deadline and the existing Command Bus run.
+The local RES-46 candidate binds the ordinary accepted worker loop to
+private native Recall for synthetic qualification. Normal worker startup
+supplies no reader. The process may supply dedicated read-only sessions
+directly to `run_forever`. Each worker slot binds that factory only for
+the current task and clears it on exit. The queue cannot supply it.
+
+The worker derives an explicit native grant for the current Project from
+the accepted message and revision. It checks the destination and restricted
+session before advertising Search. A model may narrow the dates and result
+count through the existing schema. Guardian freezes the effective arguments,
+rechecks accepted authority and uses the private in-process Command Bus
+with the original work deadline. No loopback credential participates.
+
 A read-only role executes the typed Project search. The canonical writer
 then checks the live attempt, frozen command, accepted intent, authority,
 returned source versions and all relevant assistant bindings under bounded
@@ -366,8 +377,14 @@ Project downgrades coverage to partial and an empty packet to
 `could_not_confirm`. The reader, grant, budgets and exclusions remain
 governed by the [Recall contract](account-history-recall-contract.md).
 The [admission proof](proofs/2026-12-22-res45ae-evidence-admission.md)
-records the synthetic boundary. This path adds no ordinary-chat command,
-imported-history access, source opening or Preview activation.
+records the original synthetic boundary.
+
+Only the committed admission callback may send the bounded inert blocks
+and coverage in a correlated tool result. The same destination receives
+one answer request with no tools, fallback, request capture or persisted
+tool transcript. The normal assistant answer and terminal ledger retain
+their existing lifecycle. This path adds no memory write, imported-history
+access, source opening, serving switch or Preview activation.
 
 ## UI Status Mapping
 
