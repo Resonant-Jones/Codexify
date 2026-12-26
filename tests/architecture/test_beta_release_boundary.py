@@ -456,208 +456,6 @@ def _section_until(text: str, start: str, end_pattern: str) -> str:
     return match.group("body")
 
 
-# ---------------------------------------------------------------------------
-# 14b. Bounded release-proof helpers
-# ---------------------------------------------------------------------------
-#
-# The release contract is expressed as bounded subject, predicate and status
-# checks rather than as one fixed piece of prose, and rather than as a general
-# natural-language parser. Anything ambiguous or contradictory fails closed.
-
-# Ordinary Markdown list markers: "-", "*", "+", "1." and "1)".
-_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
-
-# The HOLD declaration must name the release gate or release posture. A gate
-# of another kind (a model gate, say) does not prove the release gate.
-_RELEASE_GATE_SUBJECT = re.compile(
-    r"\brelease\s+gate\b|\brelease\s+posture\b",
-    re.IGNORECASE,
-)
-
-# An affirmative declaration that a gate is on HOLD.
-_ACTIVE_HOLD_DECLARATION = re.compile(
-    r"\b(?:remains?|is|stays?|holds?|still)\b\s*`?HOLD`?(?![A-Za-z])",
-    re.IGNORECASE,
-)
-
-# A release gate that is not on HOLD.
-_RELEASE_GATE_NEGATIVE = re.compile(
-    r"\b(?:not|never|no\s+longer|isn't|is\s+no\s+longer)\b[^\n.;]{0,30}?\bhold\b"
-    r"|\bhold\b[^\n.;]{0,30}?\b(?:lifted|cleared|removed|dropped|waived|"
-    r"rescinded|retired)\b"
-    r"|\b(?:is|are)\s+(?:open|lifted|ready|released)\b"
-    r"|\bno\s+longer\s+on\s+hold\b",
-    re.IGNORECASE,
-)
-
-# A readiness claim. The negation must sit immediately before the phrase, so
-# an unrelated negation earlier in the sentence cannot hide a promotion.
-_RELEASE_READY_PHRASE = re.compile(
-    r"\b(?:ready\s+to\s+ship|ready\s+for\s+release|release[-\s]ready|"
-    r"generally\s+available)\b",
-    re.IGNORECASE,
-)
-_RELEASE_READY_NEGATION = re.compile(
-    r"(?:\bnot|\bnever|\bno\s+longer)\s+(?:yet\s+)?$",
-    re.IGNORECASE,
-)
-
-# The canonical supported installation path.
-_SUPPORTED_PROFILE_NAME = "v1-local-core-web-mcp"
-_COMPOSE_INSTALL_PATH = "local Docker Compose"
-_SUPPORTED_CLAIM = re.compile(
-    r"\bsupported\s+install(?:ation)?\s+path\b"
-    r"|\b(?:is|are|remains?)\s+(?:the\s+)?(?:named\s+)?supported\b"
-    r"|\bsupports?\b",
-    re.IGNORECASE,
-)
-_UNSUPPORTED_CLAIM = re.compile(
-    r"\b(?:do\s+not|does\s+not|doesn't|don't|never)\s+support\b"
-    r"|\bunsupported\b|\bnot\s+supported\b|\bno\s+longer\s+supported\b"
-    r"|\bdeprecated\b",
-    re.IGNORECASE,
-)
-
-# Ordinary, affirmative wording for an obligation that is still outstanding.
-_UNRESOLVED_AFFIRMATIVE = re.compile(
-    r"\b(?:missing|pending|outstanding|unresolved|incomplete)\b"
-    r"|\b(?:is|are|remains?|stays?)\s+open\b",
-    re.IGNORECASE,
-)
-# A negated completion ("has not been completed") states the opposite.
-_NOT_COMPLETION = re.compile(
-    r"\bnot\s+(?:yet\s+)?(?:been\s+)?"
-    r"(?:complete|completed|done|proven|qualified|resolved)\b",
-    re.IGNORECASE,
-)
-_COMPLETION_CLAIM = re.compile(
-    r"\b(?:complete|completed|done|finished|proven|qualified|resolved|"
-    r"closed|cleared)\b",
-    re.IGNORECASE,
-)
-# A negation immediately before the matched word scopes that word.
-_NEGATION_BEFORE = re.compile(
-    r"(?:\bnot|\bnever|\bno\s+longer|\bisn't|\bcan't|\bcannot)\s+(?:yet\s+)?$",
-    re.IGNORECASE,
-)
-
-
-def _claim_clauses(text: str) -> list[str]:
-    """Split a passage into the statements that can stand on their own.
-
-    Sentence ends and semicolons separate independent statements; commas are
-    intra-statement detail and do not scope a claim's status.
-    """
-    parts = re.split(r";|(?<=[.!?])\s+|\n", text)
-    return [part.strip() for part in parts if part.strip()]
-
-
-def _has_unresolved_state(claim: str) -> bool:
-    """True when the claim states its obligation is still outstanding.
-
-    An affirmative marker must not be negated: "is not pending" states the
-    opposite of outstanding. A negated completion ("has not been completed")
-    is itself an outstanding state.
-    """
-    if _NOT_COMPLETION.search(claim):
-        return True
-    for match in _UNRESOLVED_AFFIRMATIVE.finditer(claim):
-        if not _NEGATION_BEFORE.search(claim[: match.start()]):
-            return True
-    return False
-
-
-def _has_completion_claim(claim: str) -> bool:
-    """True when the claim asserts its obligation is finished."""
-    negated = [match.span() for match in _NOT_COMPLETION.finditer(claim)]
-    for match in _COMPLETION_CLAIM.finditer(claim):
-        if any(start <= match.start() < end for start, end in negated):
-            continue
-        if _NEGATION_BEFORE.search(claim[: match.start()]):
-            continue
-        return True
-    return False
-
-
-def _release_gate_is_on_hold(section: str) -> bool:
-    """True when the release gate itself is affirmatively declared on HOLD."""
-    for clause in _claim_clauses(section):
-        if not _RELEASE_GATE_SUBJECT.search(clause):
-            continue
-        if _ACTIVE_HOLD_DECLARATION.search(clause):
-            return True
-    return False
-
-
-def _release_gate_contradicts_hold(section: str) -> bool:
-    """True when a release-gate clause denies or lifts the HOLD gate.
-
-    A contradictory clause fails the contract even when another clause
-    declares HOLD.
-    """
-    for clause in _claim_clauses(section):
-        if not _RELEASE_GATE_SUBJECT.search(clause):
-            continue
-        if _RELEASE_GATE_NEGATIVE.search(clause):
-            return True
-    return False
-
-
-def _promotes_release_readiness(text: str) -> bool:
-    """True when the text claims the release is ready.
-
-    The negation must sit immediately before the readiness phrase, so an
-    unrelated negation earlier in the sentence cannot hide a promotion.
-    """
-    for match in _RELEASE_READY_PHRASE.finditer(text):
-        if _RELEASE_READY_NEGATION.search(text[: match.start()]):
-            continue
-        return True
-    return False
-
-
-def _supported_compose_profile_declared(section: str) -> bool:
-    """True when the section positively declares the canonical Compose profile.
-
-    The declaration must associate the local Docker Compose install path with
-    the canonical profile. A clause declaring *that* profile unsupported or
-    deprecated fails the contract; an unrelated legacy profile being
-    unsupported does not.
-    """
-    clauses = _claim_clauses(section)
-    for clause in clauses:
-        if (
-            _SUPPORTED_PROFILE_NAME in clause
-            and _UNSUPPORTED_CLAIM.search(clause)
-        ):
-            return False
-    for clause in clauses:
-        if (
-            _SUPPORTED_PROFILE_NAME in clause
-            and _COMPOSE_INSTALL_PATH in clause
-            and _SUPPORTED_CLAIM.search(clause)
-        ):
-            return True
-    return False
-
-
-def _require_unresolved_obligation(
-    section: str, topic: re.Pattern[str], message: str
-) -> None:
-    """Require every matching obligation claim to state it is outstanding.
-
-    All matching claims are inspected: an earlier unresolved claim cannot
-    excuse a later contradictory one.
-    """
-    matching = [
-        clause for clause in _claim_clauses(section) if topic.search(clause)
-    ]
-    assert matching, message
-    for clause in matching:
-        assert not _has_completion_claim(clause), message
-        assert _has_unresolved_state(clause), message
-
-
 def test_adr_069_contains_the_five_release_classes():
     text = _read(ADR_069_PATH)
     release_classes = _section_between(
@@ -737,6 +535,47 @@ _COMPOSE_QUALIFICATION_OBLIGATION = re.compile(
 )
 _IMPORT_TO_RECALL_OBLIGATION = re.compile(r"import-to-recall", re.IGNORECASE)
 
+# Positive evidence must identify the required current and natural obligations.
+# Keep the broad topic matchers above for contradictory completion claims.
+_CURRENT_COMPOSE_OBLIGATION = re.compile(
+    r"\b(?:current[- ]tip\s+supported-compose\s+qualification"
+    r"|supported-compose\s+qualification\s+(?:for|at|of)\s+(?:the\s+)?current[- ]tip)\b",
+    re.IGNORECASE
+)
+_NATURAL_IMPORT_OBLIGATION = re.compile(
+    r"\bnatural\s+import-to-recall\b"
+    r"(?=\s*(?:$|(?:scope\s+)?proof\b|(?:is|are|remains?|stays?|has)\b))",
+    re.IGNORECASE,
+)
+_DISTINCT_OBLIGATION_MODIFIER = re.compile(
+    r"\b(?:historical|legacy|past|previous|synthetic|simulated|mock|future)\b",
+    re.IGNORECASE,
+)
+
+
+def _distinct_obligation_subject(subject: str, topic: re.Pattern[str]) -> bool:
+    """A modifying historical/synthetic subject is a different obligation.
+
+    Inspect only the words attached to the topic, not unrelated later context
+    such as a previous run mentioned after a current unresolved obligation.
+    """
+    match = topic.search(subject)
+    return bool(match and _DISTINCT_OBLIGATION_MODIFIER.search(subject[: match.start()]))
+
+
+def _completion_applies_to_topic(
+    subject: str, topic: re.Pattern[str], qualified_topic: re.Pattern[str] | None
+) -> bool:
+    if not topic.search(subject):
+        return False
+    if qualified_topic is None:
+        return True
+    # Conflicting historical/current labels are ambiguous: fail closed.
+    return not _distinct_obligation_subject(subject, topic) or bool(
+        qualified_topic.search(subject)
+    )
+
+
 # ── Release-gate contract ───────────────────────────────────────────────────
 #
 # The canonical current phase states the gate positively: "The current release
@@ -757,40 +596,40 @@ _HOLD_NEGATED = re.compile(
     re.IGNORECASE,
 )
 
-# An affirmative declaration that a gate is on HOLD.
+# Match only predicates explicitly bound to the release gate or posture.
+_RELEASE_GATE_SUBJECT = re.compile(r"\brelease\s+(?:gate|posture)\b", re.IGNORECASE)
 _ACTIVE_HOLD_DECLARATION = re.compile(
-    r"\b(?:remains?|is|stays?|holds?|still)\b\s*`?HOLD`?(?![A-Za-z])",
+    r"\brelease\s+(?:gate|posture)\s+(?:currently\s+)?"
+    r"(?:is|remains?|stays?)\s+(?:(?:currently|still|on)\s+)*`?HOLD`?(?![A-Za-z])",
     re.IGNORECASE,
 )
-
-# The declaration must name the *release* gate or release posture. A gate of
-# another kind (a model gate, say) does not prove the release gate.
-_RELEASE_GATE_SUBJECT = re.compile(
-    r"\brelease\s+gate\b|\brelease\s+posture\b",
+# Negation must be attached to the proposition, not an unrelated subject.
+_NEGATED_HOLD_DECLARATION = re.compile(
+    r"\b(?:(?:not\s+true|never\s+true|untrue|false|no\s+longer\s+true|"
+    r"not\s+the\s+case)\s+that\s+(?:the\s+)?(?:current\s+)?|"
+    r"no\s+(?:current\s+)?)$",
     re.IGNORECASE,
 )
-
-# A release gate that is not on HOLD. Such a clause contradicts the HOLD
-# contract even when another clause declares HOLD.
 _RELEASE_GATE_NEGATIVE = re.compile(
-    r"\b(?:not|never|no\s+longer|isn't|is\s+no\s+longer)\b[^\n.;]{0,30}?\bhold\b"
-    r"|\bhold\b[^\n.;]{0,30}?\b(?:lifted|cleared|removed|dropped|waived|"
-    r"rescinded|retired)\b"
-    r"|\b(?:is|are)\s+(?:open|lifted|ready|released)\b"
-    r"|\bno\s+longer\s+on\s+hold\b",
+    r"\brelease\s+(?:gate|posture)\s+(?:currently\s+)?"
+    r"(?:is|are|remains?|stays?|was|has\s+been)\s+(?:(?:now|currently|still)\s+)*"
+    r"(?:not\s+(?:on\s+)?`?HOLD`?|no\s+longer\s+(?:on\s+)?`?HOLD`?|"
+    r"open|go|ready|released|lifted|cleared|removed|dropped|waived|rescinded|retired)\b"
+    r"|\brelease\s+(?:gate|posture)\s+(?:currently\s+)?(?:is|remains?|stays?)\s+"
+    r"(?:(?:currently|still|on)\s+)*`?HOLD`?,?\s+(?:and|but|yet)\s+(?:it\s+)?"
+    r"(?:(?:is|was|has\s+been)\s+)?(?:(?:now|currently)\s+)?"
+    r"(?:open|go|ready|released|lifted|cleared|removed|dropped|waived|rescinded|retired)\b",
     re.IGNORECASE,
 )
-
-# A readiness claim. Only an unqualified claim promotes the release.
-_READINESS_WORD = re.compile(
-    r"\bready\b|\bgenerally\s+available\b",
+_READINESS_WORD = re.compile(r"\bready\b|\bgenerally\s+available\b", re.IGNORECASE)
+_READINESS_NEGATION = re.compile(
+    r"(?:\bnot|\bnever|\bno\s+longer|\bisn't|\bcannot|\bcan't|\bnor\s+is)"
+    r"\s+(?:yet\s+)?(?:release[-\s]+)?$",
     re.IGNORECASE,
 )
-
-# A negation anywhere before the matched word scopes that word.
+# Used by unresolved-status parsing, whose negation rules are separate.
 _NEGATION = re.compile(
-    r"\b(?:not|never|no\s+longer|isn't|is\s+no\s+longer|cannot|can't|"
-    r"nor\s+is)\b",
+    r"\b(?:not|never|no\s+longer|isn't|is\s+no\s+longer|cannot|can't|nor\s+is)\b",
     re.IGNORECASE,
 )
 
@@ -831,18 +670,50 @@ _COMPLETION_CLAIM = re.compile(
 # associates the two, so a statement declaring the profile unsupported cannot
 # satisfy it.
 _SUPPORTED_PROFILE_NAME = "v1-local-core-web-mcp"
-_COMPOSE_INSTALL_PATH = "local Docker Compose"
 
+# These predicates state the installation posture of the named profile,
+# rather than capabilities the profile may or may not support.
 _SUPPORTED_CLAIM = re.compile(
-    r"\bsupported\s+install(?:ation)?\s+path\b"
-    r"|\b(?:is|are|remains?)\s+(?:the\s+)?(?:named\s+)?supported\b"
-    r"|\bsupports?\b",
+    r"\bsupported\s+install(?:ation)?\s+path\s+(?:is|remains?)\s+"
+    r"(?:the\s+)?local\s+Docker\s+Compose\s+profile\s+`?v1-local-core-web-mcp`?"
+    r"|\blocal\s+Docker\s+Compose\s+profile\s+`?v1-local-core-web-mcp`?\s+"
+    r"(?:is|remains?)\s+(?:the\s+)?(?:named\s+)?supported\b",
     re.IGNORECASE,
 )
-
+# Permit a small set of parenthetical transition words between a profile
+# subject and its support predicate (for example, "profile, however, is ...").
+_PROFILE_TRANSITION = r"(?:\s*,\s*(?:however|nevertheless|nonetheless)\s*,)?\s+"
 _UNSUPPORTED_CLAIM = re.compile(
-    r"\b(?:do\s+not|does\s+not|doesn't|don't|never)\s+support\b"
-    r"|\bunsupported\b|\bnot\s+supported\b|\bno\s+longer\s+supported\b",
+    r"\b(?:do\s+not|does\s+not|don't|doesn't|never)\s+support\s+"
+    r"(?:the\s+)?local\s+Docker\s+Compose\s+profile\s+`?v1-local-core-web-mcp`?"
+    r"|`?v1-local-core-web-mcp`?(?:\s+profile)?" + _PROFILE_TRANSITION +
+    r"(?:is|remains?|was)\s+(?:(?:currently|now|still)\s+)?"
+    r"(?:not\s+supported|no\s+longer\s+supported|unsupported|deprecated|retired)\b"
+    r"|\bsupported\s+install(?:ation)?\s+path\s+(?:is|remains?)\s+"
+    r"(?:not|no\s+longer)\s+(?:the\s+)?local\s+Docker\s+Compose\s+profile\s+"
+    r"`?v1-local-core-web-mcp`?",
+    re.IGNORECASE,
+)
+_NEGATED_SUPPORTED_DECLARATION = re.compile(
+    r"\b(?:(?:not\s+true|never\s+true|untrue|false|no\s+longer\s+true|"
+    r"not\s+the\s+case)\s+that\s+(?:the\s+)?(?:named\s+)?|"
+    r"(?:no|without)\s+(?:named\s+)?)$",
+    re.IGNORECASE,
+)
+_ANAPHORIC_UNSUPPORTED_PROFILE = re.compile(
+    r"\b(?:that|this|the)\s+profile" + _PROFILE_TRANSITION +
+    r"(?:is|remains?|was)\s+(?:(?:currently|now|still)\s+)?"
+    r"(?:not\s+supported|no\s+longer\s+supported|unsupported|deprecated|retired)\b",
+    re.IGNORECASE,
+)
+_CANONICAL_PROFILE_SUBJECT = re.compile(
+    rf"^(?:[-*+]\s+)?(?:the\s+)?(?:local\s+Docker\s+Compose\s+profile\s+)?"
+    rf"`?{re.escape(_SUPPORTED_PROFILE_NAME)}`?(?:\s+profile)?\s*$",
+    re.IGNORECASE,
+)
+_SHARED_UNSUPPORTED_PROFILE = re.compile(
+    r"(?:are|were|remain)\s+(?:(?:currently|now|still)\s+)?"
+    r"(?:not\s+supported|no\s+longer\s+supported|unsupported|deprecated|retired)\b",
     re.IGNORECASE,
 )
 
@@ -861,51 +732,40 @@ def _clauses(text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
-def _has_affirmative(text: str, pattern: re.Pattern[str]) -> bool:
-    """True when ``pattern`` matches somewhere without a preceding negation."""
-    for match in pattern.finditer(text):
-        if not _NEGATION.search(text[: match.start()]):
-            return True
-    return False
-
-
 def _promotes_release_readiness(text: str) -> bool:
-    """True when the text claims the release is ready.
-
-    A negated readiness statement ("not release-ready") is truthful and is
-    not a promotion, so only unqualified readiness claims count.
-    """
+    """Negation applies only when it immediately qualifies readiness."""
     for clause in _clauses(text):
-        if _has_affirmative(clause, _READINESS_WORD):
-            return True
+        for match in _READINESS_WORD.finditer(clause):
+            if not _READINESS_NEGATION.search(clause[: match.start()]):
+                return True
     return False
 
 
 def _active_release_gate_is_hold(text: str) -> bool:
-    """True when the release gate itself is affirmatively declared on HOLD.
-
-    The clause must name the release gate or release posture: a gate of some
-    other kind (a model gate, say) does not prove the release gate.
-    """
+    """The release gate or posture must own an affirmative HOLD predicate."""
     for clause in _clauses(text):
-        if not _RELEASE_GATE_SUBJECT.search(clause):
-            continue
-        if _ACTIVE_HOLD_DECLARATION.search(clause):
-            return True
+        for match in _ACTIVE_HOLD_DECLARATION.finditer(clause):
+            if not _NEGATED_HOLD_DECLARATION.search(clause[: match.start()]):
+                return True
     return False
 
 
 def _contradicts_release_hold(text: str) -> bool:
-    """True when a release-gate clause denies or lifts the HOLD gate.
-
-    A contradictory clause fails the contract even when another clause
-    declares HOLD.
-    """
+    """Reject contradictory release-gate statuses and unqualified lifted HOLD."""
     for clause in _clauses(text):
-        if not _RELEASE_GATE_SUBJECT.search(clause):
-            continue
         if _RELEASE_GATE_NEGATIVE.search(clause):
             return True
+        for match in _ACTIVE_HOLD_DECLARATION.finditer(clause):
+            if _NEGATED_HOLD_DECLARATION.search(clause[: match.start()]):
+                return True
+        # Preserve standalone "HOLD has been lifted", but do not attribute
+        # the state of a separately named non-release gate to the release gate.
+        for statement in re.split(r"\b(?:while|whereas|although|and|but|yet)\b", clause, flags=re.IGNORECASE):
+            if _HOLD_NEGATED.search(statement) and (
+                _RELEASE_GATE_SUBJECT.search(statement)
+                or not re.search(r"\b\w+\s+gate\b", statement, re.IGNORECASE)
+            ):
+                return True
     return False
 
 
@@ -925,29 +785,50 @@ def _has_unresolved_state(clause: str) -> bool:
 
 
 def _supported_compose_profile_declared(section: str) -> bool:
-    """True when the section positively declares the supported Compose profile.
+    """Require an affirmative, uncontradicted posture for the canonical profile."""
+    positive = False
+    canonical_in_prior_clause = False
+    for clause in _clauses(section):
+        canonical_index = clause.lower().find(_SUPPORTED_PROFILE_NAME)
+        if _UNSUPPORTED_CLAIM.search(clause) or _shared_unsupported_compose_profile(
+            clause
+        ):
+            return False
+        if canonical_index >= 0:
+            # Anaphoric references immediately following this profile concern it.
+            if _ANAPHORIC_UNSUPPORTED_PROFILE.search(
+                clause[canonical_index + len(_SUPPORTED_PROFILE_NAME) :]
+            ):
+                return False
+        elif canonical_in_prior_clause and _ANAPHORIC_UNSUPPORTED_PROFILE.match(
+            clause.lstrip("-*+ ")
+        ):
+            return False
+        for match in _SUPPORTED_CLAIM.finditer(clause):
+            if _NEGATED_SUPPORTED_DECLARATION.search(clause[: match.start()]):
+                return False
+            positive = True
+        # A named different profile changes the referent; unrelated prose does
+        # not allow an indefinite pronoun to carry across sections or bullets.
+        canonical_in_prior_clause = canonical_index >= 0
+    return positive
 
-    The declaration must associate the local Docker Compose install path with
-    the ``v1-local-core-web-mcp`` profile and must assert support. A clause
-    declaring the profile unsupported fails the contract outright.
-    """
-    clauses = _clauses(section)
-    for clause in clauses:
-        if _COMPOSE_INSTALL_PATH in clause and _UNSUPPORTED_CLAIM.search(clause):
-            return False
-        if (
-            _SUPPORTED_PROFILE_NAME in clause
-            and _COMPOSE_INSTALL_PATH in clause
-            and _UNSUPPORTED_CLAIM.search(clause)
-        ):
-            return False
-    for clause in clauses:
-        if (
-            _SUPPORTED_PROFILE_NAME in clause
-            and _COMPOSE_INSTALL_PATH in clause
-            and _SUPPORTED_CLAIM.search(clause)
-        ):
-            return True
+
+def _shared_unsupported_compose_profile(clause: str) -> bool:
+    """Reject an unsupported predicate shared by the canonical profile."""
+    scopes = _status_scopes(clause)
+    for index, (subject, _) in enumerate(scopes):
+        if not _CANONICAL_PROFILE_SUBJECT.fullmatch(subject):
+            continue
+        for continuation, separator in scopes[index + 1 :]:
+            if not _COORDINATION_BOUNDARY.fullmatch(separator):
+                break
+            predicate = _COMPLETION_COPULA.search(continuation)
+            if predicate:
+                if _SHARED_UNSUPPORTED_PROFILE.match(continuation, predicate.start()):
+                    return True
+                # The first predicate owns this coordination; do not skip it.
+                break
     return False
 
 
@@ -1161,7 +1042,12 @@ def _forecasts_completion(text: str, position: int) -> bool:
     return bool(_FUTURE_MODAL_COMPLETION.search(text[:position]))
 
 
-def _scope_completes(scope: str, subject: str, topic: re.Pattern[str]) -> bool:
+def _scope_completes(
+    scope: str,
+    subject: str,
+    topic: re.Pattern[str],
+    qualified_topic: re.Pattern[str] | None,
+) -> bool:
     """True when the statement claims the matched obligation is finished.
 
     A completion word either modifies the noun phrase that follows it, or is
@@ -1177,10 +1063,10 @@ def _scope_completes(scope: str, subject: str, topic: re.Pattern[str]) -> bool:
             continue
         noun_phrase = _completion_object_phrase(scope, match, topic)
         if noun_phrase and _names_a_subject(noun_phrase):
-            if topic.search(noun_phrase):
+            if _completion_applies_to_topic(noun_phrase, topic, qualified_topic):
                 return True
             continue
-        if topic.search(subject):
+        if _completion_applies_to_topic(subject, topic, qualified_topic):
             return True
     return False
 
@@ -1262,7 +1148,11 @@ def _inherits_coordinated_predicate(index: int, scopes: list[tuple[str, str]]) -
 
 
 def _clause_obligation_status(
-    clause: str, topic: re.Pattern[str], prior_subject: str = ""
+    clause: str,
+    topic: re.Pattern[str],
+    prior_subject: str = "",
+    *,
+    qualified_topic: re.Pattern[str] | None = None,
 ) -> tuple[str, str]:
     """Return the status the clause states for the matched obligation.
 
@@ -1288,19 +1178,26 @@ def _clause_obligation_status(
             subject = carried
         if not (topic.search(scope) or topic.search(subject)):
             continue
-        if _scope_completes(scope, subject, topic):
+        if _scope_completes(scope, subject, topic, qualified_topic):
             return _OBLIGATION_COMPLETED, carried
         if _has_unresolved_state(scope):
             status = _OBLIGATION_UNRESOLVED
         elif not _scope_has_own_predicate(scope):
             shared = _shared_predicate_scope(index, scopes)
             if shared is not None:
-                status = _trailing_status(shared)
+                inherited = _trailing_status(shared)
+                if inherited == _OBLIGATION_COMPLETED:
+                    # Evaluate the owner here, before carrying the next subject.
+                    if _completion_applies_to_topic(subject, topic, qualified_topic):
+                        return inherited, carried
+                else:
+                    status = inherited
     return status, carried
 
 
 def _require_unresolved_obligation(
-    section: str, topic: re.Pattern[str], label: str
+    section: str, topic: re.Pattern[str], label: str,
+    *, qualified_topic: re.Pattern[str],
 ) -> None:
     """Require ``topic`` to be recorded as an unresolved blocker.
 
@@ -1319,13 +1216,30 @@ def _require_unresolved_obligation(
     unresolved = False
     for bullet in _blocker_bullets(section):
         carried = ""
+        qualified_carried = ""
         for clause in _clauses(bullet):
-            status, carried = _clause_obligation_status(clause, topic, carried)
+            status, carried = _clause_obligation_status(
+                clause, topic, carried, qualified_topic=qualified_topic
+            )
+            qualified_status, qualified_carried = _clause_obligation_status(
+                clause, qualified_topic, qualified_carried
+            )
             if topic.search(clause):
                 mentioned = True
             if status == _OBLIGATION_COMPLETED:
                 completed = True
-            elif status == _OBLIGATION_UNRESOLVED:
+            qualified_scopes = [
+                scope for scope, _ in _status_scopes(clause)
+                if qualified_topic.search(scope)
+            ]
+            excluded_scope = any(
+                _distinct_obligation_subject(scope, qualified_topic)
+                for scope in qualified_scopes
+            ) or (
+                not qualified_scopes
+                and _distinct_obligation_subject(qualified_carried, qualified_topic)
+            )
+            if qualified_status == _OBLIGATION_UNRESOLVED and not excluded_scope:
                 unresolved = True
     assert not completed, (
         f"Active blockers must not record the {label} obligation as complete"
@@ -1368,9 +1282,6 @@ def _assert_beta_release_current_state_contract(text: str) -> None:
     assert not _contradicts_release_hold(current_phase), (
         "Current phase must not negate, lift or open the release gate"
     )
-    assert not _HOLD_NEGATED.search(current_phase), (
-        "Current phase must not negate or lift the HOLD release gate"
-    )
     assert not _promotes_release_readiness(current_phase), (
         "Current phase must not promote the release gate to readiness"
     )
@@ -1382,11 +1293,13 @@ def _assert_beta_release_current_state_contract(text: str) -> None:
         active_blockers,
         _COMPOSE_QUALIFICATION_OBLIGATION,
         "current-tip supported-Compose qualification",
+        qualified_topic=_CURRENT_COMPOSE_OBLIGATION,
     )
     _require_unresolved_obligation(
         active_blockers,
         _IMPORT_TO_RECALL_OBLIGATION,
         "natural import-to-recall proof",
+        qualified_topic=_NATURAL_IMPORT_OBLIGATION,
     )
 
 
@@ -2236,6 +2149,197 @@ def test_beta_release_contract_fails_when_blocker_language_is_outside_the_sectio
         _assert_beta_release_current_state_contract(text)
 
 
+# Focused subject-binding controls (reason-specific, no unrelated failures).
+@pytest.mark.parametrize(
+    "phase,reason",
+    [
+        (
+            "`main` remains in local-first Beta hardening. The release gate status is unknown while the model gate remains HOLD.",
+            "Current phase must declare the release gate itself on HOLD",
+        ),
+        (
+            "`main` remains in local-first Beta hardening. The release gate remains HOLD and is GO.",
+            "Current phase must not negate, lift or open the release gate",
+        ),
+        (
+            "`main` remains in local-first Beta hardening. The release gate remains HOLD. The release is not blocked and ready to ship.",
+            "Current phase must not promote the release gate to readiness",
+        ),
+    ],
+)
+def test_beta_release_binding_rejects_wrong_gate_status(
+    phase: str, reason: str
+) -> None:
+    with pytest.raises(AssertionError, match=re.escape(reason)):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(phase=phase)
+        )
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "`main` remains in local-first Beta hardening. Not release-ready; the release gate remains HOLD.",
+        "`main` remains in local-first Beta hardening. Not ready for release; the release posture is still HOLD.",
+        "`main` remains in local-first Beta hardening. The release gate remains HOLD. The model gate is not HOLD.",
+        "`main` remains in local-first Beta hardening. The release gate remains HOLD while the model gate is not HOLD.",
+    ],
+)
+def test_beta_release_binding_accepts_truthful_gate_status(phase: str) -> None:
+    _assert_beta_release_current_state_contract(_synthetic_current_state(phase=phase))
+
+
+@pytest.mark.parametrize(
+    "supported",
+    [
+        "- The local Docker Compose profile `v1-local-core-web-mcp` supports cloud providers.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp.\n- The v1-local-core-web-mcp profile is unsupported.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp.\n- The v1-local-core-web-mcp profile is deprecated.",
+    ],
+)
+def test_beta_release_binding_rejects_wrong_profile_support(supported: str) -> None:
+    with pytest.raises(
+        AssertionError, match="Supported reality must positively declare"
+    ):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(supported=supported)
+        )
+
+
+def test_beta_release_binding_accepts_unsupported_legacy_profile() -> None:
+    text = _synthetic_current_state(
+        supported="- Legacy local Docker Compose profile v0 is unsupported.\n"
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp."
+    )
+    _assert_beta_release_current_state_contract(text)
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "`main` remains in local-first Beta hardening. The release gate remains HOLD, but it is GO.",
+        "`main` remains in local-first Beta hardening. The release gate remains HOLD; the release gate is now GO.",
+        "`main` remains in local-first Beta hardening. The release gate remains HOLD; the release gate is now OPEN.",
+    ],
+)
+def test_beta_release_binding_rejects_anaphoric_or_now_gate_promotion(
+    phase: str,
+) -> None:
+    with pytest.raises(
+        AssertionError,
+        match="Current phase must not negate, lift or open the release gate",
+    ):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(phase=phase)
+        )
+
+
+def test_beta_release_binding_accepts_currently_remains_hold() -> None:
+    _assert_beta_release_current_state_contract(
+        _synthetic_current_state(
+            phase="`main` remains in local-first Beta hardening. The release gate currently remains HOLD."
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "supported",
+    [
+        "- It is not true that the named supported install path is local Docker Compose profile v1-local-core-web-mcp.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp.\n- The supported install path is no longer local Docker Compose profile v1-local-core-web-mcp.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp, but that profile is unsupported.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp. That profile is unsupported.",
+    ],
+)
+def test_beta_release_binding_rejects_negated_or_anaphoric_profile(
+    supported: str,
+) -> None:
+    with pytest.raises(
+        AssertionError, match="Supported reality must positively declare"
+    ):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(supported=supported)
+        )
+
+
+@pytest.mark.parametrize(
+    "phase,reason",
+    [
+        (
+            "`main` remains in local-first Beta hardening. It is false that the release gate remains HOLD.",
+            "Current phase must declare the release gate itself on HOLD",
+        ),
+        (
+            "`main` remains in local-first Beta hardening. No release gate remains HOLD.",
+            "Current phase must declare the release gate itself on HOLD",
+        ),
+        (
+            "`main` remains in local-first Beta hardening. The release gate remains HOLD. It is false that the release gate remains HOLD.",
+            "Current phase must not negate, lift or open the release gate",
+        ),
+    ],
+)
+def test_beta_release_binding_rejects_negated_hold_proposition(
+    phase: str, reason: str
+) -> None:
+    with pytest.raises(AssertionError, match=re.escape(reason)):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(phase=phase)
+        )
+
+
+@pytest.mark.parametrize(
+    "supported",
+    [
+        "- No supported install path is local Docker Compose profile v1-local-core-web-mcp.",
+        "- No named supported install path is local Docker Compose profile v1-local-core-web-mcp.",
+        "- The named supported install path is local Docker Compose profile v1-local-core-web-mcp.\n- No supported install path is local Docker Compose profile v1-local-core-web-mcp.",
+    ],
+)
+def test_beta_release_binding_rejects_no_supported_install_path(supported: str) -> None:
+    with pytest.raises(
+        AssertionError, match="Supported reality must positively declare"
+    ):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(supported=supported)
+        )
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The v1-local-core-web-mcp profile, however, is unsupported.",
+        "The v1-local-core-web-mcp profile, nevertheless, is not supported.",
+        "The v1-local-core-web-mcp profile, nonetheless, is now deprecated.",
+        "That profile, however, is unsupported.",
+    ],
+)
+def test_beta_release_binding_rejects_parenthetical_profile_contradiction(
+    claim: str,
+) -> None:
+    text = _synthetic_current_state(
+        supported=(
+            "- The named supported install path is local Docker Compose profile "
+            "v1-local-core-web-mcp. " + claim
+        )
+    )
+    with pytest.raises(
+        AssertionError, match="Supported reality must positively declare"
+    ):
+        _assert_beta_release_current_state_contract(text)
+
+
+def test_beta_release_binding_accepts_parenthetical_legacy_profile() -> None:
+    text = _synthetic_current_state(
+        supported=(
+            "- Legacy local Docker Compose profile v0, however, is unsupported.\n"
+            "- The named supported install path is local Docker Compose profile "
+            "v1-local-core-web-mcp."
+        )
+    )
+    _assert_beta_release_current_state_contract(text)
+
+
 # ---------------------------------------------------------------------------
 # 17. ADR-069 exists and is accepted by Resonant Jones
 # ---------------------------------------------------------------------------
@@ -2312,3 +2416,248 @@ def test_canon_does_not_require_runtime_changes_to_pass():
     assert ADR_069_PATH.exists()
     assert CURRENT_STATE_PATH.exists()
     assert SUPPORTED_PROFILE_PATH.exists()
+
+
+@pytest.mark.parametrize(
+    "blockers,reason",
+    [
+        (
+            (
+                "- A historical supported-Compose qualification remains pending.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as unresolved",
+        ),
+        (
+            (
+                "- A fresh current-tip supported-Compose qualification is missing.",
+                "- A synthetic import-to-recall test remains open.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- A fresh current-tip supported-Compose qualification is missing.",
+                "- A synthetic natural import-to-recall proof remains pending.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- A fresh current-tip supported-Compose qualification is missing.",
+                "- The natural import-to-recall benchmark remains open.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- A historical current-tip supported-Compose qualification remains pending.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as unresolved",
+        ),
+        (
+            (
+                "- A fresh current-tip supported-Compose qualification is missing.",
+                "- The supported-Compose qualification is complete.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as complete",
+        ),
+        (
+            (
+                "- A fresh current-tip supported-Compose qualification is missing.",
+                "- The natural import-to-recall proof remains open.",
+                "- The import-to-recall proof is complete.",
+            ),
+            "natural import-to-recall proof obligation as complete",
+        ),
+    ],
+)
+def test_beta_release_contract_requires_qualified_obligations_and_checks_broad_contradictions(
+    blockers: tuple[str, ...], reason: str
+) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(blockers=blockers)
+        )
+
+
+@pytest.mark.parametrize(
+    "blockers",
+    [
+        (
+            "- A fresh supported-Compose qualification for the current tip remains missing.",
+            "- The natural import-to-recall proof remains open.",
+        ),
+        (
+            "- The current-tip supported-Compose qualification remains pending after a previous run passed.",
+            "- The natural import-to-recall proof remains open.",
+        ),
+        (
+            "- The historical supported-Compose qualification is complete.",
+            "- The current-tip supported-Compose qualification remains pending.",
+            "- The natural import-to-recall proof remains open.",
+        ),
+        (
+            "- The current-tip supported-Compose qualification remains pending.",
+            "- The natural import-to-recall proof remains open.",
+            "- The synthetic import-to-recall test is complete.",
+        ),
+        (
+            "- The current-tip supported-Compose qualification remains pending.",
+            "- The natural import-to-recall proof remains open.",
+            "- The synthetic natural import-to-recall test is complete.",
+        ),
+    ],
+)
+def test_qualified_obligation_accepts_unrelated_historical_or_synthetic_context(
+    blockers,
+):
+    _assert_beta_release_current_state_contract(
+        _synthetic_current_state(blockers=blockers)
+    )
+
+
+@pytest.mark.parametrize(
+    "blockers,reason",
+    [
+        (
+            (
+                "- The historical supported-Compose qualification remains pending.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as unresolved",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The synthetic import-to-recall test remains pending.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The synthetic release natural import-to-recall proof remains pending.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The synthetic release natural import-to-recall proof is described. It has not been completed.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- A synthetic natural import-to-recall proof is described. It has not been completed.",
+            ),
+            "natural import-to-recall proof obligation as unresolved",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The supported-Compose qualification is complete.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as complete",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The historical current-tip supported-Compose qualification is complete.",
+                "- The natural import-to-recall proof remains open.",
+            ),
+            "current-tip supported-Compose qualification obligation as complete",
+        ),
+        (
+            (
+                "- The current-tip supported-Compose qualification remains pending.",
+                "- The natural import-to-recall proof remains open.",
+                "- The import-to-recall proof is complete.",
+            ),
+            "natural import-to-recall proof obligation as complete",
+        ),
+    ],
+)
+def test_qualified_obligation_requires_current_natural_subject_and_catches_unqualified_completion(
+    blockers, reason
+):
+    with pytest.raises(AssertionError, match=reason):
+        _assert_beta_release_current_state_contract(
+            _synthetic_current_state(blockers=blockers)
+        )
+
+
+@pytest.mark.parametrize(
+    "state, reason",
+    [
+        pytest.param(
+            {
+                "phase": (
+                    "`main` remains in local-first Beta hardening. "
+                    "The release gate remains HOLD, but has been lifted."
+                )
+            },
+            "Current phase must not negate, lift or open the release gate",
+            id="elided-passive-gate-lift",
+        ),
+        pytest.param(
+            {
+                "supported": (
+                    "- The named supported install path is local Docker Compose "
+                    "profile v1-local-core-web-mcp.\n"
+                    "- The local Docker Compose profile v1-local-core-web-mcp "
+                    "and its replacement are unsupported."
+                ),
+            },
+            "Supported reality must positively declare",
+            id="shared-profile-support",
+        ),
+        pytest.param(
+            {
+                "blockers": (
+                    "- A fresh current-tip supported-Compose qualification is missing.",
+                    "- The natural import-to-recall proof remains open.",
+                    "- The natural import-to-recall proof and synthetic import-to-recall "
+                    "test are complete.",
+                ),
+            },
+            "natural import-to-recall proof obligation as complete",
+            id="shared-natural-proof-completion",
+        ),
+        pytest.param(
+            {
+                "blockers": (
+                    "- A fresh current-tip supported-Compose qualification is missing.",
+                    "- The natural import-to-recall proof remains open.",
+                    "- The current-tip supported-Compose qualification and historical "
+                    "supported-Compose qualification are complete.",
+                ),
+            },
+            "current-tip supported-Compose qualification obligation as complete",
+            id="shared-current-compose-completion",
+        ),
+    ],
+)
+def test_beta_release_contract_rejects_continued_or_shared_contradictions(
+    state: dict[str, Any],
+    reason: str,
+) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _assert_beta_release_current_state_contract(_synthetic_current_state(**state))
+
+
+def test_beta_release_contract_allows_separately_scoped_legacy_profile_status():
+    _assert_beta_release_current_state_contract(
+        _synthetic_current_state(
+            supported=(
+                "- The named supported install path is local Docker Compose "
+                "profile v1-local-core-web-mcp, and the legacy local Docker "
+                "Compose profile v0 is unsupported."
+            ),
+        )
+    )
