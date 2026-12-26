@@ -1753,6 +1753,11 @@ export default function AppShell({
     },
     [activeRouteThreadId, seedDocumentsScopeFromGuardian, view]
   );
+  const [personalFactsOpenRequest, setPersonalFactsOpenRequest] = useState(0);
+  const openPersonalFactsInLibrary = useCallback(() => {
+    setPersonalFactsOpenRequest((request) => request + 1);
+    navigateToView("library");
+  }, [navigateToView]);
   const returnToGuardian = useCallback(() => {
     if (typeof window === "undefined") return;
 
@@ -4326,6 +4331,7 @@ export default function AppShell({
                             onOpenInSpaces={openInSpaces}
                             scope={documentsScope}
                             extColors={extColors}
+                            personalFactsOpenRequest={personalFactsOpenRequest}
                             onOpenInThread={openDocInThread}
                             onDeleteDocument={deleteDocument}
                             onImageSelect={openChatWithPrompt}
@@ -4584,6 +4590,7 @@ export default function AppShell({
                           onRequestNewThread={createThreadFromDashboard}
                           onNavigateDocuments={() => navigateToView("library")}
                           onNavigateGallery={() => navigateToView("library")}
+                          onNavigatePersonalFacts={openPersonalFactsInLibrary}
                           threadGridRows={dashboardThreadRows}
                         />
                       </div>
@@ -4597,6 +4604,7 @@ export default function AppShell({
                       onRequestNewThread={createThreadFromDashboard}
                       onNavigateDocuments={() => navigateToView("library")}
                       onNavigateGallery={() => navigateToView("library")}
+                      onNavigatePersonalFacts={openPersonalFactsInLibrary}
                       threadGridRows={dashboardThreadRows}
                     />
                   )}
@@ -4622,6 +4630,7 @@ export default function AppShell({
                     threadId={routeThreadIdFromPath(lastGuardianPathRef.current ?? "") ?? undefined}
                     onOpenConversation={returnToGuardian}
                     onOpenLensEditor={() => navigateToView("personaStudio")}
+                    onOpenPersonalFacts={openPersonalFactsInLibrary}
                     mode={mode}
                     setMode={setMode}
                     guardianName={guardianName}
