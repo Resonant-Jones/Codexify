@@ -16,28 +16,68 @@ precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform sampler2D wallpaper;
-uniform vec2 size, cover;
+uniform vec2 size, cover, sceneOffset;
 uniform float radius, bend, shoulder, falloff, fringe, angle, light, roll, pitch;
 
 vec3 sampleScene(vec2 point) {
-  vec4 texel = texture(wallpaper, 0.5 + point / cover);
+  vec4 texel = texture(wallpaper, 0.5 + (point + sceneOffset) / cover);
   // Premultiplied source over the same slate as the scene, including alpha gaps.
   return texel.rgb + (1.0 - texel.a) * vec3(21., 32., 50.) / 255.0;
 }
 
+// Nested rounded rectangles. Shrink the corner radius in proportion to the
+// remaining half-height so even a shoulder wider than the radius stays round.
+// A plain rounded-box SDF would give a diagonal normal seam inside that radius.
+float depthAndNormal(vec2 p, out vec2 normal) {
+  vec2 halfSize = size * 0.5;
+  float span = min(halfSize.x, halfSize.y);
+  float roundness = min(radius / span, 1.0);
+  float straight = 1.0 - roundness;
+  vec2 q = abs(p) - (halfSize - span);
+  float extent = max(q.x, q.y);
+  if (min(q.x, q.y) > straight * extent) {
+    // Solve length(q - straight * extent) = roundness * extent on the arc.
+    // The rationalized root also works when the quadratic term vanishes.
+    float b = straight * (q.x + q.y);
+    float c = dot(q, q);
+    float a = 2.0 * straight * straight - roundness * roundness;
+    extent = c / (b + sqrt(max(b * b - a * c, 0.0)));
+  }
+  vec2 outward = max(q - straight * extent, 0.0);
+  normal = sign(p) * outward / max(length(outward), 0.0001);
+  return max(span - extent, 0.0);
+}
+
+// Light has its own depth response. Direction selects the illuminated part
+// of the perimeter. Positive y points down.
+float illumination(vec2 p, vec2 normal, float depth) {
+  vec2 direction = vec2(cos(radians(angle)), sin(radians(angle)));
+  float facing = max(dot(normal, direction), 0.0);
+  float tangent = dot(2.0 * p / size, vec2(-direction.y, direction.x));
+  float lobe = pow(facing, 1.5) * exp2(-1.6 * tangent * tangent);
+  float glint = 1.0 - smoothstep(0.0, 2.8, depth);
+  float glow = 1.0 - smoothstep(0.0, 15.0, depth);
+  return 0.01 * light * lobe * (0.56 * glint + 0.26 * glow);
+}
+
 void main() {
   vec2 p = (uv - 0.5) * size;
-  vec2 q = abs(p) - size * 0.5 + radius;
-  float distanceIn = radius - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
-  float weight = pow(clamp(1.0 - distanceIn / shoulder, 0.0, 1.0), falloff);
-  vec2 normal = normalize(p + vec2(0.0001));
-  vec2 offset = normal * weight;
-  vec2 sampleAt = p + weight * vec2(roll, pitch) * 0.22 + offset * bend;
-  vec3 rgb = sampleScene(sampleAt);
-  rgb.r = sampleScene(sampleAt + offset * fringe).r;
-  rgb.b = sampleScene(sampleAt - offset * fringe).b;
-  vec2 direction = vec2(cos(radians(angle)), sin(radians(angle)));
-  color = vec4(rgb + weight * max(dot(normal, direction), 0.0) * light * 0.004, 1.0);
+  vec2 normal;
+  float depth = depthAndNormal(p, normal);
+  float weight = pow(1.0 - smoothstep(0.0, shoulder, depth), falloff);
+  vec2 shift = weight * (normal * bend + vec2(roll, pitch) * 0.22);
+  vec2 split = weight * normal * fringe;
+  vec2 sampleAt = p + shift;
+  vec3 rgb = vec3(sampleScene(sampleAt + split).r,
+                  sampleScene(sampleAt).g,
+                  sampleScene(sampleAt - split).b);
+
+  // Fade only the subpixel handoff to the native CSS wallpaper. Clear glass
+  // outputs transparent black, so no resampled copy obscures fine detail.
+  float coverage = smoothstep(0.0, 0.75, max(length(shift), weight * fringe));
+  float shine = illumination(p, normal, depth);
+  float opacity = coverage * (1.0 - shine);
+  color = vec4(rgb * opacity + shine, opacity + shine);
 }`;
 
 function pipeline(gl: GL) {
@@ -66,7 +106,7 @@ function pipeline(gl: GL) {
     if (!texture) throw new Error("No wallpaper texture");
     gl.useProgram(program);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -78,14 +118,35 @@ function pipeline(gl: GL) {
   }
 }
 
-// The scene and its specimen share a center. Work in CSS pixels at every DPR.
+type Rect = Pick<DOMRect, "width" | "height" | "left" | "top">;
+
+// Keep cover, origin and optical distances in CSS pixels even when backing
+// pixels are rounded or capped. Account for fractional grid track boundaries.
+export function opticalFrame(
+  pane: Rect,
+  scene: Rect,
+  image: Pick<HTMLImageElement, "naturalWidth" | "naturalHeight">,
+  dpr: number,
+) {
+  const scale = Math.max(scene.width / image.naturalWidth, scene.height / image.naturalHeight);
+  const density = Math.min(2, dpr || 1);
+  return {
+    width: Math.round(pane.width * density),
+    height: Math.round(pane.height * density),
+    coverWidth: image.naturalWidth * scale,
+    coverHeight: image.naturalHeight * scale,
+    offsetX: pane.left - scene.left + (pane.width - scene.width) / 2,
+    offsetY: pane.top - scene.top + (pane.height - scene.height) / 2,
+  };
+}
+
 // A single texture belongs to a single context, never to the source image.
 export function mountRenderer(
   canvas: HTMLCanvasElement,
   scene: HTMLElement,
   report: (status: RenderStatus) => void,
 ) {
-  const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: false });
+  const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: true, premultipliedAlpha: true });
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(draw) : null;
   let resources: ReturnType<typeof pipeline> | undefined;
   let material: Material;
@@ -106,21 +167,18 @@ export function mountRenderer(
 
   function draw() {
     if (!gl || !resources || !loaded || !image || !material) return;
-    const { width, height } = canvas.getBoundingClientRect();
-    if (!width || !height) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = Math.round(width * dpr);
-    const h = Math.round(height * dpr);
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-      gl.viewport(0, 0, w, h);
+    const pane = canvas.getBoundingClientRect();
+    if (!pane.width || !pane.height) return;
+    const frame = opticalFrame(pane, scene.getBoundingClientRect(), image, window.devicePixelRatio);
+    if (canvas.width !== frame.width || canvas.height !== frame.height) {
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+      gl.viewport(0, 0, frame.width, frame.height);
     }
-    const rect = scene.getBoundingClientRect();
-    const scale = Math.max(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
     const { program } = resources;
-    gl.uniform2f(gl.getUniformLocation(program, "size"), width, height);
-    gl.uniform2f(gl.getUniformLocation(program, "cover"), image.naturalWidth * scale, image.naturalHeight * scale);
+    gl.uniform2f(gl.getUniformLocation(program, "size"), pane.width, pane.height);
+    gl.uniform2f(gl.getUniformLocation(program, "cover"), frame.coverWidth, frame.coverHeight);
+    gl.uniform2f(gl.getUniformLocation(program, "sceneOffset"), frame.offsetX, frame.offsetY);
     for (const axis of ["radius", "bend", "shoulder", "falloff", "fringe", "angle", "light", "roll", "pitch"] as const) {
       gl.uniform1f(gl.getUniformLocation(program, axis), material[axis]);
     }
@@ -132,6 +190,7 @@ export function mountRenderer(
     if (!gl || !resources || !image) return;
     try {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      gl.generateMipmap(gl.TEXTURE_2D);
       if (gl.getError() !== gl.NO_ERROR) return fallback();
       loaded = true;
       draw();

@@ -25,12 +25,17 @@ export const balanced: Material = {
   angle: 310, light: 76, lift: 12, blur: 32, smoke: 32, roll: 0, pitch: 0,
 };
 
+const flat: Material = { ...balanced, bend: 0, fringe: 0, smoke: 0, lift: 0, light: 0 };
+
 export const presets: Record<string, Material> = {
   Balanced: balanced,
   "Clear lens": { ...balanced, bend: 20, shoulder: 48, smoke: 0, fringe: 0 },
   "Prismatic": { ...balanced, bend: 10, fringe: 4, angle: 30, light: 60 },
   "Smoked": { ...balanced, bend: 9, smoke: 79, lift: 18, blur: 44 },
-  "Flat control": { ...balanced, bend: 0, fringe: 0, smoke: 0, lift: 0, light: 0 },
+  "Flat control": flat,
+  "Bend only": { ...flat, bend: 18 },
+  "Dispersion only": { ...flat, fringe: 4 },
+  "Light only": { ...flat, light: 100 },
 };
 
 export function formatValue(axis: Axis, value: number) {

@@ -43,9 +43,43 @@ public assets. Stop it with Ctrl+C. No backend is needed.
   **Solid** removes optical processing. The system reduced-transparency
   preference overrides all three until it clears. No animation is necessary.
 
-The shader in the scaffold is provisional. The comparison has its own centered
-window because the original shader uses viewport coordinates. Its scene and
-polarity are isolated from all lab sliders.
+The comparison has its own centered window because the original shader uses
+viewport coordinates. Its scene and polarity are isolated from all lab sliders.
+
+## Inspect the optics
+
+Choose **Compare** and **Grid** with **Text** off. On narrow screens, scroll
+between the original above and the experiment below. The original stays fixed.
+Use **Lab** for a larger single specimen. The four controls below start at
+24 px radius, 38 px shoulder, 1.8× falloff and zero tilt, smoke and elevation.
+
+| Preset | What to look for |
+| --- | --- |
+| Flat control | The wallpaper continues uninterrupted across the pane. |
+| Bend only | All three channels move together by up to 18 CSS px. Follow the circle across the boundary. Change Shoulder from 8 to 64 px, then Falloff from 1 to 4×. |
+| Dispersion only | Red and blue move 4 px in opposite directions. Green stays at the original coordinate. Add bend to move all three together. |
+| Light only | Turn the light through 0°, 90°, 180° and 270° to visit right, bottom, left and top. Change shoulder and falloff with bend and dispersion at zero. The light stays put. |
+
+For **Clear lens**, check fine details against **Interference**. For **Prismatic**,
+compare the colored shoulders with the same settings at zero **Dispersion**.
+The **Text** switch adds a separate readability backing, so leave it off for
+an optical comparison.
+
+The lab uses a geometric approximation. The normal follows nested rounded
+rectangles with progressively smaller corners. At inward depth `d`, the
+displacement fraction is `(1 − smoothstep(0, shoulder, d)) ^ falloff`.
+The slope reaches zero at both ends. Greater falloff concentrates the bend
+near the outer edge. The center contributes transparent black, leaving the
+underlying wallpaper visible at its native sampling. Source transparency is
+composited over the scene's slate background before the channels separate.
+The last 0.75 CSS px of displacement fades into the unmodified scene.
+
+The white highlight uses a separate directional lobe and two soft depth
+profiles. Its angle is clockwise from the right edge. A width or falloff
+change does not move it. Texture filtering can soften dense stripes on the
+shoulders, especially at narrow widths and high bend. This model does not
+simulate a measured index of refraction. Optical distances stay in CSS pixels
+while the canvas backing resolution is capped at 2×.
 
 ## Checks
 

@@ -64,6 +64,8 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   --surface-sheet: rgb(var(--paper));
   min-width: 0;
   position: relative;
+  /* A lifted specimen's shadow must stay on its side of Compare. */
+  overflow: clip;
   display: grid;
   place-items: center;
   background: #152032 center / cover;
@@ -101,7 +103,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   overflow: hidden;
 }
 .km-experiment { box-shadow: var(--shadow); }
-.km-experiment::after {
+.km-scene:not([data-render="WebGL 2"]) .km-experiment::after {
   content: "";
   position: absolute;
   inset: 0;

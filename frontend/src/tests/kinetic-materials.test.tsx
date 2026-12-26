@@ -22,7 +22,58 @@ const slider = (name: string) => screen.getByRole("slider", { name });
 const select = (name: string, value: string) =>
   fireEvent.change(screen.getByRole("combobox", { name }), { target: { value } });
 
+describe("KM-01 optical coordinates", () => {
+  const image = { naturalWidth: 1600, naturalHeight: 1000 };
+
+  it.each([
+    [1, 483, 152],
+    [1.25, 604, 190],
+    [2, 966, 304],
+    [3, 966, 304],
+  ])("keeps optical dimensions in CSS pixels at DPR %s", (dpr, width, height) => {
+    const pane = { width: 483, height: 152, left: 129.5, top: 192.25 };
+    const scene = { width: 640, height: 400, left: 51, top: 68.25 };
+    expect(renderer.opticalFrame(pane, scene, image, dpr)).toEqual({
+      width, height, coverWidth: 640, coverHeight: 400, offsetX: 0, offsetY: 0,
+    });
+  });
+
+  it("covers either aspect ratio and preserves fractional offsets in split views", () => {
+    const pane = { width: 300, height: 152, left: 92.25, top: 74.5 };
+    const scene = { width: 400, height: 300, left: 42, top: 1 };
+    expect(renderer.opticalFrame(pane, scene, image, 2)).toMatchObject({
+      coverWidth: 480, coverHeight: 300, offsetX: 0.25, offsetY: -0.5,
+    });
+    expect(renderer.opticalFrame(pane, { ...scene, width: 800 }, image, 1)).toMatchObject({
+      coverWidth: 800, coverHeight: 500, offsetX: -199.75, offsetY: -0.5,
+    });
+  });
+});
+
 describe("KM-01 isolated workshop", () => {
+  it("isolates coherent bend, dispersion and directional light from a flat comparison", () => {
+    const { update, mount, scene } = fakeRenderer();
+    render(<Lab />);
+    click("Grid");
+    click("Text");
+    select("Material preset", "Flat control");
+    const flat = presets["Flat control"];
+    expect(flat).toMatchObject({ bend: 0, fringe: 0, light: 0, smoke: 0, lift: 0, roll: 0, pitch: 0 });
+    expect(update).toHaveBeenLastCalledWith(flat);
+    select("Material preset", "Bend only");
+    expect(update).toHaveBeenLastCalledWith({ ...flat, bend: 18 });
+    select("Material preset", "Dispersion only");
+    expect(update).toHaveBeenLastCalledWith({ ...flat, fringe: 4 });
+    select("Material preset", "Light only");
+    expect(update).toHaveBeenLastCalledWith({ ...flat, light: 100 });
+    for (const [name, value] of [["Light angle", "180"], ["Bend", "9"], ["Falloff", "2.4"], ["Dispersion", "1.2"]]) {
+      fireEvent.change(slider(name), { target: { value } });
+    }
+    expect(update).toHaveBeenLastCalledWith({ ...flat, light: 100, angle: 180, bend: 9, falloff: 2.4, fringe: 1.2 });
+    expect(mount).toHaveBeenCalledTimes(1);
+    expect(scene).toHaveBeenCalledTimes(2);
+  });
+
   it("submits all labelled controls without re-creating the context or reloading its scene", () => {
     const { mount, update, scene, dispose } = fakeRenderer();
     const { unmount } = render(<Lab />);
