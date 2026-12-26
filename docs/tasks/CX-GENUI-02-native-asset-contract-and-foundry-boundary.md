@@ -1,17 +1,27 @@
 # CX-GENUI-02 — Native asset authority and the Foundry boundary
 
-**[RES-159](https://linear.app/resonant-constructs/issue/RES-159/cx-genui-02-reconcile-governing-contracts-and-ratify-foundry-boundary) · Architecture-impact · Proposed · 2026-12-26**
+**[RES-159](https://linear.app/resonant-constructs/issue/RES-159/cx-genui-02-reconcile-governing-contracts-and-ratify-foundry-boundary) · Architecture-impact · Internal Foundry boundary ratified · 2026-12-26**
 
-**Decision requested from Resonant Jones.** Ratify a framework-independent contract
-for native presentation and the boundary of a first internal, read-only Foundry.
-Documentation execution was approved. Architectural ratification is pending.
-Implementation requires separate authorization. Release remains **HOLD**.
+**Operator decision.** On 2026-12-26, Resonant Jones
+[ratified the native asset boundary](https://linear.app/resonant-constructs/issue/RES-159/cx-genui-02-reconcile-governing-contracts-and-ratify-foundry-boundary#comment-008f23eb)
+for an isolated, internal, read-only Foundry using synthetic data and existing
+native rendering. Codexify owns semantic identity across frameworks and its
+existing tokens govern appearance. Qualification requires evidence. Agent
+discovery requires explicit admission. Production admission and release remain
+**HOLD**.
 
 > **Presentation capability does not confer operational authority.** Guardian
 > may compose a supported view of already authorized information. Showing an
 > approval request cannot approve it.
 
 ## Evidence and corrections
+
+**Review record.** The [published candidate](https://github.com/Resonant-Jones/Codexify/commit/b38eec41666c10a9bba88a115b08b97f4cfafa35)
+is `b38eec41666c10a9bba88a115b08b97f4cfafa35`, tree
+`b1ba7b561895a2036e6549430b1f4e307bedd8b7`. The operator decision recorded
+insufficient evidence for independent commit review while the candidate was
+unpublished. This follow-up records that decision against the unchanged
+candidate. Independent reconciliation and formal RES-159 acceptance remain open.
 
 The clean worktree matched GitHub `main` at
 [`2d6929712188e97ceb672562dac4b730984dd7ca`](https://github.com/Resonant-Jones/Codexify/commit/2d6929712188e97ceb672562dac4b730984dd7ca),
@@ -57,7 +67,7 @@ repository references and section links resolved at the inspected revision.
 The three candidate files below were absent. No asset was qualified or
 admitted to agent discovery by this work.
 
-## Proposed contract for ratification
+## Ratified native asset boundary for the internal Foundry
 
 ### Who controls an operation
 
@@ -171,7 +181,7 @@ The [tool loop](../architecture/agent-tool-loop-contract.md) and
 [provider turn boundary](../architecture/provider-tool-turn-boundary-contract.md)
 continue to govern invocation. No prompt, tool, route or policy change follows.
 
-## Proposed first Foundry preview
+## First Foundry preview within the ratified boundary
 
 **Select a separate developer-only web entry.** The existing
 [proof page](../../frontend/src/generative-ui-harness.html) mounts
@@ -236,8 +246,8 @@ tests apply to this documentation change. Asset admission needs separate proof.
 | Compatibility | Prove each named client and version, narrow layout and local fallback with unsupported or malformed input. Web rendering cannot qualify Scout. |
 | Operational authority | Before admitting interaction, identify the enforcing owner and prove target binding, consent, denial, revocation and replay behavior independently of presentation. |
 
-**Disposition proposed for human review.** The two factual corrections, the
-presentation boundary and the internal preview design align with the
+**ADR impact.** The two factual corrections, the presentation boundary and
+the internal preview design align with the
 [existing decisions](../architecture/adr/adr-index.md)
 and [constitutional heuristic](../architecture/codexify-constitutional-heuristic.md).
 No conflict or need for a new ADR or amendment was identified for this limited
@@ -252,9 +262,11 @@ scope. These accepted decisions retain their respective boundaries.
 | [ADR-077 · Sandbox Execution Authority and Provider Boundary](../architecture/adr/077-sandbox-execution-authority-and-provider-boundary.md) | Provider-side execution authority stays separate from browser iframe containment. |
 | [ADR-102 · Saved Widget Identity, Classification, and Revision Boundary](../architecture/adr/102-saved-widget-identity-and-revision-boundary.md) | Explicit human promotion, server provenance, account ownership and immutable revisions remain intact. |
 
-**Ratification pending.** Record a human decision on this proposal before taking
-the Foundry work forward. Even acceptance would authorize no implementation by
-itself. Production asset admission, discovery, capability negotiation, persistent
-preferences or interactive execution require separately scoped architecture
-review and an explicit ADR disposition before altering any governing boundary.
+**Execution remains gated.** RES-160 requires independent reconciliation of
+the published candidate, formal RES-159 acceptance, clearance of its blocking
+dependency and an implementation baseline containing the accepted receipt.
+Ratification alone grants no execution authority. Production asset admission,
+discovery, capability negotiation, persistent preferences or interactive
+execution require separately scoped architecture review and an explicit ADR
+disposition before altering any governing boundary.
 This receipt changes no ADR, runtime, release record or qualification result.
