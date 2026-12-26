@@ -41,6 +41,7 @@ from guardian.core.scout_account_transport import (
 from guardian.core.scout_handoff import TTL, ScoutHandoffStore, challenge_for
 from guardian.db.models import AccountActivationCapability, Project, User, UserProfile
 from guardian.routes import auth, chat, projects, scout_auth
+from tests.routes.project_observation import project_reader
 
 ISSUER = "https://air-access.example.test"
 AIR_AUDIENCE = "a" * 64
@@ -82,7 +83,7 @@ class FixtureChats:
 
     def list_chat_threads(self, *, user_id, **_):
         return [
-            {"id": number, "title": "Synthetic thread"}
+            {"id": number, "user_id": owner, "title": "Synthetic thread"}
             for number, owner in self.owners.items()
             if owner == user_id
         ]
@@ -216,6 +217,7 @@ def project_flow(flow, monkeypatch):
         )
         db.commit()
 
+    monkeypatch.setattr(database, "list_projects", project_reader(database.list_projects))
     monkeypatch.setattr(projects, "chatlog_db", database)
     return flow
 
@@ -407,6 +409,7 @@ def test_air_opt_in_admits_the_same_approved_account_without_activation(
     threads = client.get("/api/chat/threads", headers=headers)
     assert threads.status_code == 200
     assert [thread["id"] for thread in threads.json()["threads"]] == [3]
+    assert threads.json()["threads"][0]["user_id"] == UNINVITED_ACCOUNT
     owned = client.get("/api/chat/3/messages", headers=headers)
     assert owned.status_code == 200
     assert owned.json()["messages"][0]["content"] == "Synthetic text"

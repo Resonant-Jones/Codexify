@@ -317,3 +317,97 @@ def test_startup_chatgpt_import_sweep_uses_default_cap(monkeypatch) -> None:
 
     assert captured["user_id"] == "single-user"
     assert captured["limit"] == 128
+
+
+@pytest.mark.parametrize("profile", ["off", "IZ-A", "IZ-B"])
+@pytest.mark.parametrize("skip_seeding", ["0", "1"])
+def test_inference_zero_admission_before_startup_warmup(
+    monkeypatch, profile, skip_seeding
+):
+    from guardian.core.config import Settings
+
+    monkeypatch.setenv("CODEXIFY_SKIP_STARTUP_SEEDING", skip_seeding)
+    monkeypatch.setenv("CODEXIFY_INFERENCE_ZERO_PROFILE", profile)
+    selected = Settings(_env_file=None).CODEXIFY_INFERENCE_ZERO_PROFILE
+    with _loaded_guardian_api(monkeypatch) as api:
+        monkeypatch.setattr(api.get_settings(), "CODEXIFY_INFERENCE_ZERO_PROFILE", selected)
+        monkeypatch.setattr(api, "ensure_system_dirs", lambda: None)
+        monkeypatch.setattr(api, "get_vector_store", lambda: None)
+        monkeypatch.setattr(
+            "guardian.runtime.ingest.seed_pipeline.seed_global_system_docs",
+            lambda *_a, **_kw: {},
+        )
+        monkeypatch.setattr(api, "_schedule_chatgpt_import_startup_sweep", lambda _: None)
+        monkeypatch.setattr(api, "_run_builtin_help_startup_ingest", lambda *_a: None)
+        tasks = []
+        events = []
+        monkeypatch.setattr(api, "enqueue", lambda task, lane: tasks.append((task, lane)))
+        monkeypatch.setattr(api.task_events, "publish", lambda *args: events.append(args))
+        for _ in range(2):
+            with TestClient(api.app):
+                assert api.app.state.supported_profile["valid"] is True
+        if profile == "off":
+            assert len(tasks) == 2
+            assert tasks[0][0].task_id != tasks[1][0].task_id
+            for task, lane in tasks:
+                assert task.models == [_LOCAL_CHAT_ROUTE]
+                assert task.origin == "startup" and lane == "codexify:queue:system"
+            assert events == [
+                (task.task_id, "task.created", {"type": "warmup", "origin": "startup"})
+                for task, _ in tasks
+            ]
+        else:
+            assert tasks == []
+            assert events == []
+
+
+@pytest.mark.parametrize("profile", ["IZ-A", "IZ-B", "off"])
+def test_incidental_work_stops_before_admission(monkeypatch, profile):
+    monkeypatch.setenv("CODEXIFY_SKIP_STARTUP_SEEDING", "0")
+    with _loaded_guardian_api(monkeypatch) as api:
+        monkeypatch.setattr(api.get_settings(), "CODEXIFY_INFERENCE_ZERO_PROFILE", profile)
+        db = api.chatlog_db
+        monkeypatch.setattr(api, "ensure_system_dirs", lambda: None)
+        monkeypatch.setattr(api, "get_vector_store", MagicMock())
+        system = MagicMock(return_value={"candidate_count": 1, "seeded": 0})
+        help_ingest = MagicMock(return_value={"status": "deferred"})
+        retry = MagicMock()
+        monkeypatch.setattr("guardian.runtime.ingest.seed_pipeline.seed_global_system_docs", system)
+        monkeypatch.setattr(api.builtin_help_ingest, "ingest_builtin_help_document", help_ingest)
+        monkeypatch.setattr(api, "load_guardian_db_from_env", lambda: db)
+        monkeypatch.setattr(api, "get_or_create_default_user", lambda _: None)
+        monkeypatch.setattr(api, "_schedule_chatgpt_import_startup_sweep", retry)
+        deferred = profile != "off"
+        for _ in range(2):
+            with TestClient(api.app):
+                assert api.app.state.startup_import_embedding_deferred is deferred
+        assert system.call_count == help_ingest.call_count == 2
+        assert all(c.kwargs.get("defer_indexing", False) is deferred for c in system.call_args_list)
+        assert all(c.kwargs.get("defer_indexing", False) is deferred for c in help_ingest.call_args_list)
+        assert retry.call_count == db.sync_inference_provider_rows_from_catalog.call_count == (
+            0 if deferred else 2
+        )
+        assert db.ensure_sync_job_support.call_count == 2
+        if deferred:
+            api.get_vector_store.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ["off", "IZ-A", "IZ-B"])
+@pytest.mark.parametrize("required", [False, True])
+def test_required_embedder_never_invoked_in_iz(monkeypatch, profile, required):
+    from guardian.core import dependencies
+
+    monkeypatch.setenv("LOCAL_EMBEDDINGS_REQUIRED", "1" if required else "0")
+    monkeypatch.setattr(dependencies.get_core_settings(), "CODEXIFY_INFERENCE_ZERO_PROFILE", profile)
+    factory = MagicMock()
+    monkeypatch.setattr(dependencies, "_vector_store", None)
+    monkeypatch.setattr(dependencies, "_sensors", None)
+    monkeypatch.setattr(dependencies, "VectorStore", factory)
+    monkeypatch.setattr(dependencies, "Sensors", MagicMock())
+    if required and profile != "off":
+        with pytest.raises(RuntimeError, match="LOCAL_EMBEDDINGS_REQUIRED"):
+            dependencies.init_services(_fake_db())
+        factory.assert_not_called()
+    else:
+        dependencies.init_services(_fake_db())
+        factory.assert_called_once_with(initialize_embedder=required)

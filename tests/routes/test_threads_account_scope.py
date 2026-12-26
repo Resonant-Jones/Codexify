@@ -219,6 +219,61 @@ def test_multi_user_list_read_returns_only_threads_for_authenticated_principal(
     assert foreign_read.status_code == 404
 
 
+@pytest.mark.parametrize("path", ["/threads", "/api/threads"])
+@pytest.mark.parametrize("multi_user", [False, True])
+@pytest.mark.parametrize("fault", ["storage", "internal_type_error", "unknown", "page"])
+def test_list_failure_is_not_empty_or_an_unscoped_retry(
+    path, multi_user, fault, monkeypatch
+):
+    db = _ThreadDB()
+    client = _make_client(
+        db,
+        monkeypatch,
+        RequestUserScope(
+            user_id="alice", account_id="alice", multi_user_enabled=multi_user
+        ),
+    )
+    empty = client.get(path, headers=_headers())
+    assert empty.status_code == 200 and empty.json() == {"threads": []}
+    calls = []
+
+    def failed_read(**kwargs):
+        calls.append(kwargs)
+        if fault == "storage":
+            raise RuntimeError("private-detail")
+        if fault == "internal_type_error":
+            raise TypeError("private-detail")
+        if fault == "page":
+            return {"items": [], "has_more": True}
+        return None
+
+    monkeypatch.setattr(db, "list_threads", failed_read)
+    response = client.get(path, headers=_headers())
+    assert response.status_code == 503
+    assert "threads" not in response.json()
+    assert "private-detail" not in response.text
+    assert calls == [{"user_id": "alice"} if multi_user else {}]
+
+
+def test_legacy_no_keyword_adapter_preserves_ownership(monkeypatch):
+    db = _ThreadDB()
+    client = _make_client(
+        db,
+        monkeypatch,
+        RequestUserScope(user_id="alice", account_id="alice", multi_user_enabled=True),
+    )
+
+    def old_adapter():
+        return [{"id": 1, "user_id": "alice"}, {"id": 2, "user_id": "bob"}]
+
+    monkeypatch.setattr(db, "list_threads", old_adapter)
+    response = client.get("/api/threads", headers=_headers())
+    assert response.status_code == 200
+    assert response.json()["threads"] == [{"id": 1, "thread_id": 1, "user_id": "alice"}]
+    monkeypatch.setattr(db, "list_threads", lambda: 1 / 0)
+    assert client.get("/threads", headers=_headers()).status_code == 503
+
+
 def test_conflicting_caller_supplied_user_id_is_rejected_in_multi_user_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

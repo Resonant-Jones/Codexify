@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.routes.project_observation import bind_mock_project_reader
 from tests.utils import get_test_auth_headers, get_test_user_id
 
 # Set environment variables early to avoid /app/media creation and startup issues
@@ -176,6 +177,7 @@ def mock_db():
         "user_id": expected_user_id,
         "timestamp": "2025-11-09T12:00:00",
     }
+    bind_mock_project_reader(mock)
     mock.list_projects.return_value = [
         {"id": 1, "name": "Imports", "user_id": expected_user_id},
         {"id": 2, "name": "General", "user_id": expected_user_id},

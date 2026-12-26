@@ -251,6 +251,33 @@ describe("useRuntimeHealth", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    [{ observed_ready: true, models_available: true, inventory_observed: true }, true],
+    [{ observed_ready: true, models_available: true, cache: "stale" }, false],
+    [{ observed_ready: true, inventory_observed: true, inventory_state: "partial" }, false],
+    [{ observed_ready: true, inventory_observed: true, inventory_state: "stale" }, false],
+    [{ observed_ready: null, models_available: null }, false],
+    [{ observed_ready: false, models_available: false, probe_denied: true }, false],
+    [{ observed_ready: false, models_available: false }, false],
+    [{ observed_ready: true, inventory_observed: false }, false],
+    [{ observed_ready: true, inventory_observed: true, provider_truth: { authorized: false } }, false],
+    [{ provider_truth: { configured: true }, provider_runtime: { available: true } }, false],
+  ] as const)("uses current selected-provider evidence %# without losing core health", async (extra, ok) => {
+    apiGet.mockImplementation((path: string) => Promise.resolve({ data:
+      path === "/api/health/llm"
+        ? { status: "ok", details: { provider: "groq", model: "selected", ok: true, ...extra } }
+        : { status: "healthy", completion_service: { ok: true, redis_reachable: true } },
+    }));
+    const { result } = renderHook(() => useRuntimeHealth());
+    await act(async () => { await flushPromises(); });
+    expect(result.current.chatHealthy).toBe(true);
+    expect(result.current.backendReachable).toBe(true);
+    expect(result.current.llmHealthy).toBe(ok);
+    expect(result.current.diagnostics.llm.provider).toBe("groq");
+    expect(result.current.diagnostics.llm.model).toBe("selected");
+    if (!ok) expect(result.current.lastSuccessAt).toBeNull();
+  });
+
   it("reports healthy when all surfaces are healthy and live events are connected", async () => {
     mockHealthResponses();
     const { result } = renderHook(() => useRuntimeHealth());

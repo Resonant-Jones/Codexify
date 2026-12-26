@@ -1303,6 +1303,8 @@ A failed canonical read is **never** reported as a successful empty search. The
 service converts an unexpected read failure into
 `AccountHistoryRecallUnavailable`, which the route maps to `503`.
 
+Zero returned records establishes absence only to the extent supported by the result’s authorized scope and coverage. Partial, stale or unverified coverage cannot support an exhaustive negative claim. Privacy-preserving resource denials remain unchanged.
+
 ## 14. Validation results
 
 ### RES-46 local synthetic qualification

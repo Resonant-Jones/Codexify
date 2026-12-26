@@ -126,8 +126,9 @@ def ingest_builtin_help_document(
     *,
     vector_store: Any | None = None,
     repo_root: Path | None = None,
+    defer_indexing: bool = False,
 ) -> dict[str, Any]:
-    """Upsert the bundled help document into the document table and vector store."""
+    """Persist canonical help and its link even when startup must defer indexing."""
     if guardian_db is None:
         return {
             "status": "skipped",
@@ -152,7 +153,13 @@ def ingest_builtin_help_document(
     content_hash = _content_hash(content)
     now = datetime.now(timezone.utc)
     project_id = int(guardian_db.ensure_default_project())
-    vector_store = _load_vector_store(vector_store)
+    if not defer_indexing:
+        vector_store = _load_vector_store(vector_store)
+    index_status = (
+        EmbeddingLifecycleStatus.PENDING.value if defer_indexing
+        else EmbeddingLifecycleStatus.PROCESSING.value
+    )
+    started_at = None if defer_indexing else now
     source_bytes = len(content.encode("utf-8"))
 
     with guardian_db.get_session() as session:
@@ -162,7 +169,7 @@ def ingest_builtin_help_document(
             .first()
         )
 
-        document_is_fresh = (
+        canonical_matches = (
             document is not None
             and getattr(document, "deleted_at", None) is None
             and getattr(document, "parsed_text", None) == content
@@ -170,13 +177,13 @@ def ingest_builtin_help_document(
             and str(getattr(document, "source_tag", "") or "").strip().lower()
             == BUILTIN_HELP_SOURCE_TAG
             and str(getattr(document, "src_url", "") or "").strip() == rel_path
-            and str(getattr(document, "embedding_status", "") or "")
-            .strip()
-            .lower()
-            == EmbeddingLifecycleStatus.READY.value
         )
-
-        if document_is_fresh:
+        # Unchanged content retains its real indexing history, including failures.
+        if canonical_matches and (
+            defer_indexing
+            or str(document.embedding_status or "").strip().lower()
+            == EmbeddingLifecycleStatus.READY.value
+        ):
             link_changed = _ensure_project_document_link(
                 session,
                 project_id=project_id,
@@ -198,6 +205,7 @@ def ingest_builtin_help_document(
                     "content_hash": content_hash,
                     "project_id": project_id,
                     "vector_written": False,
+                    **({"indexing_deferred": True} if defer_indexing else {}),
                 }
             logger.info(
                 "[builtin-help] already present doc_id=%s path=%s",
@@ -212,6 +220,7 @@ def ingest_builtin_help_document(
                 "content_hash": content_hash,
                 "project_id": project_id,
                 "vector_written": False,
+                **({"indexing_deferred": True} if defer_indexing else {}),
             }
 
         if document is None:
@@ -226,9 +235,9 @@ def ingest_builtin_help_document(
                 src_url=rel_path,
                 source_tag=BUILTIN_HELP_SOURCE_TAG,
                 parsed_text=content,
-                embedding_status=EmbeddingLifecycleStatus.PROCESSING.value,
+                embedding_status=index_status,
                 embedding_error=None,
-                embedding_started_at=now,
+                embedding_started_at=started_at,
                 embedding_completed_at=None,
                 created_at=now,
                 updated_at=now,
@@ -245,18 +254,15 @@ def ingest_builtin_help_document(
         else:
             document.project_id = project_id
             document.thread_id = None
-            document.user_id = None
             document.filename = BUILTIN_HELP_FILENAME
             document.filesize = source_bytes
             document.mime_type = BUILTIN_HELP_MIME_TYPE
             document.src_url = rel_path
             document.source_tag = BUILTIN_HELP_SOURCE_TAG
             document.parsed_text = content
-            document.embedding_status = (
-                EmbeddingLifecycleStatus.PROCESSING.value
-            )
+            document.embedding_status = index_status
             document.embedding_error = None
-            document.embedding_started_at = now
+            document.embedding_started_at = started_at
             document.embedding_completed_at = None
             document.deleted_at = None
             document.updated_at = now
@@ -269,6 +275,18 @@ def ingest_builtin_help_document(
             operation = "updated"
 
         session.commit()
+
+    if defer_indexing:
+        return {
+            "status": operation,
+            "document_id": BUILTIN_HELP_DOCUMENT_ID,
+            "source_path": rel_path,
+            "source_tag": BUILTIN_HELP_SOURCE_TAG,
+            "content_hash": content_hash,
+            "project_id": project_id,
+            "vector_written": False,
+            "indexing_deferred": True,
+        }
 
     metadata = _vector_metadata(
         content_hash=content_hash,

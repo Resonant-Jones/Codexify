@@ -2522,6 +2522,15 @@ def chat_list_threads(
             project_id=project_id,
             origin_system=canonical_origin,
         )
+        if not isinstance(threads, list) or len(threads) > limit:
+            raise ValueError("Invalid thread page")
+        for thread in threads:
+            if not isinstance(thread, dict) or thread.get("id") is None:
+                raise ValueError("Invalid thread row")
+            if scoped_user_id is not None and thread.get("user_id") != scoped_user_id:
+                raise ValueError("Thread outside requested scope")
+        # A full page permits continuation. Only a successful shorter page
+        # establishes exhaustion for these filters at the time of this read.
         return {
             "ok": True,
             "threads": threads,
@@ -2530,16 +2539,9 @@ def chat_list_threads(
             "next_offset": offset + len(threads),
             "has_more": len(threads) >= limit,
         }
-    except Exception as exc:
-        logger.exception("Failed to list chat threads: %s", exc)
-        return {
-            "ok": True,
-            "threads": [],
-            "limit": limit,
-            "offset": offset,
-            "next_offset": offset,
-            "has_more": False,
-        }
+    except Exception:
+        logger.warning("Chat thread listing unavailable")
+        raise HTTPException(status_code=503, detail="Threads unavailable") from None
 
 
 @router.get("/threads/{thread_id}")

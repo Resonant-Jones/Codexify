@@ -230,3 +230,59 @@ def test_builtin_help_ingest_uses_stable_machine_checkable_metadata():
         "source_tag": help_ingest.BUILTIN_HELP_SOURCE_TAG,
         "title": help_ingest.BUILTIN_HELP_TITLE,
     }
+
+
+def test_deferred_help_repair_noop_change_and_ordinary_recovery(monkeypatch, tmp_path):
+    db = _FakeGuardianDB(project_id=17)
+    asset = tmp_path / help_ingest.BUILTIN_HELP_REL_PATH
+    asset.parent.mkdir(parents=True)
+    asset.write_text("First", encoding="utf-8")
+
+    def deferred():
+        return help_ingest.ingest_builtin_help_document(db, repo_root=tmp_path, defer_indexing=True)
+
+    def forbidden(_):
+        raise AssertionError("deferred indexing must not construct or use a vector store")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(help_ingest, "_load_vector_store", forbidden)
+        result = deferred()
+        assert result["indexing_deferred"] is True and result["vector_written"] is False
+        doc, = db.state.uploaded_documents.values()
+        link, = db.state.project_links.values()
+        owner, stamp = doc.user_id, doc.updated_at
+        assert owner and doc.parsed_text == "First" and link.is_enabled
+        assert doc.embedding_status == "pending"
+        assert doc.embedding_started_at is doc.embedding_completed_at is doc.embedding_error is None
+        assert deferred()["indexing_deferred"] is True
+        assert doc.updated_at == stamp and db.sessions[-1].commits == 0
+        link.is_enabled = False
+        assert deferred()["indexing_deferred"] is True and link.is_enabled
+        assert doc.updated_at == stamp and db.sessions[-1].commits == 1
+        asset.write_text("Revised", encoding="utf-8")
+        assert deferred()["indexing_deferred"] is True
+        assert doc.parsed_text == "Revised" and doc.user_id == owner
+        assert doc.embedding_status == "pending" and doc.embedding_started_at is None
+    store = _RecordingVectorStore()
+    result = help_ingest.ingest_builtin_help_document(db, vector_store=store, repo_root=tmp_path)
+    assert result["vector_written"] is True and len(store.calls) == 1
+    assert doc.user_id == owner and doc.embedding_status == "ready" and doc.embedding_completed_at
+    completed = doc.embedding_completed_at
+    with monkeypatch.context() as mp:
+        mp.setattr(help_ingest, "_load_vector_store", forbidden)
+        assert deferred()["vector_written"] is False
+        assert doc.embedding_status == "ready" and doc.embedding_completed_at == completed
+        asset.write_text("Newest", encoding="utf-8")
+        assert deferred()["indexing_deferred"] is True
+        assert doc.parsed_text == "Newest" and doc.embedding_status == "pending"
+        assert doc.embedding_completed_at is doc.embedding_started_at is None
+    assert len(store.calls) == 1
+
+    doc.embedding_status = "failed"
+    doc.embedding_error = "prior failure"
+    stamp = doc.updated_at
+    with monkeypatch.context() as mp:
+        mp.setattr(help_ingest, "_load_vector_store", forbidden)
+        assert deferred()["vector_written"] is False
+    assert doc.embedding_status == "failed" and doc.embedding_error == "prior failure"
+    assert doc.updated_at == stamp and db.sessions[-1].commits == 0

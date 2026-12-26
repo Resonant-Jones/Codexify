@@ -399,6 +399,7 @@ type LlmHealthSnapshot = {
   error: string | null;
   rawError: string | null;
   modelsAvailable: boolean | null;
+  observationNotice?: string;
   checkedAt: number | null;
 };
 
@@ -1639,9 +1640,21 @@ export function GuardianChat({
   const refreshLlmHealth = useCallback(async (options: { throwOnError?: boolean } = {}) => {
     try {
       const res = await api.get("/health/llm");
-      const data = res?.data ?? {};
+      const envelope = res?.data ?? {};
+      const data = envelope.details && typeof envelope.details === "object"
+        ? envelope.details : envelope;
+      const stale = data.cache === "stale" || data.inventory_state === "stale";
+      const denied = data.probe_denied === true;
+      const unknown = Object.prototype.hasOwnProperty.call(data, "observed_ready")
+        && (typeof data.observed_ready !== "boolean"
+          || (data.observed_ready && (data.inventory_observed !== true
+            || (data.inventory_state != null && data.inventory_state !== "current"))));
+      const observationNotice = stale ? "Model health is out of date"
+        : denied ? "Model probe access denied"
+        : data.inventory_state === "partial" ? "Model inventory is incomplete"
+        : unknown ? "Model readiness is unknown" : undefined;
       const rawStatus = String(data?.status ?? "").trim().toLowerCase();
-      const status: LlmHealthStatus =
+      const status: LlmHealthStatus = stale || unknown ? "unknown" :
         rawStatus === "online" || rawStatus === "offline" || rawStatus === "misconfigured"
           ? rawStatus
           : data?.ok
@@ -1650,17 +1663,20 @@ export function GuardianChat({
       const rawError = normalizeLlmHealthRawError(data?.error);
 
       setLlmHealth({
-        ok: typeof data?.ok === "boolean" ? data.ok : status === "online",
+        ok: stale || unknown ? null : typeof data.observed_ready === "boolean"
+          ? data.observed_ready : typeof data?.ok === "boolean" ? data.ok : status === "online",
         status,
         provider: typeof data?.provider === "string" ? data.provider : null,
         model: typeof data?.model === "string" ? data.model : null,
         error: toUserFacingLlmHealthError(rawError, status),
         rawError,
-        modelsAvailable:
-          typeof data?.models_available === "boolean" ? data.models_available : null,
+        observationNotice,
+        modelsAvailable: stale || unknown ? null : denied || data.observed_ready === false
+          ? false : typeof data?.models_available === "boolean" ? data.models_available : null,
         checkedAt: Date.now(),
       });
     } catch (err: any) {
+      const denied = err?.response?.status === 401 || err?.response?.status === 403;
       const rawError = normalizeLlmHealthRawError(err?.message) || "LLM health check failed";
       setLlmHealth({
         ok: null,
@@ -1670,10 +1686,11 @@ export function GuardianChat({
         error: toUserFacingLlmHealthError(rawError, "unknown"),
         rawError,
         modelsAvailable: null,
+        observationNotice: denied ? "Model probe access denied" : "Model readiness is unknown",
         checkedAt: Date.now(),
       });
       logOnce("poll:health-llm", 10_000, () => {
-        console.warn("[guardian] LLM health check failed", err);
+        console.warn("[guardian] LLM health check failed");
       });
       if (options.throwOnError) {
         throw err;
@@ -1696,12 +1713,16 @@ export function GuardianChat({
   const cloudProvidersDisabled = /ALLOW_CLOUD_PROVIDERS\s*=\s*false/i.test(
     llmHealth.rawError || ""
   );
+  const llmStatusTitle = llmHealth.observationNotice ?? (
+    llmHealth.modelsAvailable === false ? "Selected model unavailable"
+      : llmHealth.status === "misconfigured" ? "LLM backend misconfigured" : "LLM backend offline"
+  );
   const llmStatusMessage = (() => {
+    if (llmHealth.observationNotice) {
+      return "Refresh model health or check access to the selected provider.";
+    }
     if (llmHealth.modelsAvailable === false) {
-      return (
-        "No AI models are available. Start Whoosh'd and load or select a model "
-        + "advertised by `/v1/models` or `/api/tags`, or enable a supported cloud provider."
-      );
+      return "Check the selected provider and model, or switch providers.";
     }
     return (
       llmHealth.error
@@ -3997,13 +4018,7 @@ export function GuardianChat({
     const isProfileCommand =
       !codingLoopMode && targetThreadId != null && Boolean(requestedProfileId);
     if (llmBackendUnavailable && !isProfileCommand && !codingLoopMode && !imageIntent) {
-      const title =
-        llmHealth.modelsAvailable === false
-          ? "No AI models available."
-          : llmHealth.status === "misconfigured"
-            ? "LLM backend misconfigured."
-            : "LLM backend offline.";
-      showToast(`${title} ${llmStatusMessage}`);
+      showToast(`${llmStatusTitle}. ${llmStatusMessage}`);
       void refreshLlmHealth();
       return;
     }
@@ -4824,7 +4839,7 @@ export function GuardianChat({
       </header>
       )}
 
-      {llmBackendUnavailable && (
+      {(llmBackendUnavailable || llmHealth.observationNotice) && (
         <div
           className={`mt-2 rounded-lg border px-3 py-2 text-xs ${CHAT_LANE_STAGE_GUTTER_CLASS}`}
           style={{
@@ -4834,11 +4849,7 @@ export function GuardianChat({
           }}
         >
           <div className="font-semibold">
-            {llmHealth.modelsAvailable === false
-              ? "No AI models available"
-              : llmHealth.status === "misconfigured"
-                ? "LLM backend misconfigured"
-                : "LLM backend offline"}
+            {llmStatusTitle}
           </div>
           <div className="mt-1 opacity-90">{llmStatusMessage}</div>
           <div className="mt-1 flex items-center gap-2 opacity-80">

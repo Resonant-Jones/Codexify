@@ -117,3 +117,26 @@ def test_seed_global_system_docs_includes_backend_builtin_help_asset(
             },
         }
     ]
+
+
+def test_deferred_global_index_preserves_source_without_vector_access(monkeypatch, tmp_path):
+    from guardian.runtime.ingest import seed_pipeline
+
+    def forbidden():
+        raise AssertionError("must not construct an embedder")
+
+    monkeypatch.setattr(seed_pipeline, "get_vector_store", forbidden)
+    doc = SimpleNamespace(id=2, scope="global", is_enabled=True, slug="independent",
+                          title="Source", content="Canonical", owner_user_id=None, project_id=None)
+    guide = tmp_path / "guide.md"
+    guide.write_text("Help", encoding="utf-8")
+    result = seed_global_system_docs(
+        session_factory=_FakeSessionFactory([doc]), builtin_help_path=guide, defer_indexing=True,
+    )
+    assert result["seeded"] == 0 and result["candidate_count"] == 2
+    assert result["indexing_deferred"] is True
+    assert doc.content == "Canonical" and guide.read_text(encoding="utf-8") == "Help"
+    store = _FakeVectorStore()
+    seed_global_system_docs(store, session_factory=_FakeSessionFactory([doc]),
+                            builtin_help_path=guide, defer_indexing=True)
+    assert store.items == []
