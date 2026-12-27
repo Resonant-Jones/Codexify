@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Asset Foundry · Codexify</title>
+    <link rel="stylesheet" href="./index.css" />
+    <style>
+      #foundry { color-scheme: dark; font-size: .875rem; line-height: 1.5; background: var(--panel-bg); min-height: 100%; }
+      #foundry :focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+      #foundry :is(button,select) { cursor: pointer; font: inherit; border-radius: var(--radius-micro); padding: .5rem .75rem; }
+      #foundry :is(button,select):hover { background: var(--surface-hover); }
+      #foundry button[aria-pressed=true] { color: var(--accent); background: var(--info-surface); }
+      #foundry header, .af-line, .af-choice, .af-meta, .af-rail button, .af-brand {
+        display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+      }
+      #foundry header, .af-line { justify-content: space-between; gap: var(--shell-gap); }
+      #foundry header { padding: var(--shell-gap) calc(1.5 * var(--shell-gap)); border-bottom: 1px solid var(--panel-border); }
+      .af-brand svg, .af-mark, .af-diff { color: var(--accent); }
+      .af-brand { font-weight: 600; font-size: 1rem; }
+      .af-brand span, .af-meta, .af-caption, .af-side p, .af-token small { color: var(--text-subtle); }
+      .af-meta, .af-side p, .af-token, .af-caption { font-size: .8125rem; }
+      .af-shell { display: grid; grid-template-columns: 13rem minmax(0,1fr) 20rem; min-height: calc(100vh - 4rem); }
+      .af-rail, .af-side, .af-main { min-width: 0; padding: var(--shell-gap); }
+      .af-main { background: var(--panel-sheet); border-inline: 1px solid var(--panel-border); }
+      .af-rail button { width: 100%; margin-block: .2rem; text-align: start; }
+      .af-rail button svg { color: var(--icon-muted); }
+      .af-rail button[aria-pressed=true] svg { color: inherit; }
+      .af-caption { font-size: .6875rem; text-transform: uppercase; letter-spacing: .12em; font-weight: 600; margin-block: .6rem; }
+      .af-rail .af-caption { padding-inline: .75rem; }
+      .af-section { border-top: 1px solid var(--panel-border); margin-top: var(--shell-gap); padding-top: var(--card-pad); }
+      .af-title { font-size: 1.125rem; font-weight: 600; letter-spacing: -.02em; }
+      .af-main h1 { font-size: 1.375rem; font-weight: 600; letter-spacing: -.025em; }
+      .af-choice { gap: .25rem; background: var(--panel-bg); padding: .25rem; border-radius: var(--card-radius); }
+      #foundry .af-choice button { font-size: .8125rem; }
+      .af-board { margin-block: var(--shell-gap); border: 1px solid var(--panel-border); border-radius: var(--card-radius); overflow: auto; background: radial-gradient(var(--panel-bezel) 1px,transparent 1px) center / var(--shell-gap) var(--shell-gap), var(--panel-bg); }
+      .af-viewport { margin-inline: auto; padding-block: calc(2 * var(--shell-gap)); min-height: 22rem; display: grid; align-content: center; grid-template-columns: minmax(0,1fr); font-size: 1rem; }
+      .af-stage { min-width: 0; background: var(--panel-bg); }
+      .af-token { width: 100%; text-align: left; border-collapse: collapse; table-layout: fixed; }
+      .af-token :is(th,td) { padding: .6rem .25rem; border-bottom: 1px solid var(--panel-border); overflow-wrap: anywhere; vertical-align: top; }
+      .af-token th { color: var(--muted); font-weight: 500; }
+      .af-token small, .af-side code { display: block; font-size: .75rem; overflow-wrap: anywhere; }
+      .af-side label { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-block: .65rem; flex-wrap: wrap; }
+      .af-side select { min-width: 8rem; background: var(--chip-bg); border: 1px solid var(--chip-border); max-width: 100%; }
+      .af-side p { margin-block: .5rem; }
+      .af-side summary { cursor: pointer; color: var(--accent); }
+      .af-side pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; margin-top: .6rem; }
+      @media (max-width: 74rem) {
+        .af-shell { grid-template-columns: minmax(0,1fr) 18rem; }
+        .af-rail { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: .25rem; }
+        .af-rail button { width: auto; }
+        .af-rail .af-caption { display: none; }
+      }
+      @media (max-width: 49rem) {
+        .af-shell { display: block; }
+        .af-main { border: 0; }
+        .af-rail, .af-main, .af-side { padding: var(--card-pad); }
+        #foundry .af-rail button { padding: .4rem; }
+        .af-token { font-size: .75rem; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="foundry"></div>
+    <!-- Prevent react-lang's development widget from importing a CDN bundle. -->
+    <script>globalThis[Symbol.for("openui.devtools.autoMount")] = true;</script>
+    <script type="module" src="./generative-ui-foundry.tsx"></script>
+  </body>
+</html>
