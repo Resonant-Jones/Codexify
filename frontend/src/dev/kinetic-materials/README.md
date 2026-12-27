@@ -1,10 +1,10 @@
-# Kinetic Materials Lab · KM-02A
+# Kinetic Materials Lab · KM-02B
 
-Evaluate a wallpaper in a single browser tab on `experiment/km-02-personal-materials`.
+Evaluate one material across multiple surfaces in a single tab on `experiment/km-02-personal-materials`.
 Release remains **HOLD**. This isolated fixture has no product route, account,
 saved controls, sensors or inference. It retains KM-01's four calibration scenes,
 nine material presets and 13 material controls. Read the
-[KM-02A evidence receipt](../../../../docs/experiments/km-02/README.md) for the
+[KM-02B evidence receipt](../../../../docs/experiments/km-02b/README.md) for the
 tested environment, comparison images and limits of the proof.
 
 ## Run from the repository root
@@ -27,6 +27,44 @@ pnpm --dir frontend/src exec vite --config dev/kinetic-materials/vite.config.ts
 Open [the lab](http://127.0.0.1:4176/) on that computer. The isolated server
 binds to loopback. It does not use the WebUI's proxy, PWA, environment files or
 public assets. Stop it with Ctrl+C. No backend is needed.
+
+## Evaluate the five specimens
+
+Choose a specimen in the top row. The lab opens on the original chat
+composer. A change of specimen keeps the draft, wallpaper crop, material,
+polarity and orientation. **Reset** returns to the initial composer.
+
+| Specimen | What to look for |
+| --- | --- |
+| Composer | The original 152 px high pane, text postures and editable draft |
+| Pill dock | A 64 px high rail with capsule tabs. The outer corner radius stops at 32 px |
+| Icon button | Three circular lenses, 40, 36 and 32 px across, each with a 44 px hit target |
+| Control pill | Two 36 px high capsules with 44 px high hit targets |
+| Workspace | A dock, two icons, two compact pills and a composer at different wallpaper coordinates |
+
+On a phone the same choices read **Chat**, **Dock**, **Icon**, **Pill** and
+**All**. The dock drops trailing tabs as space narrows. The compact pills
+narrow from 112 to 96 or 82 px wide. The fixtures have no application actions.
+
+1. Import an image or choose **Grid**. Switch to **Workspace**, select
+   **Tilt study**, then adjust Roll and Pitch. All six panes share the same
+   virtual lamp, tilt, material and wallpaper. The four checkboxes below
+   the scene switch individual categories to a solid backing. They leave
+   the other categories and standalone specimens alone.
+2. Select **Compare**. The reference uses the unmodified production glass
+   layers for the composer and dock. Tabs and button finishes are local
+   representations. The additional comparisons are labeled **fixture**.
+   **Original** locks the experimental settings. Workspace controls never
+   navigate, send text, invoke a model or store preferences.
+3. Leave **State** on **Live** to hover, press or select a sample by clicking
+   it or using Enter or Space. Use Tab for real keyboard focus. A check badge
+   marks selection, a double ring shows focus and a dashed rim and minus badge
+   indicate disabled samples. State previews apply to the Guardian tab and
+   standalone buttons. Disabled affects all dock tabs.
+4. Choose **All states** under **Icon button** or **Control pill** for six
+   labeled samples. The gallery previews are visual examples. Switch back
+   to **Live** for interactive selection. Use **Content** to hide labels
+   and inspect the optics. **Text** has the same role on the composer.
 
 ## Try a personal wallpaper
 
@@ -80,6 +118,29 @@ same-origin frame. The reference can take a moment to redraw after moving
 the image. The source file stays intact. Both views use slate behind
 transparent or uncovered pixels. A resize or comparison changes the
 available viewport, so the crop is recalculated for each pane.
+
+## Scaling and sampling
+
+The Lab side uses one transparent WebGL 2 canvas around the measured surface
+bounds. One shader, program and wallpaper texture serve every enabled surface.
+Each draw sets a viewport for the actual DOM rectangle and computes its
+offset relative to the full scene. Changing the category mask, material or
+position reuses the current source. The renderer redraws on changes only.
+
+For short side `s` in CSS pixels the profile multiplier is `min(1, s / 152)`.
+Bend, dispersion, shoulder and broad highlight depth use this multiplier.
+The sharp highlight has a 1 px minimum. The 64 px maximum shoulder therefore
+reaches only 64/76 of the distance to the center. Falloff, light direction,
+smoke, tilt and shadow controls stay shared. Circular buttons always use
+radius `s / 2`. Other shapes use `min(Radius, s / 2)`. The same continuous
+rounded contour transitions from straight sides into the end caps.
+
+The two production reference layers each own their own WebGL context and
+texture in Compare. They share one prepared source URL. The adapter reverses
+the vertical coordinate system inside the workspace frame and cancels that
+flip at the frame boundary. This compensates for the stock shader combining
+a top-origin viewport offset with bottom-origin texture coordinates. The
+visible image, labels, layout and hit targets stay upright and stationary.
 
 ## Inspect the optics
 
@@ -168,7 +229,8 @@ build commands exercise the wider repository. The shared Generative UI test
 requires the actual LFS JSON corpus named above. A pointer will fail that test.
 
 After the isolated build, with Python Playwright, Pillow and Chromium
-available, run `python3 docs/experiments/km-02/qualify.py` from the repository
+available, run `python3 -B docs/experiments/km-02b/qualify.py` from the repository
 root. The script serves just the isolated build on a temporary loopback port,
-uses synthetic inputs and leaves the saved screenshots alone. See the
-receipt for the explicit screenshot regeneration command.
+uses synthetic inputs and leaves the saved screenshots alone. It reuses
+the frozen KM-02A fixtures and composer assertions read-only. See the
+receipt for the explicit screenshot and timing regeneration command.

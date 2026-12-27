@@ -86,7 +86,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   z-index: 1;
 }
 .km-stage[data-view="Compare"] .km-scene:first-child::before { content: "Original"; }
-.km-scene iframe, .km-pane canvas, .km-smoke {
+.km-scene iframe, .km-reference canvas, .km-smoke {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -102,8 +102,8 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   border-radius: var(--corner);
   overflow: hidden;
 }
-.km-experiment { box-shadow: var(--shadow); }
-.km-scene:not([data-render="WebGL 2"]) .km-experiment::after {
+[data-glass="true"] { box-shadow: var(--shadow); }
+.km-scene:not([data-render="WebGL 2"]) [data-glass="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -113,7 +113,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
 }
 /* The optical filter is independent of the ink and its readability backing. */
 .km-smoke { background-color: rgb(32 39 53 / var(--density)); }
-.km-scene:is([data-render="CSS fallback"], [data-render="No WebGL"]) .km-pane { backdrop-filter: blur(12px); }
+.km-scene:is([data-render="CSS fallback"], [data-render="No WebGL"]) [data-glass="true"] { backdrop-filter: blur(12px); }
 .km-content {
   position: relative;
   isolation: isolate;
@@ -134,7 +134,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
         linear-gradient(transparent, black 13px, black calc(100% - 13px), transparent);
   mask-composite: intersect;
 }
-.km-pane[data-solid="true"] { background: var(--surface-sheet); backdrop-filter: none; }
+[data-surface][data-solid="true"] { background: var(--surface-sheet); backdrop-filter: none; }
 .km-content textarea {
   font-size: 16px;
   line-height: 1.45;

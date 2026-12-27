@@ -1,0 +1,284 @@
+/* The specimen selector and state controls live outside the optical scene. */
+.km-specimens {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 12px;
+}
+.km-specimens button {
+  min-height: 38px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.km-specimens button[aria-pressed="true"] {
+  color: #ece7ff;
+  background: #39334d;
+  box-shadow: inset 0 0 0 1px #736594;
+}
+.km-specimens button[aria-pressed="true"] svg { color: var(--accent); }
+.km-specimens button span:last-child { display: none; }
+.km-modes, .km-posture { flex-wrap: wrap; }
+.km-interaction, .km-switches, .km-switches label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.km-interaction svg:first-child { color: var(--accent); }
+.km-interaction select { min-width: 145px; }
+.km-switches {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.km-switches > span { margin-right: 6px; }
+.km-switches label {
+  display: flex;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--switch-border, var(--line));
+  cursor: pointer;
+}
+.km-switches label:has(:checked) { background: #262334; --switch-border: #504765; color: #e4dfff; }
+.km-switches label:has(:disabled) { opacity: .65; cursor: default; }
+.km-switches input { accent-color: var(--accent); width: 14px; height: 14px; }
+.km-fixture-note { font-size: 12px; color: var(--quiet); }
+.km-stage[data-view="Compare"]:not([data-kind="composer"]) .km-scene:first-child::before { content: "Original · fixture"; }
+
+/* Both the foreground and the unmodified reference use the same grid. */
+.km-optics { position: absolute; pointer-events: none; }
+.km-assembly {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+}
+.km-stage[data-kind="workspace"] { min-height: 370px; }
+.km-scene[data-kind="workspace"] .km-assembly {
+  grid-template-rows: 64px 44px 152px;
+  align-content: space-evenly;
+  /* Reserve the same room for the comparison tag in all three views.
+     Switching between equally sized panes must not shift the surfaces. */
+  padding-top: 20px;
+}
+.km-scene[data-kind="workspace"] .km-dock { grid-row: 1; }
+.km-scene[data-kind="workspace"] .km-actions { grid-row: 2; }
+.km-scene[data-kind="workspace"] .km-pane { grid-row: 3; }
+
+.km-dock {
+  width: min(490px, 100% - 32px);
+  height: 64px;
+  border-radius: min(32px, var(--corner));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  isolation: isolate;
+  position: relative;
+  padding: 0 12px;
+  gap: 6px;
+}
+/* The stock shader adds a top-origin DOM offset to bottom-origin texture
+   coordinates. Mirror its measured boxes about the frame's midline, then
+   undo the flip outside that window. The final scene, text and hit targets
+   are upright, including the off-center dock and composer. */
+.km-scene[data-kind="workspace"] > iframe,
+.km-reference[data-kind="workspace"] { transform: scaleY(-1); }
+
+/* Match the AppShell .glass-pill and omit all navigation behavior. */
+.km-reference .km-dock {
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff38, #ffffff14);
+  backdrop-filter: blur(8px) saturate(160%);
+  box-shadow: inset 0 1px 0 #ffffff7a, inset 0 -1px 0 #0003, 0 18px 36px #0f172a2e;
+}
+.km-reference[data-theme="Dark"] .km-dock { background: linear-gradient(135deg, #0f172ab8, #0f172a7a); }
+.km-reference.km-scene .km-dock[data-solid="true"] { background: var(--surface-sheet); backdrop-filter: none; }
+.km-dock[data-glass="true"]::before, .km-face[data-glass="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(32 39 53 / var(--density));
+  pointer-events: none;
+}
+.km-actions { display: flex; align-items: center; gap: 16px; }
+.km-scene[data-kind="icon"] .km-actions { gap: clamp(20px, 6cqw, 60px); }
+.km-scene[data-kind="pill"] .km-actions { gap: clamp(18px, 4cqw, 44px); }
+.km-hit, .km-tab {
+  position: relative;
+  isolation: isolate;
+  white-space: nowrap;
+  font-size: 15px;
+  color: var(--ink);
+  height: 44px;
+  border-radius: 24px;
+}
+.km-tab { padding: 0 13px; height: 34px; }
+.km-hit:hover, .km-tab:hover { background: transparent; color: var(--ink); }
+.km-tab[data-example="Codexify"] {
+  font-weight: 600;
+  font-size: 17px;
+  color: white;
+  background: linear-gradient(#16161a, #09090b);
+  box-shadow: inset 0 1px #ffffff26, 0 3px 7px #0003;
+}
+.km-hit { min-width: 44px; --diameter: 36px; }
+.km-hit[data-example="Add"] { --diameter: 40px; }
+.km-hit[data-example="Send"] { --diameter: 32px; }
+.km-face {
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  position: relative;
+  width: var(--diameter);
+  height: var(--diameter);
+  border-radius: 50%;
+}
+.km-face[data-surface="pill"] {
+  width: 112px;
+  border-radius: min(18px, var(--corner));
+  font-size: 14px;
+}
+[data-render="Reference"] .km-face {
+  background: rgb(var(--paper) / .85);
+  box-shadow: inset 0 0 0 1px #ffffff35, 0 4px 12px #0002;
+}
+[data-render="Reference"] [data-example="Send"] .km-face { background: #c3b5fa; color: #17142b; }
+.km-glyph {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.km-face .km-glyph { width: 100%; height: 100%; border-radius: inherit; }
+[data-glass="true"] .km-glyph {
+  text-shadow: 0 0 3px rgb(var(--paper)), 0 1px 3px rgb(var(--paper));
+}
+.km-face[data-glass="true"] .km-glyph { background: radial-gradient(ellipse, rgb(var(--paper) / .6) 16%, transparent 78%); }
+.km-face[data-glass="true"] svg { filter: drop-shadow(0 0 2px rgb(var(--paper))); }
+[data-labels="false"] :is(.km-glyph, .km-tab, .km-badge) { visibility: hidden; }
+.km-tab:not([data-example="Codexify"]) .km-glyph {
+  text-shadow: 0 0 2px rgb(var(--paper)), 0 1px 3px rgb(var(--paper)), 0 0 5px rgb(var(--paper));
+}
+.km-tab[data-example="Codexify"] .km-glyph { font-weight: 600; text-shadow: none; }
+
+/* State cues are painted inside or outside a fixed hit target. */
+.km-hit::after, .km-tab::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.km-hit::after { inset: calc((44px - var(--diameter)) / 2); }
+.km-hit:has(.km-face[data-surface="pill"])::after { inset-inline: 0; border-radius: min(18px, var(--corner)); }
+:is(.km-hit, .km-tab):is([data-state="Hover"], [data-state="Live"]:hover)::after {
+  background: rgb(var(--paper) / .2);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+:is(.km-hit, .km-tab):is([data-state="Pressed"], [data-state="Live"]:active)::after {
+  background: #0a061b38;
+  box-shadow: inset 0 3px 6px #08071aab, inset 0 0 0 2px currentColor;
+}
+:is(.km-hit, .km-tab)[aria-pressed="true"]::after {
+  background: #9982ff35;
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.km-hit .km-badge { top: 0; right: 0; }
+.km-badge {
+  position: absolute;
+  z-index: 1;
+  top: -3px;
+  right: -2px;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  border-radius: 50%;
+  background: #16142a;
+  color: white;
+  border: 1px solid white;
+}
+:is(.km-hit, .km-tab):is(:focus-visible, [data-state="Keyboard focus"]) {
+  outline: 2px solid white;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 2px #0d0f18, 0 0 0 4px #0d0f18;
+}
+:is(.km-hit, .km-tab):disabled .km-glyph { opacity: .55; }
+:is(.km-hit, .km-tab):disabled::after { border: 1px dashed currentColor; }
+.km-gallery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(118px, 1fr));
+  gap: 36px 16px;
+  width: min(560px, 100% - 36px);
+}
+.km-gallery > div { display: grid; justify-items: center; gap: 12px; }
+.km-gallery > div > span {
+  font-size: 12px;
+  padding: 3px 8px;
+  color: #fff;
+  border-radius: 6px;
+  background: #121421e6;
+}
+.km-stage:has(.km-gallery) { min-height: 370px; }
+@container (max-width: 520px) {
+  .km-dock { padding: 0 10px; gap: 2px; }
+  .km-tab { padding: 0 9px; font-size: 14px; }
+  .km-tab[data-example="Codexify"] { font-size: 15px; }
+}
+@container (max-width: 440px) {
+  .km-tab[data-example="Lens"] { display: none; }
+  .km-gallery { grid-template-columns: repeat(2, 1fr); gap: 18px 10px; }
+  .km-actions { gap: 9px; }
+  .km-face[data-surface="pill"] { width: 96px; font-size: 13px; }
+}
+@container (max-width: 370px) {
+  .km-tab[data-example="Library"] { display: none; }
+  .km-actions { gap: 8px; }
+  .km-face[data-surface="pill"] { width: 82px; font-size: 13px; }
+  .km-face[data-surface="pill"] .km-glyph { gap: 4px; }
+  .km-tab { padding-inline: 7px; }
+}
+@media (max-width: 1080px) {
+  .km-stage:is([data-kind="workspace"], :has(.km-gallery))[data-view="Compare"] { height: 752px; }
+  .km-specimens button { flex-direction: column; gap: 4px; padding: 6px 0; font-size: 12px; }
+  .km-interaction { order: 1; width: 100%; justify-content: space-between; }
+  .km-interaction .km-select { margin-left: auto; }
+  .km-fixture-note { order: 1; }
+}
+@media (max-width: 850px) {
+  .km-specimens button, .km-switches label, .km-interaction select { min-height: 44px; }
+  .km-tab { height: 40px; }
+  :root:has(.km-stage[data-kind="workspace"], .km-gallery) { scroll-padding-top: max(385px, min(47svh, 450px)); }
+}
+@media (max-width: 560px) {
+  .km-specimens { gap: 2px; }
+  .km-specimens button span:last-child { display: inline; }
+  .km-specimens button span:first-of-type { display: none; }
+  .km-switches { display: grid; grid-template-columns: 1fr 1fr; }
+  .km-switches > span { display: none; }
+  .km-switches label { justify-content: center; }
+  .km-interaction { font-size: 12px; }
+  .km-posture .km-fixture-note { max-width: 56%; text-align: right; }
+}
+@media (max-width: 850px) and (max-height: 740px) {
+  .km-preview .km-stage:is([data-kind="workspace"], :has(.km-gallery)) { position: relative; }
+  :root:has(.km-stage[data-kind="workspace"], .km-gallery) { scroll-padding-top: 0; }
+}
+:root:has(.km-stage[data-view="Compare"]) { scroll-padding-top: 0; }
+@media (forced-colors: active) {
+  .km-badge { border: 1px solid ButtonText; }
+  :is(.km-hit, .km-tab):is(:focus-visible, [data-state="Keyboard focus"]) { outline: 3px double Highlight; }
+}

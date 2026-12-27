@@ -9,6 +9,8 @@ import {
   type Polarity, type Posture, type Rendering, type View,
 } from "./material";
 import type { RenderStatus } from "./renderer";
+import { GlassSwitches, SpecimenPicker, StatePicker, type Workshop } from "./Surfaces.tsx";
+import { allGlass, includesSurface, type Interaction, type SpecimenKind } from "./surfaces";
 import { useWallpaper, WallpaperControls } from "./WallpaperControls";
 
 function Choice<T extends string>({ label, values, value, change }: {
@@ -70,6 +72,10 @@ function Mark() {
 export function Lab() {
   const [material, setMaterial] = useState(balanced);
   const wallpaper = useWallpaper();
+  const [kind, setKind] = useState<SpecimenKind>("composer");
+  const [glass, setGlass] = useState(allGlass);
+  const [interaction, setInteraction] = useState<Interaction>("Live");
+  const [selected, setSelected] = useState<string[]>([]);
   const [view, setView] = useState<View>("Lab");
   const [theme, setTheme] = useState<Polarity>("Dark");
   const [posture, setPosture] = useState<Posture>("Composing");
@@ -95,6 +101,10 @@ export function Lab() {
   function reset() {
     setMaterial(balanced);
     wallpaper.reset();
+    setKind("composer");
+    setGlass(allGlass);
+    setInteraction("Live");
+    setSelected([]);
     setView("Lab");
     setTheme("Dark");
     choosePosture("Composing");
@@ -116,7 +126,15 @@ export function Lab() {
     },
   };
   const { source, placement } = wallpaper;
-  const specimen = { source, placement, theme, draft, material, showText, rendering: effective, report: setStatus };
+  const workshop: Workshop = {
+    kind, glass, interaction, selected,
+    toggle(id) {
+      if (interaction === "All states") return;
+      setInteraction("Live");
+      setSelected(old => old.includes(id) ? old.filter(item => item !== id) : [...old, id]);
+    },
+  };
+  const specimen = { source, placement, theme, draft, material, showText, workshop, rendering: effective, report: setStatus };
 
   return (
     <div className="km-studio" {...wallpaper.drop}>
@@ -124,24 +142,34 @@ export function Lab() {
       <header className="km-header">
         <Mark />
         <h1>Kinetic Materials Lab</h1>
-        <span className="km-id">KM–02A</span>
+        <span className="km-id">KM–02B</span>
         <span className="km-status" role="status"><i />{label}</span>
         <button type="button" className="km-reset" onClick={reset}><RotateCcw size={15} />Reset</button>
       </header>
       <main className="km-layout">
         <section aria-label="Material preview" className="km-preview">
-          <div className="km-bar">
+          <SpecimenPicker kind={kind} choose={next => {
+            setKind(next);
+            if (interaction === "All states" && next !== "icon" && next !== "pill") setInteraction("Live");
+          }} />
+          <div className="km-bar km-modes">
             <Choice label="Comparison" values={["Lab", "Compare", "Original"]} value={view} change={setView} />
+            {kind !== "composer" && <StatePicker kind={kind} value={interaction} change={setInteraction} />}
             <Choice label="Sample theme" values={["Light", "Dark"]} value={theme} change={setTheme} />
           </div>
-          <div className="km-stage" data-view={view} key={resetKey}>
+          <div className="km-stage" data-view={view} data-kind={kind} key={resetKey}>
             {view !== "Lab" && <Specimen key="original" original {...specimen} />}
             {view !== "Original" && <Specimen key="lab" original={false} {...specimen} />}
           </div>
+          {kind === "workspace" && <GlassSwitches glass={glass} change={setGlass} locked={solid || readOnly} />}
           <div className="km-bar km-posture">
             <button type="button" className="km-text-toggle" aria-pressed={showText}
-              onClick={() => setShowText(visible => !visible)}><Type size={16} />Text</button>
-            {showText && <Choice label="Text posture" values={["Idle", "Focus", "Composing"]} value={posture} change={choosePosture} />}
+              onClick={() => setShowText(visible => !visible)}><Type size={16} />{kind === "composer" ? "Text" : "Content"}</button>
+            {kind !== "composer" && view !== "Lab" && <span className="km-fixture-note">Representative fixture</span>}
+            {showText && includesSurface(kind, "composer") && <Choice label="Text posture" values={["Idle", "Focus", "Composing"]} value={posture} change={choosePosture} />}
+            {kind !== "composer" && kind !== "workspace" && view === "Lab" && <span className="km-fixture-note">
+              {interaction === "Live" ? "Click a sample to select it" : "Simulated button states"}
+            </span>}
           </div>
           <WallpaperControls wallpaper={wallpaper} />
           <div className="km-bar km-render">

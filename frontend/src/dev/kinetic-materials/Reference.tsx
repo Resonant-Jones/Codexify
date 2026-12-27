@@ -1,9 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { LandingComposerGlass, resolveLandingComposerGlass } from "@/features/chat/components/LandingComposerGlass";
+import RefractiveGlassCard from "@/components/ui/RefractiveGlassCard";
+import { includesSurface, type SpecimenKind } from "./surfaces";
 import type { Polarity, Rendering } from "./material";
 import { imageRect, wallpaperStyle, type Placement, type Wallpaper } from "./wallpaper";
 
 type Props = {
+  kind: SpecimenKind;
   source: Wallpaper;
   placement: Placement;
   theme: Polarity;
@@ -74,14 +77,14 @@ function useReferenceTexture(frame: React.RefObject<HTMLIFrameElement | null>, s
 
 // Only the static entry URL is navigated. Changes are delivered directly to
 // the same-origin document, never through a query, hash or network request.
-export function ReferenceFrame({ source, placement, theme, rendering }: Props) {
+export function ReferenceFrame({ kind, source, placement, theme, rendering }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const texture = useReferenceTexture(frame, source, placement, rendering === "Automatic");
   const sync = useCallback(() => {
     frame.current?.contentDocument?.dispatchEvent(new CustomEvent<ReferenceView>("km-reference", {
-      detail: { source, placement, theme, rendering, texture },
+      detail: { kind, source, placement, theme, rendering, texture },
     }));
-  }, [source, placement, theme, rendering, texture]);
+  }, [kind, source, placement, theme, rendering, texture]);
   useLayoutEffect(sync, [sync]);
   return <iframe title="Original material layer" aria-hidden="true" tabIndex={-1}
     ref={frame} src="./index.html?reference=1" onLoad={sync} />;
@@ -89,7 +92,7 @@ export function ReferenceFrame({ source, placement, theme, rendering }: Props) {
 
 // The unmodified reference owns one texture on a dedicated canvas. Retire
 // that context with its layer when the composed texture is replaced.
-function OriginalLayer({ url }: { url: string }) {
+function OriginalLayer({ url, dock = false }: { url: string; dock?: boolean }) {
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const canvas = container.current?.querySelector("canvas");
@@ -100,19 +103,32 @@ function OriginalLayer({ url }: { url: string }) {
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   }, []);
-  return <div ref={container}><LandingComposerGlass wallpaperUrl={url} /></div>;
+  return (
+    <div ref={container} className="absolute">
+      {dock
+        ? <RefractiveGlassCard wallpaperUrl={url} className="w-full h-full"
+            style={{ background: "transparent", border: "none" }}
+            intensity={0.006} aberration={0.006} treatment="refractive" />
+        : <LandingComposerGlass wallpaperUrl={url} />}
+    </div>
+  );
 }
 
-export function Reference({ source, placement, theme, rendering, texture }: ReferenceView) {
+export function Reference({ kind, source, placement, theme, rendering, texture }: ReferenceView) {
   const solid = rendering === "Solid";
   const original = resolveLandingComposerGlass(true, {
     treatment: solid ? "solid" : "refractive",
     wallpaperUrl: texture,
   });
   return (
-    <div className="km-scene km-reference" data-theme={theme} style={wallpaperStyle(source, placement)}>
-      <div className="km-pane" data-solid={solid} style={original.style}>
-        {original.refractiveWallpaper && <OriginalLayer key={original.refractiveWallpaper} url={original.refractiveWallpaper} />}
+    <div className="km-scene km-reference" data-theme={theme} data-kind={kind} style={wallpaperStyle(source, placement)}>
+      <div className="km-assembly">
+        {includesSurface(kind, "dock") && <div className="km-dock" data-solid={solid}>
+          {texture && <OriginalLayer key={texture} url={texture} dock />}
+        </div>}
+        {includesSurface(kind, "composer") && <div className="km-pane" data-solid={solid} style={original.style}>
+          {original.refractiveWallpaper && <OriginalLayer key={original.refractiveWallpaper} url={original.refractiveWallpaper} />}
+        </div>}
       </div>
     </div>
   );

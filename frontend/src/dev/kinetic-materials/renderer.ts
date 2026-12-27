@@ -1,3 +1,4 @@
+import { opticalProfile, type Surface } from "./surfaces";
 import { projectLight, type Material } from "./material";
 import { centered, imageRect, type Placement, type Wallpaper } from "./wallpaper";
 
@@ -22,7 +23,7 @@ out vec4 color;
 uniform sampler2D wallpaper;
 uniform bool contain;
 uniform vec2 size, cover, sceneOffset, tilt, lightDirection;
-uniform float radius, bend, shoulder, falloff, fringe, light;
+uniform float radius, bend, shoulder, falloff, fringe, light, scale;
 
 vec3 sampleScene(vec2 point) {
   vec2 coord = 0.5 + (point + sceneOffset) / cover;
@@ -63,8 +64,8 @@ float illumination(vec2 p, vec2 normal, float depth) {
   float facing = max(dot(normal, lightDirection), 0.0);
   float tangent = dot(2.0 * p / size, vec2(-lightDirection.y, lightDirection.x));
   float lobe = pow(facing, 1.5) * exp2(-1.6 * tangent * tangent);
-  float glint = 1.0 - smoothstep(0.0, 2.8, depth);
-  float glow = 1.0 - smoothstep(0.0, 15.0, depth);
+  float glint = 1.0 - smoothstep(0.0, max(1.0, 2.8 * scale), depth);
+  float glow = 1.0 - smoothstep(0.0, 15.0 * scale, depth);
   return 0.01 * light * lobe * (0.56 * glint + 0.26 * glow);
 }
 
@@ -86,7 +87,11 @@ void main() {
   float coverage = smoothstep(0.0, 0.75, max(length(shift), weight * fringe));
   float shine = illumination(p, normal, depth);
   float opacity = coverage * (1.0 - shine);
-  color = vec4(rgb * opacity + shine, opacity + shine);
+  // A shared canvas has no per-pane CSS clip. Antialias the rounded
+  // outline here, including the fully circular case radius == half-height.
+  float edge = length(max(abs(p) - size * 0.5 + radius, 0.0)) - radius;
+  float mask = clamp(0.5 - edge / max(fwidth(edge), 0.001), 0.0, 1.0);
+  color = mask * vec4(rgb * opacity + shine, opacity + shine);
 }`;
 
 function createWallpaperTexture(gl: GL) {
@@ -124,8 +129,13 @@ function pipeline(gl: GL) {
       throw new Error(gl.getProgramInfoLog(program) ?? "Shader link failed");
     }
     gl.useProgram(program);
+    const locations = new Map<string, WebGLUniformLocation | null>();
+    const uniform = (name: string) => {
+      if (!locations.has(name)) locations.set(name, gl.getUniformLocation(program, name));
+      return locations.get(name) ?? null;
+    };
     const texture = createWallpaperTexture(gl);
-    return { program, texture };
+    return { program, texture, uniform };
   } catch (error) {
     gl.deleteProgram(program);
     throw error;
@@ -162,7 +172,7 @@ export function mountRenderer(
   report: (status: RenderStatus) => void,
 ) {
   const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: true, premultipliedAlpha: true });
-  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(draw) : null;
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
   let resources: ReturnType<typeof pipeline> | undefined;
   let material: Material;
   let image: HTMLImageElement | undefined;
@@ -182,28 +192,80 @@ export function mountRenderer(
     report("CSS fallback");
   }
 
+  // One transparent drawing buffer bounds the entire group. Only the optical
+  // rectangles are shaded. Measure on layout changes, never on a slider tick.
+  let targets: HTMLElement[] = [];
+  let panes: { surface: Surface; box: DOMRect; enabled: boolean }[] = [];
+  let bounds: Rect | undefined;
+  let sceneBox: DOMRect;
+  let density = 1;
+
+  function measure() {
+    sceneBox = scene.getBoundingClientRect();
+    density = Math.min(2, window.devicePixelRatio || 1);
+    panes = targets.map(el => ({
+      surface: el.dataset.surface as Surface,
+      box: el.getBoundingClientRect(),
+      enabled: el.dataset.glass === "true",
+    })).filter(({ box }) => box.width > 0 && box.height > 0);
+    if (!panes.length) {
+      bounds = undefined;
+      return;
+    }
+    const left = Math.min(...panes.map(pane => pane.box.left));
+    const top = Math.min(...panes.map(pane => pane.box.top));
+    const width = Math.max(...panes.map(pane => pane.box.right)) - left;
+    const height = Math.max(...panes.map(pane => pane.box.bottom)) - top;
+    bounds = { left, top, width, height };
+    Object.assign(canvas.style, {
+      left: left - sceneBox.left + "px", top: top - sceneBox.top + "px",
+      width: width + "px", height: height + "px",
+    });
+    draw();
+  }
+
+  function layout() {
+    const next = Array.from(scene.querySelectorAll<HTMLElement>("[data-surface]"));
+    if (next.length !== targets.length || next.some((node, i) => node !== targets[i])) {
+      observer?.disconnect();
+      observer?.observe(scene);
+      next.forEach(el => observer?.observe(el));
+      targets = next;
+    }
+    measure();
+  }
+
   function draw() {
-    if (!gl || !resources || !loaded || !image || !material) return;
-    const pane = canvas.getBoundingClientRect();
-    if (!pane.width || !pane.height) return;
-    const frame = opticalFrame(pane, scene.getBoundingClientRect(), image, window.devicePixelRatio, placement);
-    if (canvas.width !== frame.width || canvas.height !== frame.height) {
-      canvas.width = frame.width;
-      canvas.height = frame.height;
-      gl.viewport(0, 0, frame.width, frame.height);
+    if (!gl || !resources || !loaded || !image || !material || !bounds) return;
+    const width = Math.round(bounds.width * density);
+    const height = Math.round(bounds.height * density);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
-    const { program } = resources;
-    gl.uniform1i(gl.getUniformLocation(program, "contain"), placement.fit === "Contain" ? 1 : 0);
-    gl.uniform2f(gl.getUniformLocation(program, "size"), pane.width, pane.height);
-    gl.uniform2f(gl.getUniformLocation(program, "cover"), frame.coverWidth, frame.coverHeight);
-    gl.uniform2f(gl.getUniformLocation(program, "sceneOffset"), frame.offsetX, frame.offsetY);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const { uniform } = resources;
+    gl.uniform1i(uniform("contain"), placement.fit === "Contain" ? 1 : 0);
     const { tiltX, tiltY, lightX, lightY } = projectLight(material);
-    gl.uniform2f(gl.getUniformLocation(program, "tilt"), tiltX, tiltY);
-    gl.uniform2f(gl.getUniformLocation(program, "lightDirection"), lightX, lightY);
-    for (const axis of scalarInputs) {
-      gl.uniform1f(gl.getUniformLocation(program, axis), material[axis]);
+    gl.uniform2f(uniform("tilt"), tiltX, tiltY);
+    gl.uniform2f(uniform("lightDirection"), lightX, lightY);
+    gl.uniform1f(uniform("falloff"), material.falloff);
+    gl.uniform1f(uniform("light"), material.light);
+    for (const { surface, box, enabled } of panes) {
+      if (!enabled) continue;
+      const frame = opticalFrame(box, sceneBox, image, density, placement);
+      const profile = opticalProfile(surface, box.width, box.height, material);
+      const x = Math.round((box.left - bounds.left) * width / bounds.width);
+      const y = Math.round((box.top - bounds.top) * height / bounds.height);
+      gl.viewport(x, height - y - frame.height, frame.width, frame.height);
+      gl.uniform2f(uniform("size"), box.width, box.height);
+      gl.uniform2f(uniform("cover"), frame.coverWidth, frame.coverHeight);
+      gl.uniform2f(uniform("sceneOffset"), frame.offsetX, frame.offsetY);
+      for (const key of ["radius", "shoulder", "bend", "fringe", "scale"] as const) {
+        gl.uniform1f(uniform(key), profile[key]);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
     report("WebGL 2");
   }
 
@@ -229,7 +291,7 @@ export function mountRenderer(
       resources = pipeline(gl);
       if (image?.complete && image.naturalWidth) upload();
     } catch (error) {
-      console.warn("KM-02A renderer unavailable", error);
+      console.warn("KM-02B renderer unavailable", error);
       fallback();
     }
   }
@@ -244,12 +306,11 @@ export function mountRenderer(
   }
 
   initialize();
-  observer?.observe(scene);
-  observer?.observe(canvas);
-  window.addEventListener("resize", draw);
+  window.addEventListener("resize", measure);
   canvas.addEventListener("webglcontextlost", lost);
   canvas.addEventListener("webglcontextrestored", initialize);
   return {
+    layout,
     scene(source: Wallpaper) {
       if (!gl) return;
       const replace = image && (custom || typeof source !== "string");
@@ -291,7 +352,7 @@ export function mountRenderer(
     dispose() {
       detachImage();
       observer?.disconnect();
-      window.removeEventListener("resize", draw);
+      window.removeEventListener("resize", measure);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", initialize);
       clear();

@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Plus, RotateCcw } from "lucide-react";
+import { Fixtures, type Workshop } from "./Surfaces.tsx";
+import { includesSurface, type Surface } from "./surfaces";
 import { ReferenceFrame } from "./Reference";
 import { prefersReducedTransparency, onReducedTransparencyChange } from "@/theme/glassTreatment";
 import { mountRenderer, type RenderStatus } from "./renderer";
@@ -55,12 +57,17 @@ type Props = {
   theme: Polarity;
   rendering: Rendering;
   draft: Draft;
+  workshop: Workshop;
   showText: boolean;
   material: Material;
   report: (status: RenderStatus) => void;
 };
 
-export function Specimen({ original, source, placement, theme, rendering, draft, showText, material, report }: Props) {
+export function Specimen({ original, source, placement, theme, rendering, draft, showText, material, report, workshop }: Props) {
+  const { kind, glass, interaction } = workshop;
+  const composer = includesSurface(kind, "composer");
+  const dock = includesSurface(kind, "dock");
+  const sheet = interaction === "All states";
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<ReturnType<typeof mountRenderer> | null>(null);
@@ -81,6 +88,7 @@ export function Specimen({ original, source, placement, theme, rendering, draft,
     };
   }, [automatic, report]);
 
+  useLayoutEffect(() => renderer.current?.layout(), [automatic, kind, glass, sheet]);
   useLayoutEffect(() => renderer.current?.position(placement), [automatic, placement]);
   useLayoutEffect(() => renderer.current?.scene(source), [automatic, source]);
   useLayoutEffect(() => renderer.current?.update(material), [automatic, material]);
@@ -91,15 +99,27 @@ export function Specimen({ original, source, placement, theme, rendering, draft,
     "--shadow": castShadow(material, automatic && status === "WebGL 2"),
   } as CSSProperties;
 
+  function treatment(surface: Surface) {
+    const off = !original && kind === "workspace" && !glass[surface];
+    return { "data-glass": !original && !solid && !off, "data-solid": solid || off };
+  }
+
+  const composerTreatment = treatment("composer");
   return (
-    <section aria-label={original ? "Original composer" : "Experimental material"}
-      data-theme={theme} data-render={original ? "Reference" : automatic ? status : rendering}
-      className="km-scene" ref={stage} style={{ ...style, ...wallpaperStyle(source, placement) }}>
-      {original && <ReferenceFrame source={source} placement={placement} theme={theme} rendering={rendering} />}
-      <div className={original ? "km-pane" : "km-pane km-experiment"} data-solid={solid}>
-        {automatic && <canvas aria-hidden="true" ref={canvas} style={{ visibility: status === "WebGL 2" ? "visible" : "hidden" }} />}
-        {!original && !solid && <div className="km-smoke" aria-hidden="true" />}
-        {showText && <Content {...draft} />}
+    <section aria-label={original ? (kind === "composer" ? "Original composer" : "Representative fixture") : "Experimental material"}
+      data-theme={theme} data-kind={kind} data-render={original ? "Reference" : automatic ? status : rendering}
+      className={original ? "km-scene" : "km-scene km-experiment"} ref={stage}
+      style={{ ...style, ...wallpaperStyle(source, placement) }}>
+      {original && (composer || dock) &&
+        <ReferenceFrame kind={kind} source={source} placement={placement} theme={theme} rendering={rendering} />}
+      {automatic && <canvas className="km-optics" aria-hidden="true" ref={canvas}
+        style={{ visibility: status === "WebGL 2" ? "visible" : "hidden" }} />}
+      <div className="km-assembly">
+        {kind !== "composer" && <Fixtures {...workshop} treatment={treatment} showText={showText} />}
+        {composer && <div className="km-pane" data-surface="composer" {...composerTreatment}>
+          {composerTreatment["data-glass"] && <div className="km-smoke" aria-hidden="true" />}
+          {showText && <Content {...draft} />}
+        </div>}
       </div>
     </section>
   );

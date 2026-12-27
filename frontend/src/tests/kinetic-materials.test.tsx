@@ -5,6 +5,7 @@ import { Lab } from "@/dev/kinetic-materials/Lab";
 import { balanced, castShadow, controls, presets, projectLight, type Axis } from "@/dev/kinetic-materials/material";
 import * as renderer from "@/dev/kinetic-materials/renderer";
 import { scenes } from "@/dev/kinetic-materials/scenes";
+import { opticalProfile, states } from "@/dev/kinetic-materials/surfaces";
 import { centered, decodeWallpaper, imageRect, limits } from "@/dev/kinetic-materials/wallpaper";
 
 afterEach(() => {
@@ -13,7 +14,7 @@ afterEach(() => {
 });
 
 function fakeRenderer() {
-  const api = { scene: vi.fn(), position: vi.fn(), update: vi.fn(), dispose: vi.fn() };
+  const api = { layout: vi.fn(), scene: vi.fn(), position: vi.fn(), update: vi.fn(), dispose: vi.fn() };
   const mount = vi.spyOn(renderer, "mountRenderer").mockImplementation((_canvas, _scene, report) => {
     report("WebGL 2");
     return api;
@@ -400,5 +401,127 @@ describe("KM-02A personal wallpaper", () => {
         expect(revoke).toHaveBeenCalledWith("blob:km-test-3");
       }
     }
+  });
+});
+
+describe("KM-02B size-aware surfaces", () => {
+  it("preserves the composer and bounds every scaled shoulder and corner", () => {
+    for (const shoulder of [8, 38, 64]) {
+      for (const radius of [12, 24, 48]) {
+        const material = { ...balanced, shoulder, radius };
+        expect(opticalProfile("composer", 580, 152, material)).toEqual({
+          scale: 1, radius, shoulder, bend: material.bend, fringe: material.fringe,
+        });
+        for (const [type, w, h] of [
+          ["icon", 32, 32], ["icon", 40, 40], ["pill", 82, 36], ["dock", 490, 64],
+        ] as const) {
+          const profile = opticalProfile(type, w, h, material);
+          expect(profile.radius).toBe(type === "icon" ? h / 2 : Math.min(radius, h / 2));
+          expect(profile.shoulder).toBeCloseTo(shoulder * h / 152);
+          expect(profile.shoulder).toBeLessThan(h / 2);
+          expect(profile.bend).toBeCloseTo(material.bend * h / 152);
+          expect(profile.fringe).toBeCloseTo(material.fringe * h / 152);
+          expect(opticalProfile(type, w, h, presets["Bend only"]).fringe).toBe(0);
+          expect(opticalProfile(type, w, h, presets["Dispersion only"]).bend).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("shares one renderer, imported scene, tilt, position and draft across specimen changes", async () => {
+    const { mount, scene, update, layout, position } = fakeRenderer();
+    localImages();
+    render(<Lab />);
+    pick(png());
+    await screen.findByRole("button", { name: "Custom" });
+    click("Contain");
+    fireEvent.change(slider("Horizontal position"), { target: { value: "25" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Unsent" } });
+    select("Material preset", "Tilt study");
+    for (const [name, count] of [
+      ["Pill dock", 1], ["Icon button", 3], ["Control pill", 2], ["Workspace", 6], ["Chat composer", 1],
+    ] as const) {
+      click(name);
+      expect(document.querySelectorAll('[data-glass="true"]')).toHaveLength(count);
+      expect(document.querySelectorAll("canvas")).toHaveLength(1);
+    }
+    expect(layout).toHaveBeenCalledTimes(6);
+    expect(mount).toHaveBeenCalledOnce();
+    expect(scene).toHaveBeenCalledTimes(2);
+    expect(position).toHaveBeenLastCalledWith({ fit: "Contain", x: 25, y: 50 });
+    expect(update).toHaveBeenLastCalledWith(presets["Tilt study"]);
+    expect(screen.getByRole("textbox")).toHaveValue("Unsent");
+  });
+
+  it("gates categories independently and keeps the original and presets separate", () => {
+    const { mount, scene, update } = fakeRenderer();
+    render(<Lab />);
+    click("Workspace");
+    const lab = screen.getByRole("region", { name: "Experimental material" });
+    const switches = screen.getAllByRole("checkbox");
+    for (const [index, name] of ["composer", "dock", "icon", "pill"].entries()) {
+      fireEvent.click(switches[index]);
+      expect(lab.querySelectorAll('[data-glass="false"]')).toHaveLength(index >= 2 ? 2 : 1);
+      expect(lab.querySelector(`[data-surface="${name}"]`)).toHaveAttribute("data-solid", "true");
+      fireEvent.click(switches[index]);
+    }
+    fireEvent.click(switches[2]);
+    click("Compare");
+    expect(screen.getByRole("region", { name: "Representative fixture" }).querySelector('[data-glass="true"]')).toBeNull();
+    select("Material preset", "Prismatic");
+    expect(lab.querySelectorAll('[data-glass="true"]')).toHaveLength(4);
+    expect(update).toHaveBeenLastCalledWith(presets.Prismatic);
+    expect(mount).toHaveBeenCalledOnce();
+    expect(scene).toHaveBeenCalledOnce();
+    click("Original");
+    expect(switches.every(input => input.hasAttribute("disabled"))).toBe(true);
+    click("Reset");
+    expect(screen.getByRole("button", { name: "Chat composer" })).toHaveAttribute("aria-pressed", "true");
+    click("Workspace");
+    expect(screen.getAllByRole("checkbox").every(input => input.matches(":checked"))).toBe(true);
+  });
+
+  it("keeps the state sheet local and supplies a check mark distinct from keyboard focus", () => {
+    const { scene, update } = fakeRenderer();
+    render(<Lab />);
+    click("Control pill");
+    click("Focus sample");
+    const button = screen.getByRole("button", { name: "Focus sample" });
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    expect(button.querySelector(".km-badge")).not.toBeNull();
+    select("Interaction state", "All states");
+    for (const label of states) {
+      const sample = screen.getByRole("button", { name: label + " sample" });
+      expect(sample).toHaveAttribute("data-state", label);
+      expect(sample).toHaveAttribute("aria-pressed", String(label === "Selected"));
+      if (label === "Disabled") expect(sample).toBeDisabled();
+      if (label === "Keyboard focus") expect(sample.querySelector(".km-badge")).toBeNull();
+    }
+    click("Pill dock");
+    expect(screen.getByLabelText("Interaction state")).toHaveValue("Live");
+    expect(document.querySelector("a")).toBeNull();
+    expect(scene).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("keeps every workspace surface usable in fallback and honors a live transparency override", () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const signal = new EventTarget();
+    vi.spyOn(window, "matchMedia").mockImplementation(() => Object.assign(signal, { matches: false }) as MediaQueryList);
+    render(<Lab />);
+    click("Workspace");
+    click("Guardian sample");
+    expect(screen.getByRole("status")).toHaveTextContent("CSS fallback");
+    expect(screen.getByRole("button", { name: "Guardian sample" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByLabelText("Dock glass"));
+    act(() => { signal.dispatchEvent(Object.assign(new Event("change"), { matches: true })); });
+    expect(screen.getByRole("status")).toHaveTextContent("Reduced transparency");
+    expect(document.querySelectorAll('[data-solid="true"]')).toHaveLength(6);
+    expect(document.querySelector("canvas")).toBeNull();
+    expect(document.querySelector(".km-smoke")).toBeNull();
+    expect(screen.getByLabelText("Composer glass")).toBeDisabled();
+    act(() => { signal.dispatchEvent(Object.assign(new Event("change"), { matches: false })); });
+    expect(document.querySelectorAll('[data-glass="true"]')).toHaveLength(5);
+    expect(screen.getByLabelText("Dock glass")).not.toBeChecked();
   });
 });
