@@ -9,7 +9,7 @@ import {
   type Polarity, type Posture, type Rendering, type View,
 } from "./material";
 import type { RenderStatus } from "./renderer";
-import { scenes, type Scene } from "./scenes";
+import { useWallpaper, WallpaperControls } from "./WallpaperControls";
 
 function Choice<T extends string>({ label, values, value, change }: {
   label: string; values: readonly T[]; value: T; change: (next: T) => void;
@@ -69,7 +69,7 @@ function Mark() {
 
 export function Lab() {
   const [material, setMaterial] = useState(balanced);
-  const [scene, setScene] = useState<Scene>("Dusk");
+  const wallpaper = useWallpaper();
   const [view, setView] = useState<View>("Lab");
   const [theme, setTheme] = useState<Polarity>("Dark");
   const [posture, setPosture] = useState<Posture>("Composing");
@@ -94,7 +94,7 @@ export function Lab() {
 
   function reset() {
     setMaterial(balanced);
-    setScene("Dusk");
+    wallpaper.reset();
     setView("Lab");
     setTheme("Dark");
     choosePosture("Composing");
@@ -115,14 +115,16 @@ export function Lab() {
       setPosture(value ? "Composing" : "Idle");
     },
   };
-  const specimen = { scene, theme, draft, material, showText, rendering: effective, report: setStatus };
+  const { source, placement } = wallpaper;
+  const specimen = { source, placement, theme, draft, material, showText, rendering: effective, report: setStatus };
 
   return (
-    <div className="km-studio">
+    <div className="km-studio" {...wallpaper.drop}>
+      {wallpaper.dragging && <div className="km-drop">Drop one wallpaper here</div>}
       <header className="km-header">
         <Mark />
         <h1>Kinetic Materials Lab</h1>
-        <span className="km-id">KM–01</span>
+        <span className="km-id">KM–02A</span>
         <span className="km-status" role="status"><i />{label}</span>
         <button type="button" className="km-reset" onClick={reset}><RotateCcw size={15} />Reset</button>
       </header>
@@ -141,13 +143,7 @@ export function Lab() {
               onClick={() => setShowText(visible => !visible)}><Type size={16} />Text</button>
             {showText && <Choice label="Text posture" values={["Idle", "Focus", "Composing"]} value={posture} change={choosePosture} />}
           </div>
-          <div className="km-scenes" role="group" aria-label="Wallpaper">
-            {(Object.keys(scenes) as Scene[]).map(name =>
-              <button key={name} type="button" aria-pressed={name === scene} onClick={() => setScene(name)}>
-                <span style={{ backgroundImage: `url("${scenes[name]}")` }} />{name}
-              </button>
-            )}
-          </div>
+          <WallpaperControls wallpaper={wallpaper} />
           <div className="km-bar km-render">
             <label>Rendering
               <span className="km-select">

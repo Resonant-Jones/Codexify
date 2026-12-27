@@ -1,4 +1,5 @@
 import { projectLight, type Material } from "./material";
+import { centered, imageRect, type Placement, type Wallpaper } from "./wallpaper";
 
 export type RenderStatus = "Loading" | "WebGL 2" | "CSS fallback";
 type GL = WebGL2RenderingContext;
@@ -19,11 +20,16 @@ precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform sampler2D wallpaper;
+uniform bool contain;
 uniform vec2 size, cover, sceneOffset, tilt, lightDirection;
 uniform float radius, bend, shoulder, falloff, fringe, light;
 
 vec3 sampleScene(vec2 point) {
-  vec4 texel = texture(wallpaper, 0.5 + (point + sceneOffset) / cover);
+  vec2 coord = 0.5 + (point + sceneOffset) / cover;
+  vec4 texel = texture(wallpaper, coord);
+  // Contain exposes slate outside the image. CLAMP_TO_EDGE would smear
+  // the outermost texels across the empty bars.
+  if (contain && any(greaterThan(abs(coord - 0.5), vec2(0.5)))) texel = vec4(0.0);
   // Premultiplied source over the same slate as the scene, including alpha gaps.
   return texel.rgb + (1.0 - texel.a) * vec3(21., 32., 50.) / 255.0;
 }
@@ -83,6 +89,18 @@ void main() {
   color = vec4(rgb * opacity + shine, opacity + shine);
 }`;
 
+function createWallpaperTexture(gl: GL) {
+  const texture = gl.createTexture();
+  if (!texture) throw new Error("No wallpaper texture");
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  return texture;
+}
+
 function pipeline(gl: GL) {
   const program = gl.createProgram();
   if (!program) throw new Error("No shader program");
@@ -105,15 +123,8 @@ function pipeline(gl: GL) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       throw new Error(gl.getProgramInfoLog(program) ?? "Shader link failed");
     }
-    const texture = gl.createTexture();
-    if (!texture) throw new Error("No wallpaper texture");
     gl.useProgram(program);
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const texture = createWallpaperTexture(gl);
     return { program, texture };
   } catch (error) {
     gl.deleteProgram(program);
@@ -123,23 +134,24 @@ function pipeline(gl: GL) {
 
 type Rect = Pick<DOMRect, "width" | "height" | "left" | "top">;
 
-// Keep cover, origin and optical distances in CSS pixels even when backing
+// Keep placement and optical distances in CSS pixels even when backing
 // pixels are rounded or capped. Account for fractional grid track boundaries.
 export function opticalFrame(
   pane: Rect,
   scene: Rect,
   image: Pick<HTMLImageElement, "naturalWidth" | "naturalHeight">,
   dpr: number,
+  placement: Placement = centered,
 ) {
-  const scale = Math.max(scene.width / image.naturalWidth, scene.height / image.naturalHeight);
+  const rect = imageRect(scene, image, placement);
   const density = Math.min(2, dpr || 1);
   return {
     width: Math.round(pane.width * density),
     height: Math.round(pane.height * density),
-    coverWidth: image.naturalWidth * scale,
-    coverHeight: image.naturalHeight * scale,
-    offsetX: pane.left - scene.left + (pane.width - scene.width) / 2,
-    offsetY: pane.top - scene.top + (pane.height - scene.height) / 2,
+    coverWidth: rect.width,
+    coverHeight: rect.height,
+    offsetX: pane.left - scene.left + (pane.width - rect.width) / 2 - rect.left,
+    offsetY: pane.top - scene.top + (pane.height - rect.height) / 2 - rect.top,
   };
 }
 
@@ -155,6 +167,8 @@ export function mountRenderer(
   let material: Material;
   let image: HTMLImageElement | undefined;
   let loaded = false;
+  let custom = false;
+  let placement = centered;
 
   function clear() {
     if (!resources || !gl) return;
@@ -172,13 +186,14 @@ export function mountRenderer(
     if (!gl || !resources || !loaded || !image || !material) return;
     const pane = canvas.getBoundingClientRect();
     if (!pane.width || !pane.height) return;
-    const frame = opticalFrame(pane, scene.getBoundingClientRect(), image, window.devicePixelRatio);
+    const frame = opticalFrame(pane, scene.getBoundingClientRect(), image, window.devicePixelRatio, placement);
     if (canvas.width !== frame.width || canvas.height !== frame.height) {
       canvas.width = frame.width;
       canvas.height = frame.height;
       gl.viewport(0, 0, frame.width, frame.height);
     }
     const { program } = resources;
+    gl.uniform1i(gl.getUniformLocation(program, "contain"), placement.fit === "Contain" ? 1 : 0);
     gl.uniform2f(gl.getUniformLocation(program, "size"), pane.width, pane.height);
     gl.uniform2f(gl.getUniformLocation(program, "cover"), frame.coverWidth, frame.coverHeight);
     gl.uniform2f(gl.getUniformLocation(program, "sceneOffset"), frame.offsetX, frame.offsetY);
@@ -195,6 +210,9 @@ export function mountRenderer(
   function upload() {
     if (!gl || !resources || !image) return;
     try {
+      if (custom && Math.max(image.naturalWidth, image.naturalHeight) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) {
+        return fallback();
+      }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
       gl.generateMipmap(gl.TEXTURE_2D);
       if (gl.getError() !== gl.NO_ERROR) return fallback();
@@ -211,7 +229,7 @@ export function mountRenderer(
       resources = pipeline(gl);
       if (image?.complete && image.naturalWidth) upload();
     } catch (error) {
-      console.warn("KM-01 renderer unavailable", error);
+      console.warn("KM-02A renderer unavailable", error);
       fallback();
     }
   }
@@ -221,7 +239,8 @@ export function mountRenderer(
     fallback();
   }
   function detachImage() {
-    if (image) image.onload = image.onerror = null;
+    if (image && !custom) image.onload = image.onerror = null;
+    image = undefined;
   }
 
   initialize();
@@ -231,15 +250,37 @@ export function mountRenderer(
   canvas.addEventListener("webglcontextlost", lost);
   canvas.addEventListener("webglcontextrestored", initialize);
   return {
-    scene(url: string) {
+    scene(source: Wallpaper) {
       if (!gl) return;
+      const replace = image && (custom || typeof source !== "string");
       detachImage();
       loaded = false;
+      custom = typeof source !== "string";
+      if (!resources && !gl.isContextLost()) initialize();
+      if (resources && replace) {
+        try {
+          const texture = createWallpaperTexture(gl);
+          gl.deleteTexture(resources.texture);
+          resources.texture = texture;
+        } catch {
+          fallback();
+        }
+      }
       if (resources) report("Loading");
+      if (typeof source !== "string") {
+        image = source;
+        upload();
+        return;
+      }
       image = new Image();
       image.onload = upload;
       image.onerror = fallback;
-      image.src = url;
+      image.src = source;
+    },
+    position(next: Placement) {
+      if (placement === next) return;
+      placement = next;
+      draw();
     },
     update(next: Material) {
       // Smoke and shadow composite in CSS without invalidating the texture.

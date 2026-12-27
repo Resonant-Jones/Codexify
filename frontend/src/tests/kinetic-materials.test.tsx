@@ -1,15 +1,19 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Lab } from "@/dev/kinetic-materials/Lab";
 import { balanced, castShadow, controls, presets, projectLight, type Axis } from "@/dev/kinetic-materials/material";
 import * as renderer from "@/dev/kinetic-materials/renderer";
 import { scenes } from "@/dev/kinetic-materials/scenes";
+import { centered, decodeWallpaper, imageRect, limits } from "@/dev/kinetic-materials/wallpaper";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function fakeRenderer() {
-  const api = { scene: vi.fn(), update: vi.fn(), dispose: vi.fn() };
+  const api = { scene: vi.fn(), position: vi.fn(), update: vi.fn(), dispose: vi.fn() };
   const mount = vi.spyOn(renderer, "mountRenderer").mockImplementation((_canvas, _scene, report) => {
     report("WebGL 2");
     return api;
@@ -161,10 +165,15 @@ describe("KM-01 isolated workshop", () => {
     click("Light");
     const frame = screen.getByTitle("Original material layer");
     const src = frame.getAttribute("src");
-    expect(src).toContain("scene=Dawn&theme=Light");
+    expect(src).toBe("./index.html?reference=1");
+    const reference = vi.fn();
+    (frame as HTMLIFrameElement).contentDocument!.addEventListener("km-reference", reference);
+    fireEvent.load(frame);
+    expect(reference.mock.calls[0][0].detail).toMatchObject({ source: scenes.Dawn, theme: "Light" });
     select("Material preset", "Prismatic");
     expect(update).toHaveBeenLastCalledWith(presets.Prismatic);
     expect(frame.getAttribute("src")).toBe(src);
+    expect(reference).toHaveBeenCalledOnce();
     click("Focus");
     const boxes = screen.getAllByRole("textbox", { name: "Sample message" });
     expect(boxes[0]).toHaveValue("");
@@ -231,5 +240,165 @@ describe("KM-01 isolated workshop", () => {
     click("Original");
     const panel = within(screen.getByRole("complementary"));
     expect(panel.getAllByRole("slider").every(element => element.hasAttribute("disabled"))).toBe(true);
+  });
+});
+
+// Minimal synthetic headers exercise preflight. The browser matrix uses
+// complete encoded rasters and the real image decoder.
+function png(width = 800, height = 400) {
+  const view = new DataView(new ArrayBuffer(32));
+  view.setUint32(0, 0x89504e47);
+  view.setUint32(4, 0x0d0a1a0a);
+  view.setUint32(8, 13);
+  view.setUint32(12, 0x49484452);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return Object.assign(new File([view], "synthetic.png", { type: "image/png" }), {
+    arrayBuffer: async () => view.buffer,
+  });
+}
+
+function localImages() {
+  let id = 0;
+  const revoke = vi.fn();
+  const create = vi.fn(() => "blob:km-test-" + ++id);
+  const decode = vi.fn(async () => {});
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = create;
+    static revokeObjectURL = revoke;
+  });
+  vi.stubGlobal("Image", class {
+    src = "";
+    naturalWidth = 800;
+    naturalHeight = 400;
+    decode = decode;
+    removeAttribute() { this.src = ""; }
+  });
+  return { create, revoke, decode };
+}
+
+const pick = (file: File) =>
+  fireEvent.change(screen.getByLabelText("Choose wallpaper file"), { target: { files: [file] } });
+
+describe("KM-02A personal wallpaper", () => {
+  it.each([
+    ["Cover", 0, 0, 0], ["Cover", 50, 50, -100], ["Cover", 100, 100, -200],
+    ["Contain", 0, 0, 0], ["Contain", 50, 50, 50], ["Contain", 100, 100, 100],
+  ] as const)("maps the crop or padding at %s %s%%", (fit, x, y, offset) => {
+    const pane = { width: 200, height: 152, left: 80.75, top: 90 };
+    const stage = { width: 400, height: 300, left: 20.5, top: 16 };
+    const source = { naturalWidth: 800, naturalHeight: 400 };
+    const placement = { fit, x, y };
+    const rect = imageRect(stage, source, placement);
+    expect(rect.width / rect.height).toBe(2);
+    expect(rect.width).toBe(fit === "Cover" ? 600 : 400);
+    expect(rect.left).toBeCloseTo(fit === "Cover" ? offset : 0);
+    expect(rect.top).toBeCloseTo(fit === "Cover" ? 0 : offset);
+    const frame = renderer.opticalFrame(pane, stage, source, 1.25, placement);
+    expect(frame.offsetX).toBeCloseTo(160.25 - rect.left - rect.width / 2);
+    expect(frame.offsetY).toBeCloseTo(150 - rect.top - rect.height / 2);
+    const portrait = imageRect(stage, { naturalWidth: 400, naturalHeight: 800 }, placement);
+    expect(portrait.height).toBe(2 * portrait.width);
+    expect(portrait.top).toBe(fit === "Cover" ? -5 * y : 0);
+    expect(portrait.left).toBe(fit === "Cover" ? 0 : 2.5 * x);
+  });
+
+  it("rejects bad headers, unsupported types, byte and dimension limits before allocating a URL", async () => {
+    const { create } = localImages();
+    const huge = png();
+    Object.defineProperty(huge, "size", { value: limits.bytes + 1 });
+    const invalid = Object.assign(png(), { arrayBuffer: async () => new ArrayBuffer(4) });
+    for (const source of [huge, png(8193, 1), png(4100, 4100), png(0, 800), invalid, new File([], "x.svg", { type: "image/svg+xml" })]) {
+      await expect(decodeWallpaper(source, new AbortController().signal)).rejects.toThrow();
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("imports, moves and reselects the same image without touching the draft, preset or texture", async () => {
+    const { position, scene, mount } = fakeRenderer();
+    const { revoke } = localImages();
+    const { unmount } = render(<Lab />);
+    select("Material preset", "Tilt study");
+    const draft = screen.getByRole("textbox");
+    fireEvent.change(draft, { target: { value: "Preserve this sample" } });
+    pick(png());
+    expect(await screen.findByRole("button", { name: "Custom" })).toHaveAttribute("aria-pressed", "true");
+    expect(scene).toHaveBeenLastCalledWith(expect.objectContaining({ src: "blob:km-test-1" }));
+    click("Contain");
+    fireEvent.change(slider("Horizontal position"), { target: { value: "100" } });
+    fireEvent.change(slider("Vertical position"), { target: { value: "0" } });
+    expect(position).toHaveBeenLastCalledWith({ fit: "Contain", x: 100, y: 0 });
+    expect(scene).toHaveBeenCalledTimes(2);
+    expect(mount).toHaveBeenCalledOnce();
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft).toHaveValue("Preserve this sample");
+    expect(screen.getByLabelText("Material preset")).toHaveValue("Tilt study");
+    click("Dawn");
+    expect(position).toHaveBeenLastCalledWith(centered);
+    click("Custom");
+    expect(slider("Horizontal position")).toHaveValue("100");
+    click("Reset position");
+    expect(position).toHaveBeenLastCalledWith({ fit: "Contain", x: 50, y: 50 });
+    expect(revoke).not.toHaveBeenCalled();
+    unmount();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:km-test-1");
+  });
+
+  it("keeps the last good scene on bad input and retires URLs on drop, removal and Reset", async () => {
+    fakeRenderer();
+    const { decode, revoke } = localImages();
+    render(<Lab />);
+    click("Grid");
+    const target = screen.getByRole("main");
+    const drop = (...files: File[]) => fireEvent.drop(target, { dataTransfer: { types: ["Files"], files } });
+    drop(png(), png());
+    expect(screen.getByRole("alert")).toHaveTextContent("one image");
+    drop(png());
+    await screen.findByRole("button", { name: "Custom" });
+    decode.mockRejectedValueOnce(new Error("private file name"));
+    pick(png());
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be decoded");
+    expect(document.body.innerHTML).not.toContain("private file name");
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:km-test-2");
+    expect(screen.getByRole("button", { name: "Custom" })).toHaveAttribute("aria-pressed", "true");
+    drop(png());
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:km-test-1"));
+    click("Remove wallpaper");
+    expect(revoke).toHaveBeenCalledWith("blob:km-test-3");
+    expect(screen.getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Import image" })).toHaveFocus();
+    pick(png());
+    await screen.findByRole("button", { name: "Custom" });
+    click("Reset");
+    expect(revoke).toHaveBeenCalledWith("blob:km-test-4");
+    expect(screen.queryByRole("button", { name: "Custom" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dusk" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("slider")).toHaveLength(13);
+    expect(Object.keys(presets)).toHaveLength(9);
+  });
+
+  it("cannot revive an obsolete decode after a new selection or reset", async () => {
+    const { scene } = fakeRenderer();
+    const { decode, revoke } = localImages();
+    render(<Lab />);
+    for (const action of ["replace", "reset"]) {
+      let finish!: () => void;
+      decode.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+      pick(png());
+      await waitFor(() => expect(finish).toBeDefined());
+      expect(screen.getByText("Decoding image…")).toBeVisible();
+      if (action === "replace") {
+        pick(png());
+        await screen.findByRole("button", { name: "Custom" });
+      } else click("Reset");
+      await act(async () => finish());
+      if (action === "replace") {
+        expect(scene).toHaveBeenLastCalledWith(expect.objectContaining({ src: "blob:km-test-2" }));
+        expect(revoke).toHaveBeenCalledWith("blob:km-test-1");
+      } else {
+        expect(scene).toHaveBeenLastCalledWith(scenes.Dusk);
+        expect(revoke).toHaveBeenCalledWith("blob:km-test-3");
+      }
+    }
   });
 });

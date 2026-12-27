@@ -1,37 +1,15 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Plus, RotateCcw } from "lucide-react";
-import { LandingComposerGlass, resolveLandingComposerGlass } from "@/features/chat/components/LandingComposerGlass";
+import { ReferenceFrame } from "./Reference";
 import { prefersReducedTransparency, onReducedTransparencyChange } from "@/theme/glassTreatment";
 import { mountRenderer, type RenderStatus } from "./renderer";
-import { scenes, type Scene } from "./scenes";
+import { wallpaperStyle, type Placement, type Wallpaper } from "./wallpaper";
 import { castShadow, type Material, type Polarity, type Posture, type Rendering } from "./material";
 
 export function useReducedTransparency() {
   const [reduced, setReduced] = useState(prefersReducedTransparency);
   useLayoutEffect(() => onReducedTransparencyChange(setReduced), []);
   return reduced;
-}
-
-function wallpaper(name: Scene) {
-  return { backgroundImage: `url("${scenes[name]}")` };
-}
-
-// The unmodified reference samples in window coordinates. Give it its own
-// centered viewport with identical cover, free of page scroll and panel offsets.
-export function Reference({ params }: { params: URLSearchParams }) {
-  const scene = params.get("scene") as Scene;
-  const solid = useReducedTransparency() || params.get("render") === "Solid";
-  const original = resolveLandingComposerGlass(true, {
-    treatment: solid ? "solid" : "refractive",
-    wallpaperUrl: params.get("render") === "No WebGL" ? null : scenes[scene],
-  });
-  return (
-    <div className="km-scene km-reference" data-theme={params.get("theme")} style={wallpaper(scene)}>
-      <div className="km-pane" data-solid={solid} style={original.style}>
-        {original.refractiveWallpaper && <LandingComposerGlass wallpaperUrl={original.refractiveWallpaper} />}
-      </div>
-    </div>
-  );
 }
 
 export const examples = [
@@ -72,7 +50,8 @@ function Content({ posture, text, setText }: Draft) {
 
 type Props = {
   original: boolean;
-  scene: Scene;
+  source: Wallpaper;
+  placement: Placement;
   theme: Polarity;
   rendering: Rendering;
   draft: Draft;
@@ -81,7 +60,7 @@ type Props = {
   report: (status: RenderStatus) => void;
 };
 
-export function Specimen({ original, scene, theme, rendering, draft, showText, material, report }: Props) {
+export function Specimen({ original, source, placement, theme, rendering, draft, showText, material, report }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<ReturnType<typeof mountRenderer> | null>(null);
@@ -102,10 +81,10 @@ export function Specimen({ original, scene, theme, rendering, draft, showText, m
     };
   }, [automatic, report]);
 
-  useLayoutEffect(() => renderer.current?.scene(scenes[scene]), [automatic, scene]);
+  useLayoutEffect(() => renderer.current?.position(placement), [automatic, placement]);
+  useLayoutEffect(() => renderer.current?.scene(source), [automatic, source]);
   useLayoutEffect(() => renderer.current?.update(material), [automatic, material]);
 
-  const params = new URLSearchParams({ reference: "1", scene, theme, render: rendering });
   const style = original ? {} : {
     "--corner": material.radius + "px",
     "--density": material.smoke / 100,
@@ -115,9 +94,8 @@ export function Specimen({ original, scene, theme, rendering, draft, showText, m
   return (
     <section aria-label={original ? "Original composer" : "Experimental material"}
       data-theme={theme} data-render={original ? "Reference" : automatic ? status : rendering}
-      className="km-scene" ref={stage} style={{ ...style, ...wallpaper(scene) }}>
-      {original && <iframe title="Original material layer" aria-hidden="true" tabIndex={-1}
-        src={`./index.html?${params}`} />}
+      className="km-scene" ref={stage} style={{ ...style, ...wallpaperStyle(source, placement) }}>
+      {original && <ReferenceFrame source={source} placement={placement} theme={theme} rendering={rendering} />}
       <div className={original ? "km-pane" : "km-pane km-experiment"} data-solid={solid}>
         {automatic && <canvas aria-hidden="true" ref={canvas} style={{ visibility: status === "WebGL 2" ? "visible" : "hidden" }} />}
         {!original && !solid && <div className="km-smoke" aria-hidden="true" />}

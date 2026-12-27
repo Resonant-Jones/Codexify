@@ -1,10 +1,11 @@
-# Kinetic Materials Lab · KM-01
+# Kinetic Materials Lab · KM-02A
 
-An isolated, in-memory composer fixture on `experiment/km-01-kinetic-materials`.
-Release remains **HOLD**. The experiment has no product route, server calls, account
-data, saved controls, sensors or inference. The comparison uses the unmodified
-`LandingComposerGlass` layer from the checkout. The text, toolbar and wallpapers
-are local samples.
+Evaluate a wallpaper in a single browser tab on `experiment/km-02-personal-materials`.
+Release remains **HOLD**. This isolated fixture has no product route, account,
+saved controls, sensors or inference. It retains KM-01's four calibration scenes,
+nine material presets and 13 material controls. Read the
+[KM-02A evidence receipt](../../../../docs/experiments/km-02/README.md) for the
+tested environment, comparison images and limits of the proof.
 
 ## Run from the repository root
 
@@ -27,6 +28,32 @@ Open [the lab](http://127.0.0.1:4176/) on that computer. The isolated server
 binds to loopback. It does not use the WebUI's proxy, PWA, environment files or
 public assets. Stop it with Ctrl+C. No backend is needed.
 
+## Try a personal wallpaper
+
+1. Choose **Import image** with a click, Enter or Space, or drop one file
+   onto the lab. Pick a still PNG, JPEG or WebP. The limits are **20 MiB**,
+   **8192 px on either side** and **16,777,216 pixels total**. Animated PNG
+   and WebP are unsupported. An error leaves the previous image and crop intact.
+2. **Custom** appears beside the four calibration scenes. Its thumbnail is
+   a centered preview. Switch to a calibration scene and back to **Custom**
+   to compare without losing the position. **Replace** selects a new image
+   at centered Cover. **Remove** returns to the last calibration scene.
+3. **Cover** fills the specimen and crops the excess. **Contain** shows
+   the entire image over a slate background. Both preserve aspect ratio.
+   Set **Horizontal** or **Vertical** with the sliders or arrow keys.
+   Home is 0% (left or top), End is 100% (right or bottom) and 50% is center.
+   Only an axis with cropping or padding moves. The other value is retained
+   for a resize or a change of fit.
+4. **Reset position** centers both axes and retains the fit, draft, posture
+   and material. The header's **Reset** removes the import and restores
+   KM-01's Dusk, Lab, Balanced, Dark, Composing and Automatic defaults.
+   The system transparency preference still wins.
+
+The file stays in the browser tab. The lab uses a temporary object URL for
+the original file. It neither sends the file or its name to a server nor
+saves a copy or preference. Reloading discards the import and draft.
+Use only synthetic images for screenshots intended for sharing.
+
 ## Operate
 
 - **Compare** places the reference first. Narrow views stack the two fixtures.
@@ -43,8 +70,16 @@ public assets. Stop it with Ctrl+C. No backend is needed.
   **Solid** removes optical processing. The system reduced-transparency
   preference overrides all three until it clears. No animation is necessary.
 
-The comparison has its own centered window because the original shader uses
-viewport coordinates. Its scene and polarity are isolated from all lab sliders.
+The visible image, shader and comparison use the same fit and position.
+The Lab renderer samples the full decoded source. It can fall back to CSS
+if the device cannot allocate that texture. The unmodified
+`LandingComposerGlass` reference expects a centered, window-sized image.
+For a personal wallpaper the lab draws a temporary transparent PNG at the
+reference viewport size, capped at 2× device density, and passes it to a
+same-origin frame. The reference can take a moment to redraw after moving
+the image. The source file stays intact. Both views use slate behind
+transparent or uncovered pixels. A resize or comparison changes the
+available viewport, so the crop is recalculated for each pane.
 
 ## Inspect the optics
 
@@ -125,8 +160,15 @@ pnpm --dir frontend/src test run tests/kinetic-materials.test.tsx
 pnpm --dir frontend/src exec vite build --config dev/kinetic-materials/vite.config.ts
 pnpm test
 pnpm build
+git diff --check
 ```
 
-The standalone build goes to the lab's ignored `dist/`. The last two
-commands exercise the wider repository. The shared Generative UI test reads
-the real LFS JSON corpus named above. A Git LFS pointer will fail that test.
+The standalone build goes to the lab's ignored `dist/`. The root test and
+build commands exercise the wider repository. The shared Generative UI test
+requires the actual LFS JSON corpus named above. A pointer will fail that test.
+
+After the isolated build, with Python Playwright, Pillow and Chromium
+available, run `python3 docs/experiments/km-02/qualify.py` from the repository
+root. The script serves just the isolated build on a temporary loopback port,
+uses synthetic inputs and leaves the saved screenshots alone. See the
+receipt for the explicit screenshot regeneration command.
