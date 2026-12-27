@@ -10,6 +10,8 @@ It does not replace governing ADRs, architecture contracts, runtime code, tests,
 
 > Codexify may expand what users can do without expanding what the system may assume.
 
+Known decisions execute deterministically. Insufficient knowledge is not evidence of absence. These application invariants are governed by the Deterministic Execution and Observational Integrity ADR.
+
 ## Six Required Separations
 
 Every design, task, implementation, and proof must preserve these distinctions:
@@ -101,7 +103,7 @@ If those answers are absent, the object is not ready to become canonical state.
 - Operational state stays node-local unless a contract explicitly promotes it.
 - Shared scope must be explicit and topological, not inferred from access.
 - Interfaces project system truth; they must not invent it.
-- Actions should cross a common intent and authority envelope.
+- Actions preserve applicable domain authority and invariants at their owning boundary. Admission and transport may differ; one common wire envelope or mandatory Command Bus traversal is not required.
 - Claims should climb an evidence ladder from documentation, to code path, to tests, to live supported-path proof.
 
 ## Escalation Rule

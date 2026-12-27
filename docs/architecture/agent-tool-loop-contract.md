@@ -79,6 +79,8 @@ gate remains the pre-execution authority seam. The [bounded Recall continuation]
 is the sole ratified exception to the implemented one-tool-turn limit.
 Stage 2B server-side assembly uses its separate read authority.
 
+This contract governs the bounded cognitive invocation path. Deterministic application operations do not require a provider or tool-selection turn merely to execute. Models supply unresolved intent and values; software supplies known context and authority.
+
 ## Scope
 
 - This is the contract for the implemented first bounded tool-augmented completion slice.
@@ -292,6 +294,7 @@ Loop stop reasons are canonical tokens in `guardian/protocol_tokens.py`:
   requires a completed search and a reauthorized open of a single returned source.
 - The runtime does not recurse on tool failure.
 - The runtime does not silently downgrade a structured tool decision into an undefined loop.
+- Unavailable, unknown, stale or insufficient command observations must not be converted into an empty result or assumed state. An absence-dependent continuation requires sufficient scoped evidence or an authoritative atomic precondition.
 
 ## Accepted Turn Identity Through Queue and Persistence
 

@@ -1,8 +1,9 @@
 Purpose: Provide a KB-first entry point into Codexify's current architecture so humans and AI can orient quickly, find the right source files, and plan changes with an accurate map. For release-truth questions, start with `00-current-state.md`.
 Start here: start with [`00-current-state.md`](./00-current-state.md) when you need current-state interpretation, release readiness, or short-horizon priorities rather than structural architecture.
-Last updated: 2026-11-20
+Last updated: 2026-12-24
 Source anchors:
 - docs/architecture/
+- docs/architecture/adr/119-deterministic-execution-and-observational-integrity.md
 - docs/qualification/
 - scripts/qualification/
 - docs/architecture/proofs/runtime/
@@ -421,6 +422,8 @@ Codexify is a local-first chat and knowledge workspace built around a FastAPI ba
 - [Auth and Runtime Mode Audit 2026-04-20](./2026-04-20-auth-runtime-mode-audit.md): read-only audit of auth, runtime-mode, and Alembic state after DB reset; identifies multi-head migration fork and `X-User-Id` header conflation risk.
 
 ## Start Here
+
+[ADR-119 — Deterministic Execution and Observational Integrity](./adr/119-deterministic-execution-and-observational-integrity.md) governs when inference is needed, what an observation can establish and how to verify a mutation. It defines capability-specific Inference Zero proof requirements and accompanies the [interface-independent authority amendment to ADR-093](./adr/093-native-execution-channel-and-inference-routing-contract.md#review-state). See [Current State](./00-current-state.md) for qualification and release posture.
 
 For native agent harnesses, invocation-scoped provider/model identity, `default`/`explicit` selection, optional future `auto` selection, or cross-harness Thread continuity, start with [Accepted ADR-093: Native Execution Channel and Inference Routing Contract](./adr/093-native-execution-channel-and-inference-routing-contract.md) and its [Execution Channel Capability Matrix](./execution-channel-capability-matrix.md). The accepted decision and external research do not establish Codexify channel support or change current release truth.
 
