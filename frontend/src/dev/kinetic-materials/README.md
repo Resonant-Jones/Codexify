@@ -1,10 +1,10 @@
-# Kinetic Materials Lab · KM-02B
+# Kinetic Materials Lab · KM-02C
 
 Evaluate one material across multiple surfaces in a single tab on `experiment/km-02-personal-materials`.
 Release remains **HOLD**. This isolated fixture has no product route, account,
 saved controls, sensors or inference. It retains KM-01's four calibration scenes,
-nine material presets and 13 material controls. Read the
-[KM-02B evidence receipt](../../../../docs/experiments/km-02b/README.md) for the
+with ten material presets, 14 sliders and a tint selector. Read the
+[KM-02C evidence receipt](../../../../docs/experiments/km-02c/README.md) for the
 tested environment, comparison images and limits of the proof.
 
 ## Run from the repository root
@@ -27,6 +27,28 @@ pnpm --dir frontend/src exec vite --config dev/kinetic-materials/vite.config.ts
 Open [the lab](http://127.0.0.1:4176/) on that computer. The isolated server
 binds to loopback. It does not use the WebUI's proxy, PWA, environment files or
 public assets. Stop it with Ctrl+C. No backend is needed.
+
+## Try clear glass
+
+1. Choose **Workspace**, then **Crystal Clear** in the Material menu.
+   Use **Interference** to see the shoulders bend the stripes. Switch
+   between **Light** and **Dark**. With **Content** off, the optical
+   material should look identical.
+2. Turn **Content** back on. Raise **Backing** for contrast behind the
+   text and icons. Set it to zero again to inspect the same image with
+   ink alone. **Text** is the corresponding switch on the composer.
+3. Choose **Graphite smoke**, **White frost** or **Warm tint** and raise
+   **Tint opacity**. The tint is shared by all enabled glass. Selecting
+   **Neutral / clear** removes the pigment and keeps the opacity setting
+   ready for the next color.
+4. Change **Intensity** with **Bend** at zero, then try the reverse. Add
+   **Dispersion** or **Shadow** if wanted. These controls remain available
+   with both color layers at zero when WebGL 2 is active.
+
+**Check legibility on your wallpaper.** Dark mode uses white ink. Light mode
+uses dark ink. With no backing, matching colors or busy lines can obscure the
+controls and message. The lab leaves the chosen values in place. A system
+request for reduced transparency temporarily makes the surfaces opaque.
 
 ## Evaluate the five specimens
 
@@ -95,8 +117,9 @@ Use only synthetic images for screenshots intended for sharing.
 ## Operate
 
 - **Compare** places the reference first. Narrow views stack the two fixtures.
-  **Original** locks the lab settings. Both samples use the same text and
-  readability backing. Switch **Text** off to examine just the material.
+  **Original** locks the lab settings. Both panes share the draft. Only the
+  experimental side follows the tint and backing controls. Switch **Text**
+  or **Content** off to examine the glass without readability aids.
 - **Grid** exposes alignment and transparent gaps. **Interference** stresses
   fine detail. **Dawn** and **Dusk** give bright and dark backdrops.
 - **Idle**, **Focus** and **Composing** load sample postures. Focus simulates
@@ -131,7 +154,7 @@ For short side `s` in CSS pixels the profile multiplier is `min(1, s / 152)`.
 Bend, dispersion, shoulder and broad highlight depth use this multiplier.
 The sharp highlight has a 1 px minimum. The 64 px maximum shoulder therefore
 reaches only 64/76 of the distance to the center. Falloff, light direction,
-smoke, tilt and shadow controls stay shared. Circular buttons always use
+tint, backing, tilt and shadow controls stay shared. Circular buttons always use
 radius `s / 2`. Other shapes use `min(Radius, s / 2)`. The same continuous
 rounded contour transitions from straight sides into the end caps.
 
@@ -146,8 +169,8 @@ visible image, labels, layout and hit targets stay upright and stationary.
 
 Choose **Compare** and **Grid** with **Text** off. On narrow screens, scroll
 between the original above and the experiment below. The original stays fixed.
-Use **Lab** for a larger single specimen. The four controls below start at
-24 px radius, 38 px shoulder, 1.8× falloff and zero tilt, smoke and elevation.
+Use **Lab** for a larger single specimen. The four presets below start at
+24 px radius, 38 px shoulder, 1.8× falloff and zero tilt, tint and elevation.
 
 | Preset | What to look for |
 | --- | --- |
@@ -158,8 +181,9 @@ Use **Lab** for a larger single specimen. The four controls below start at
 
 For **Clear lens**, check fine details against **Interference**. For **Prismatic**,
 compare the colored shoulders with the same settings at zero **Dispersion**.
-The **Text** switch adds a separate readability backing, so leave it off for
-an optical comparison.
+**Clear lens** retains the earlier 66% backing and 42% shadow.
+**Crystal Clear** has the same 20 px bend, 48 px shoulder and zero
+dispersion, with 95% intensity and zero tint, backing and shadow.
 
 The lab uses a geometric approximation. The normal follows nested rounded
 rectangles with progressively smaller corners. At inward depth `d`, the
@@ -177,13 +201,30 @@ shoulders, especially at narrow widths and high bend. This model does not
 simulate a measured index of refraction. Optical distances stay in CSS pixels
 while the canvas backing resolution is capped at 2×.
 
-## Evaluate density, depth and tilt
+## Evaluate tint, backing, depth and tilt
 
-Use **Dawn** with **Text** off first. Changing **Light** to **Dark** should
-leave the experimental material identical. Change **Smoke** and repeat. Turn
-**Text** back on to see the separate theme-dependent ink and backing. The backing
-is present at idle, during typing and while focused. It reduces the detail
-visible under text. At 100% smoke the opaque filter hides the optical detail.
+The renderer bends the wallpaper and lights the shoulder. A separate layer
+places the chosen pigment over it. Zero opacity contributes no color for any
+choice. At 100% a colored tint obscures the optics below it. Neither control
+changes the refraction or lighting calculations.
+
+| Tint character | Fixed sRGB color |
+| --- | --- |
+| Neutral / clear | No pigment at any opacity |
+| Graphite smoke | RGB (32, 39, 53) |
+| White frost | RGB (255, 255, 255) |
+| Warm tint | RGB (255, 210, 161) |
+
+**Backing** controls the existing feathered contrast layer behind the
+composer content. Its center opacity tracks the slider. Its color follows
+the ink for contrast, white in Light and RGB (14, 18, 32) in Dark. The same
+control scales the compact washes, label shadows, dock badge and icon halos.
+At zero those aids contribute no color. Hiding content suspends the aids
+and retains the chosen value. Focus rings, selection marks and other
+interaction states are still drawn when applicable.
+
+All nine KM-02B presets use **Graphite smoke** at the previous Smoke value
+and 66% backing. **Balanced** remains the startup and reset preset.
 
 Choose **Tilt study**, then **Level**. Adjust **Roll** and **Pitch** with the
 pointer or arrow keys. Compare the light, displaced lines and shadow against
@@ -202,7 +243,8 @@ the other settings and draft. **Reset** restores the entire fixture.
 | Elevation | 0–28 px | Shadow offset distance, with fixed pane geometry |
 | Softness | 0–60 px | Shadow blur radius |
 | Shadow | 0–100% | Shadow opacity, independent of distance and softness |
-| Smoke | 0–100% | Opacity of a graphite filter, RGB (32, 39, 53) |
+| Tint opacity | 0–100% | Opacity of the selected pigment |
+| Backing | 0–100% | Readability aids behind foreground content |
 | Roll and pitch | −30° to 30° each | Manual horizontal and vertical tilt, positive right and down |
 
 Roll and pitch contribute their sines to the projected light direction. The
@@ -210,9 +252,10 @@ shadow falls opposite that direction. Tilt also biases the coherent bend by
 60% of the tilt vector, preserving zero displacement when Bend and Dispersion
 are zero. The shader runs on changes. There is no animation clock, inertia,
 motion sensor or permission prompt. Reduced motion uses the same static path.
-The CSS fallback retains the level shadow, smoke and readability backing.
-Solid mode also removes smoke and blur from the pane. Shadow softness still
-controls the shadow outside it. The reference retains its original settings.
+The CSS fallback retains the level shadow, a fine edge, tint and readability
+aids. The fallback blur follows the aids up to 12 px and disappears when
+the backing is zero or content is hidden. Solid mode suppresses the glass
+layers. The reference retains its original settings.
 
 ## Checks
 
@@ -229,8 +272,9 @@ build commands exercise the wider repository. The shared Generative UI test
 requires the actual LFS JSON corpus named above. A pointer will fail that test.
 
 After the isolated build, with Python Playwright, Pillow and Chromium
-available, run `python3 -B docs/experiments/km-02b/qualify.py` from the repository
+available, run `python3 -B docs/experiments/km-02c/qualify.py` from the repository
 root. The script serves just the isolated build on a temporary loopback port,
 uses synthetic inputs and leaves the saved screenshots alone. It reuses
-the frozen KM-02A fixtures and composer assertions read-only. See the
-receipt for the explicit screenshot and timing regeneration command.
+the frozen KM-02A and KM-02B browser helpers read-only. The receipt lists
+the exact browser and fonts environment used for pixel comparisons and
+the command to refresh the KM-02C screenshots.

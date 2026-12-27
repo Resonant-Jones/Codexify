@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Lab } from "@/dev/kinetic-materials/Lab";
-import { balanced, castShadow, controls, presets, projectLight, type Axis } from "@/dev/kinetic-materials/material";
+import { balanced, castShadow, controls, presets, projectLight, tintColor, tints, type Axis, type Tint } from "@/dev/kinetic-materials/material";
 import * as renderer from "@/dev/kinetic-materials/renderer";
 import { scenes } from "@/dev/kinetic-materials/scenes";
 import { opticalProfile, states } from "@/dev/kinetic-materials/surfaces";
@@ -74,9 +74,9 @@ describe("KM-01 simulated orientation", () => {
     }
   });
 
-  it("keeps density, bend and dispersion out of the light and shadow projection", () => {
+  it("keeps tint, backing, bend and dispersion out of the light and shadow projection", () => {
     const tilted = presets["Tilt study"];
-    const other = { ...tilted, smoke: 98, bend: 0, fringe: 5.5 };
+    const other = { ...tilted, tint: "Warm tint" as const, tintOpacity: 98, backing: 0, bend: 0, fringe: 5.5 };
     expect(projectLight(tilted)).toEqual(projectLight(other));
     expect(castShadow(tilted, true)).toEqual(castShadow(other, true));
     expect(projectLight(tilted).lightX).toBeGreaterThan(0);
@@ -94,7 +94,7 @@ describe("KM-01 isolated workshop", () => {
     click("Text");
     select("Material preset", "Flat control");
     const flat = presets["Flat control"];
-    expect(flat).toMatchObject({ bend: 0, fringe: 0, light: 0, smoke: 0, lift: 0, shadow: 0, roll: 0, pitch: 0 });
+    expect(flat).toMatchObject({ bend: 0, fringe: 0, light: 0, tintOpacity: 0, lift: 0, shadow: 0, roll: 0, pitch: 0 });
     expect(update).toHaveBeenLastCalledWith(flat);
     select("Material preset", "Bend only");
     expect(update).toHaveBeenLastCalledWith({ ...flat, bend: 18 });
@@ -110,13 +110,13 @@ describe("KM-01 isolated workshop", () => {
     expect(scene).toHaveBeenCalledTimes(2);
   });
 
-  it("changes theme without changing smoke, and levels tilt without resetting the specimen", () => {
+  it("changes theme without changing tint, and levels tilt without resetting the specimen", () => {
     const { update, mount } = fakeRenderer();
     render(<Lab />);
     select("Material preset", "Tilt study");
-    fireEvent.change(slider("Smoke"), { target: { value: 57 } });
+    fireEvent.change(slider("Tint opacity"), { target: { value: 57 } });
     fireEvent.change(slider("Shadow"), { target: { value: 63 } });
-    const material = { ...presets["Tilt study"], smoke: 57, shadow: 63 };
+    const material = { ...presets["Tilt study"], tintOpacity: 57, shadow: 63 };
     const pane = screen.getByRole("region", { name: "Experimental material" });
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "Stay here" } });
@@ -124,7 +124,7 @@ describe("KM-01 isolated workshop", () => {
     const draws = update.mock.calls.length;
     click("Light");
     expect(pane).toHaveAttribute("data-theme", "Light");
-    expect(pane.style.getPropertyValue("--density")).toBe("0.57");
+    expect(pane.style.getPropertyValue("--tint")).toBe("rgb(32 39 53 / 0.57)");
     expect(pane.style.getPropertyValue("--shadow")).toBe(shadow);
     expect(update).toHaveBeenCalledTimes(draws);
     click("Level");
@@ -195,7 +195,8 @@ describe("KM-01 isolated workshop", () => {
     render(<Lab />);
     expect(screen.getByRole("status")).toHaveTextContent("CSS fallback");
     expect(slider("Bend")).toBeDisabled();
-    expect(slider("Smoke")).toBeEnabled();
+    expect(slider("Tint opacity")).toBeEnabled();
+    expect(slider("Readability backing")).toBeEnabled();
     expect(slider("Shadow")).toBeEnabled();
     expect(slider("Roll")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Level" })).toBeDisabled();
@@ -208,8 +209,8 @@ describe("KM-01 isolated workshop", () => {
     expect(context).toHaveBeenCalledTimes(1);
     expect(document.querySelector("canvas")).toBeNull();
     select("Rendering", "Solid");
-    expect(slider("Smoke")).toBeDisabled();
-    expect(document.querySelector(".km-smoke")).toBeNull();
+    expect(slider("Tint opacity")).toBeDisabled();
+    expect(document.querySelector('[data-glass="true"]')).toBeNull();
     click("Reset");
     expect(context).toHaveBeenCalledTimes(2);
   });
@@ -233,7 +234,7 @@ describe("KM-01 isolated workshop", () => {
     expect(screen.getByRole("combobox", { name: "Rendering" })).toBeDisabled();
     expect(document.querySelector("canvas")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("Reduced transparency");
-    expect(document.querySelector(".km-smoke")).toBeNull();
+    expect(document.querySelector('[data-glass="true"]')).toBeNull();
     expect(slider("Pitch")).toBeDisabled();
     signal(false);
     expect(mount).toHaveBeenCalledTimes(2);
@@ -374,8 +375,8 @@ describe("KM-02A personal wallpaper", () => {
     expect(revoke).toHaveBeenCalledWith("blob:km-test-4");
     expect(screen.queryByRole("button", { name: "Custom" })).toBeNull();
     expect(screen.getByRole("button", { name: "Dusk" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getAllByRole("slider")).toHaveLength(13);
-    expect(Object.keys(presets)).toHaveLength(9);
+    expect(screen.getAllByRole("slider")).toHaveLength(14);
+    expect(Object.keys(presets)).toHaveLength(10);
   });
 
   it("cannot revive an obsolete decode after a new selection or reset", async () => {
@@ -518,10 +519,143 @@ describe("KM-02B size-aware surfaces", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Reduced transparency");
     expect(document.querySelectorAll('[data-solid="true"]')).toHaveLength(6);
     expect(document.querySelector("canvas")).toBeNull();
-    expect(document.querySelector(".km-smoke")).toBeNull();
+    expect(document.querySelector('[data-glass="true"]')).toBeNull();
     expect(screen.getByLabelText("Composer glass")).toBeDisabled();
     act(() => { signal.dispatchEvent(Object.assign(new Event("change"), { matches: false })); });
     expect(document.querySelectorAll('[data-glass="true"]')).toHaveLength(5);
     expect(screen.getByLabelText("Dock glass")).not.toBeChecked();
+  });
+});
+
+describe("KM-02C glass tint and readability", () => {
+  it("keeps the KM-02B graphite strengths and 66% composer backing on the original nine presets", () => {
+    const smoke = {
+      Balanced: 32, "Clear lens": 0, Prismatic: 32, Smoked: 79, "Tilt study": 15,
+      "Flat control": 0, "Bend only": 0, "Dispersion only": 0, "Light only": 0,
+    };
+    for (const [name, opacity] of Object.entries(smoke)) {
+      expect(presets[name]).toMatchObject({ tint: "Graphite smoke", tintOpacity: opacity, backing: 66 });
+    }
+    expect(presets.Balanced).toBe(balanced);
+  });
+
+  it("keeps zero pigment transparent and mixes each fixed color independently of the backing", () => {
+    expect(Object.keys(tints)).toEqual(["Neutral / clear", "Graphite smoke", "White frost", "Warm tint"]);
+    for (const tint of Object.keys(tints) as Tint[]) {
+      for (const backing of [0, 66, 100]) {
+        const sample = { ...balanced, tint, backing };
+        expect(tintColor({ ...sample, tintOpacity: 0 })).toBe("transparent");
+        expect(tintColor({ ...sample, tintOpacity: 100 })).toBe(
+          tint === "Neutral / clear" ? "transparent" : `rgb(${tints[tint]} / 1)`
+        );
+      }
+    }
+    expect(tintColor({ ...balanced, tint: "Warm tint" })).toBe("rgb(255 210 161 / 0.32)");
+    expect(tintColor({ ...balanced, tint: "White frost" })).toBe("rgb(255 255 255 / 0.32)");
+  });
+
+  it("applies Crystal Clear to all six lenses, retaining real bend and light with optional dispersion and shadow", () => {
+    const { update, mount, scene } = fakeRenderer();
+    render(<Lab />);
+    click("Workspace");
+    select("Material preset", "Crystal Clear");
+    const crystal = presets["Crystal Clear"];
+    expect(crystal.bend).toBeGreaterThan(0);
+    expect(crystal.light).toBeGreaterThan(0);
+    expect(crystal).toMatchObject({ tint: "Neutral / clear", tintOpacity: 0, backing: 0, fringe: 0, shadow: 0 });
+    const field = screen.getByRole("region", { name: "Experimental material" });
+    expect(field.querySelectorAll('[data-glass="true"]')).toHaveLength(6);
+    expect(field.style.getPropertyValue("--tint")).toBe("transparent");
+    expect(field.style.getPropertyValue("--backing")).toBe("0");
+    expect(screen.getByText(/No backing/)).toBeVisible();
+    fireEvent.change(slider("Dispersion"), { target: { value: 3 } });
+    fireEvent.change(slider("Shadow"), { target: { value: 39 } });
+    click("Light");
+    expect(update).toHaveBeenLastCalledWith({ ...crystal, fringe: 3, shadow: 39 });
+    expect(field.style.getPropertyValue("--tint")).toBe("transparent");
+    expect(field.style.getPropertyValue("--backing")).toBe("0");
+    expect(mount).toHaveBeenCalledOnce();
+    expect(scene).toHaveBeenCalledOnce();
+  });
+
+  it("edits one layer at a time and preserves the draft, original pane, motion and optics", () => {
+    const { update, scene } = fakeRenderer();
+    render(<Lab />);
+    click("Compare");
+    select("Material preset", "Tilt study");
+    const original = screen.getByRole("region", { name: "Original composer" });
+    const lab = screen.getByRole("region", { name: "Experimental material" });
+    const shadow = lab.style.getPropertyValue("--shadow");
+    fireEvent.change(within(lab).getByRole("textbox"), { target: { value: "Held draft" } });
+    select("Tint character", "White frost");
+    expect(lab.style.getPropertyValue("--tint")).toBe("rgb(255 255 255 / 0.15)");
+    fireEvent.change(slider("Readability backing"), { target: { value: 0 } });
+    expect(lab.style.getPropertyValue("--backing")).toBe("0");
+    expect(lab.style.getPropertyValue("--tint")).toBe("rgb(255 255 255 / 0.15)");
+    fireEvent.change(slider("Tint opacity"), { target: { value: 100 } });
+    select("Tint character", "Warm tint");
+    click("Light");
+    expect(within(lab).getByRole("textbox")).toHaveValue("Held draft");
+    fireEvent.change(slider("Readability backing"), { target: { value: 100 } });
+    expect(lab.style.getPropertyValue("--backing")).toBe("1");
+    expect(lab.style.getPropertyValue("--tint")).toBe("rgb(255 210 161 / 1)");
+    expect(lab.style.getPropertyValue("--shadow")).toBe(shadow);
+    expect(original.style.getPropertyValue("--tint")).toBe("");
+    expect(original.style.getPropertyValue("--backing")).toBe("");
+    expect(within(original).getByRole("textbox")).toHaveValue("Held draft");
+    expect(update).toHaveBeenLastCalledWith({
+      ...presets["Tilt study"], tint: "Warm tint", tintOpacity: 100, backing: 100,
+    });
+    expect(scene).toHaveBeenCalledOnce();
+    click("Original");
+    expect(screen.getByLabelText("Tint character")).toBeDisabled();
+    click("Reset");
+    expect(screen.getByLabelText("Tint character")).toHaveValue("Graphite smoke");
+    expect(slider("Readability backing")).toHaveValue("66");
+    expect(slider("Tint opacity")).toHaveValue("32");
+  });
+
+  it("hides all readability aids with content without losing settings or the wallpaper in fallback", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    localImages();
+    render(<Lab />);
+    pick(png());
+    const image = await screen.findByRole("button", { name: "Custom" });
+    click("Workspace");
+    select("Material preset", "Crystal Clear");
+    select("Tint character", "Warm tint");
+    fireEvent.change(slider("Tint opacity"), { target: { value: 30 } });
+    fireEvent.change(slider("Readability backing"), { target: { value: 100 } });
+    const field = screen.getByRole("region", { name: "Experimental material" });
+    click("Content");
+    expect(field.style.getPropertyValue("--backing")).toBe("0");
+    expect(field.style.getPropertyValue("--tint")).toBe("rgb(255 210 161 / 0.3)");
+    expect(slider("Readability backing")).toHaveValue("100");
+    click("Content");
+    expect(field.style.getPropertyValue("--backing")).toBe("1");
+    expect(image).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("CSS fallback");
+  });
+
+  it("suspends both layers under reduced transparency and restores the chosen clear material", () => {
+    fakeRenderer();
+    const signal = new EventTarget();
+    vi.spyOn(window, "matchMedia").mockImplementation(() => Object.assign(signal, { matches: false }) as MediaQueryList);
+    const reduce = (matches: boolean) => act(() => {
+      signal.dispatchEvent(Object.assign(new Event("change"), { matches }));
+    });
+    render(<Lab />);
+    click("Workspace");
+    select("Material preset", "Crystal Clear");
+    reduce(true);
+    expect(document.querySelectorAll('[data-solid="true"]')).toHaveLength(6);
+    expect(screen.getByLabelText("Tint character")).toBeDisabled();
+    expect(slider("Tint opacity")).toBeDisabled();
+    expect(slider("Readability backing")).toBeDisabled();
+    reduce(false);
+    expect(document.querySelectorAll('[data-glass="true"]')).toHaveLength(6);
+    expect(screen.getByLabelText("Material preset")).toHaveValue("Crystal Clear");
+    expect(slider("Tint opacity")).toHaveValue("0");
+    expect(slider("Readability backing")).toHaveValue("0");
   });
 });

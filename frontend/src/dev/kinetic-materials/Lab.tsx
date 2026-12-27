@@ -1,11 +1,11 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
-  ChevronDown, Compass, Moon,
+  ChevronDown, Compass, Droplets, Moon,
   RotateCcw, SlidersHorizontal, Sun, Type, Waves, type LucideIcon,
 } from "lucide-react";
 import { examples, Specimen, useReducedTransparency } from "./Specimen";
 import {
-  balanced, controls, formatValue, presets, type Axis, type Material,
+  balanced, controls, formatValue, presets, tints, type Axis, type Material, type Tint,
   type Polarity, type Posture, type Rendering, type View,
 } from "./material";
 import type { RenderStatus } from "./renderer";
@@ -49,8 +49,10 @@ function Slider({ axis, material, change, disabled }: {
   const formatted = formatValue(axis, value);
   return (
     <label className="km-slider">
-      <span>{label}</span>
-      <input type="range" aria-label={label} min={min} max={max} step={step}
+      <span>{axis === "backing" ? "Backing" : label}</span>
+      <input type="range" aria-label={label}
+        aria-describedby={axis === "backing" || axis === "tintOpacity" ? "km-color-note" : undefined}
+        min={min} max={max} step={step}
         value={value} aria-valuetext={formatted} disabled={disabled}
         onChange={event => change({ ...material, [axis]: event.currentTarget.valueAsNumber })}
         style={{ "--value": ((value - min) * 100 / (max - min)) + "%" } as CSSProperties} />
@@ -70,7 +72,13 @@ function Mark() {
 }
 
 export function Lab() {
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Kinetic Materials Lab · KM-02C";
+    return () => { document.title = previous; };
+  }, []);
   const [material, setMaterial] = useState(balanced);
+  const pigment = tints[material.tint];
   const wallpaper = useWallpaper();
   const [kind, setKind] = useState<SpecimenKind>("composer");
   const [glass, setGlass] = useState(allGlass);
@@ -142,7 +150,7 @@ export function Lab() {
       <header className="km-header">
         <Mark />
         <h1>Kinetic Materials Lab</h1>
-        <span className="km-id">KM–02B</span>
+        <span className="km-id">KM–02C</span>
         <span className="km-status" role="status"><i />{label}</span>
         <button type="button" className="km-reset" onClick={reset}><RotateCcw size={15} />Reset</button>
       </header>
@@ -196,6 +204,25 @@ export function Lab() {
               </select><ChevronDown size={15} />
             </span>
           </div>
+          <Section title="Glass tint" icon={Droplets} action={
+            <span className="km-select km-pigment">
+              <i aria-hidden="true" style={{ background: pigment ? `rgb(${pigment})` : undefined }} />
+              <select aria-label="Tint character" aria-describedby="km-color-note"
+                value={material.tint} disabled={readOnly || solid}
+                onChange={event => setMaterial({ ...material, tint: event.target.value as Tint })}>
+                {Object.keys(tints).map(name => <option key={name}>{name}</option>)}
+              </select><ChevronDown size={15} aria-hidden="true" />
+            </span>
+          }>
+            {sliders(["tintOpacity", "backing"], solid)}
+            <p className="km-color-note" id="km-color-note" aria-live="polite">
+              {readOnly ? "Original material settings are fixed." : solid ? "Solid surfaces override tint and backing." : <>
+                {!pigment && <>Neutral stays clear at any opacity.<br /></>}
+                {material.backing === 0 ? "No backing. Check text and icon contrast." :
+                  "Backing adds contrast behind text and icons."}
+              </>}
+            </p>
+          </Section>
           <Section title="Optics" icon={Waves}>
             {sliders(["bend", "shoulder", "falloff", "fringe"], !optical)}
             {sliders(["radius"])}
@@ -204,7 +231,6 @@ export function Lab() {
             {sliders(["angle"])}
             {sliders(["light"], !optical)}
             {sliders(["lift", "blur", "shadow"])}
-            {sliders(["smoke"], solid)}
           </Section>
           <Section title="Orientation" icon={Compass} action={
             <button type="button" className="km-level" disabled={readOnly || !optical}

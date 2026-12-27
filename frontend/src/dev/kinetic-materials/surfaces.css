@@ -103,12 +103,7 @@
 .km-reference[data-theme="Dark"] .km-dock { background: linear-gradient(135deg, #0f172ab8, #0f172a7a); }
 .km-reference.km-scene .km-dock[data-solid="true"] { background: var(--surface-sheet); backdrop-filter: none; }
 .km-dock[data-glass="true"]::before, .km-face[data-glass="true"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
   border-radius: inherit;
-  background: rgb(32 39 53 / var(--density));
-  pointer-events: none;
 }
 .km-actions { display: flex; align-items: center; gap: 16px; }
 .km-scene[data-kind="icon"] .km-actions { gap: clamp(20px, 6cqw, 60px); }
@@ -127,9 +122,11 @@
 .km-tab[data-example="Codexify"] {
   font-weight: 600;
   font-size: 17px;
-  color: white;
-  background: linear-gradient(#16161a, #09090b);
-  box-shadow: inset 0 1px #ffffff26, 0 3px 7px #0003;
+  /* Fade the decorative brand plate along with its backing. */
+  color: color-mix(in srgb, var(--ink), white calc(100% * var(--aid, 1)));
+  background: linear-gradient(rgb(22 22 26 / var(--aid, 1)), rgb(9 9 11 / var(--aid, 1)));
+  box-shadow: inset 0 1px rgb(255 255 255 / calc(.149 * var(--aid, 1))),
+              0 3px 7px rgb(0 0 0 / calc(.2 * var(--aid, 1)));
 }
 .km-hit { min-width: 44px; --diameter: 36px; }
 .km-hit[data-example="Add"] { --diameter: 40px; }
@@ -163,14 +160,17 @@
   pointer-events: none;
 }
 .km-face .km-glyph { width: 100%; height: 100%; border-radius: inherit; }
-[data-glass="true"] .km-glyph {
-  text-shadow: 0 0 3px rgb(var(--paper)), 0 1px 3px rgb(var(--paper));
+/* Keep text halos, the 60% compact wash and icon glow on the backing dial.
+   The unmodified reference and solid surfaces keep their own presentation. */
+.km-glyph { --halo: rgb(var(--paper) / var(--aid, 1)); }
+[data-glass="true"] .km-glyph { text-shadow: 0 0 3px var(--halo), 0 1px 3px var(--halo); }
+.km-face[data-glass="true"] .km-glyph {
+  background: radial-gradient(ellipse, rgb(var(--paper) / calc(var(--backing) * .60 / .66)) 16%, transparent 78%);
 }
-.km-face[data-glass="true"] .km-glyph { background: radial-gradient(ellipse, rgb(var(--paper) / .6) 16%, transparent 78%); }
-.km-face[data-glass="true"] svg { filter: drop-shadow(0 0 2px rgb(var(--paper))); }
+.km-face[data-glass="true"] svg { filter: drop-shadow(0 0 2px var(--halo)); }
 [data-labels="false"] :is(.km-glyph, .km-tab, .km-badge) { visibility: hidden; }
 .km-tab:not([data-example="Codexify"]) .km-glyph {
-  text-shadow: 0 0 2px rgb(var(--paper)), 0 1px 3px rgb(var(--paper)), 0 0 5px rgb(var(--paper));
+  text-shadow: 0 0 2px var(--halo), 0 1px 3px var(--halo), 0 0 5px var(--halo);
 }
 .km-tab[data-example="Codexify"] .km-glyph { font-weight: 600; text-shadow: none; }
 

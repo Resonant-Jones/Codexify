@@ -86,7 +86,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   z-index: 1;
 }
 .km-stage[data-view="Compare"] .km-scene:first-child::before { content: "Original"; }
-.km-scene iframe, .km-reference canvas, .km-smoke {
+.km-scene iframe, .km-reference canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -102,7 +102,19 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   border-radius: var(--corner);
   overflow: hidden;
 }
-[data-glass="true"] { box-shadow: var(--shadow); }
+/* One pigment layer above the optics, below foreground content. The compact
+   contrast aids reach their original strength at the KM-02B backing of 66%. */
+[data-glass="true"] {
+  --aid: min(1, var(--backing) / .66);
+  box-shadow: var(--shadow);
+}
+[data-glass="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--tint);
+  pointer-events: none;
+}
 .km-scene:not([data-render="WebGL 2"]) [data-glass="true"]::after {
   content: "";
   position: absolute;
@@ -111,9 +123,9 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / .22);
   pointer-events: none;
 }
-/* The optical filter is independent of the ink and its readability backing. */
-.km-smoke { background-color: rgb(32 39 53 / var(--density)); }
-.km-scene:is([data-render="CSS fallback"], [data-render="No WebGL"]) [data-glass="true"] { backdrop-filter: blur(12px); }
+.km-scene:is([data-render="CSS fallback"], [data-render="No WebGL"]) [data-glass="true"] {
+  backdrop-filter: blur(calc(12px * var(--aid)));
+}
 .km-content {
   position: relative;
   isolation: isolate;
@@ -129,7 +141,7 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: rgb(var(--paper) / .66);
+  background: rgb(var(--paper) / var(--backing, .66));
   mask: linear-gradient(to right, transparent, black 17px, black calc(100% - 17px), transparent),
         linear-gradient(transparent, black 13px, black calc(100% - 13px), transparent);
   mask-composite: intersect;
@@ -148,6 +160,11 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
 }
 .km-content textarea::placeholder { color: inherit; opacity: 1; }
 .km-content :focus-visible, .km-content[data-posture="Focus"] textarea { outline: 2px solid var(--ink); outline-offset: 3px; }
+/* A contrasting second ring stays outside the field on clear glass. */
+.km-experiment .km-content :focus-visible,
+.km-experiment .km-content[data-posture="Focus"] textarea {
+  box-shadow: 0 0 0 6px var(--surface-sheet);
+}
 /* Whole line boxes keep the caption baseline stable when the preview sticks. */
 .km-tools { display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 20px; }
 .km-tools button { width: 36px; height: 36px; border: 1px solid currentColor; border-radius: 50%; }
@@ -225,6 +242,24 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
 .km-select svg { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); pointer-events: none; }
 .km-select select { appearance: none; color: var(--foreground); background: var(--panel); padding-right: 34px; }
 .km-select select:hover { border-color: var(--accent); }
+.km-pigment select { padding-left: 34px; }
+.km-pigment i {
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  align-self: center;
+  border-radius: 50%;
+  border: 1px solid #ffffff70;
+  background: conic-gradient(#a2a4b7 25%, #363844 0 50%, #a2a4b7 0 75%, #363844 0) 0 0 / 7px 7px;
+  pointer-events: none;
+}
+.km-color-note {
+  margin: 4px 0 0;
+  color: var(--quiet);
+  font-size: 12px;
+  min-height: 2.8em;
+}
 .km-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 0 23px; }
 .km-panel-top { min-height: 72px; }
 h2 { font-weight: 550; font-size: 17px; letter-spacing: -.3px; }
@@ -277,7 +312,7 @@ h3 svg { color: var(--accent); }
   .km-layout { grid-template-columns: minmax(0, 1fr); margin-top: 16px; gap: 18px; }
   .km-preview { display: contents; }
   .km-stage { height: clamp(275px, 46svh, 440px); }
-  .km-slider { min-height: 44px; }
+  .km-slider, .km-pigment select { min-height: 44px; }
   .km-header { height: 66px; gap: 9px; }
   .km-reset { margin-left: 0; }
   :is(.km-slider, .km-position) input { height: 44px; }

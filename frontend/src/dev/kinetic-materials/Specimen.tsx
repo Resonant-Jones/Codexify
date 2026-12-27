@@ -6,7 +6,7 @@ import { ReferenceFrame } from "./Reference";
 import { prefersReducedTransparency, onReducedTransparencyChange } from "@/theme/glassTreatment";
 import { mountRenderer, type RenderStatus } from "./renderer";
 import { wallpaperStyle, type Placement, type Wallpaper } from "./wallpaper";
-import { castShadow, type Material, type Polarity, type Posture, type Rendering } from "./material";
+import { castShadow, tintColor, type Material, type Polarity, type Posture, type Rendering } from "./material";
 
 export function useReducedTransparency() {
   const [reduced, setReduced] = useState(prefersReducedTransparency);
@@ -95,7 +95,8 @@ export function Specimen({ original, source, placement, theme, rendering, draft,
 
   const style = original ? {} : {
     "--corner": material.radius + "px",
-    "--density": material.smoke / 100,
+    "--tint": tintColor(material),
+    "--backing": showText ? material.backing / 100 : 0,
     "--shadow": castShadow(material, automatic && status === "WebGL 2"),
   } as CSSProperties;
 
@@ -104,7 +105,6 @@ export function Specimen({ original, source, placement, theme, rendering, draft,
     return { "data-glass": !original && !solid && !off, "data-solid": solid || off };
   }
 
-  const composerTreatment = treatment("composer");
   return (
     <section aria-label={original ? (kind === "composer" ? "Original composer" : "Representative fixture") : "Experimental material"}
       data-theme={theme} data-kind={kind} data-render={original ? "Reference" : automatic ? status : rendering}
@@ -116,8 +116,7 @@ export function Specimen({ original, source, placement, theme, rendering, draft,
         style={{ visibility: status === "WebGL 2" ? "visible" : "hidden" }} />}
       <div className="km-assembly">
         {kind !== "composer" && <Fixtures {...workshop} treatment={treatment} showText={showText} />}
-        {composer && <div className="km-pane" data-surface="composer" {...composerTreatment}>
-          {composerTreatment["data-glass"] && <div className="km-smoke" aria-hidden="true" />}
+        {composer && <div className="km-pane" data-surface="composer" {...treatment("composer")}>
           {showText && <Content {...draft} />}
         </div>}
       </div>
