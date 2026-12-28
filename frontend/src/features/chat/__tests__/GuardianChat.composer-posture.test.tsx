@@ -363,3 +363,27 @@ describe("composer posture", () => {
     });
   });
 });
+
+describe("Air private preview optics", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("keeps the same 48px lens in an active chat and respects Solid", () => {
+    vi.stubEnv("VITE_PRIVATE_PREVIEW", "true");
+    const pane = (active: boolean, reducedTransparency = false) => (
+      <ComposerGlassContext.Provider value={{
+        treatment: resolveGlassMaterial("refractive", { reducedTransparency }).effective,
+        wallpaperUrl: "/fixture.png"
+      }}>
+        <GuardianChat guardianName="Guardian" userName="tester" onSendMessage={vi.fn()}
+          activeThread={active ? ACTIVE_THREAD : LANDING_THREAD} />
+      </ComposerGlassContext.Provider>
+    );
+    const view = render(pane(false));
+    const glass = screen.getByTestId("composer-refraction-layer");
+    expect(glass.querySelector("[data-crystal-clear]")).toBeTruthy();
+    view.rerender(pane(true));
+    expect(screen.getByTestId("composer-refraction-layer")).toBe(glass);
+    expect(screen.getByTestId("composer-shell").style.borderRadius).toBe("48px");
+    view.rerender(pane(true, true));
+    expect(screen.queryByTestId("composer-refraction-layer")).toBeNull();
+  });
+});

@@ -1,3 +1,4 @@
+import { AirWallpaper, CrystalClearPane } from "./AirGlass";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { DEFAULT_GLASS_TREATMENT, type GlassTreatment } from "@/theme/glassTreatment";
@@ -62,7 +63,18 @@ function solidStyle(): React.CSSProperties {
   };
 }
 
-export const FrameCard: React.FC<Props> = ({
+export const FrameCard: React.FC<Props> = props => {
+  const wallpaper = React.useContext(AirWallpaper);
+  if (wallpaper !== null && (!props.treatment || props.treatment === "refractive")) {
+    return <div className={props.className} style={{ ...props.style, position: "relative" }}>
+      <CrystalClearPane wallpaperUrl={wallpaper} />
+      {props.children}
+    </div>;
+  }
+  return <ClassicCard {...props} />;
+};
+
+const ClassicCard: React.FC<Props> = ({
   children,
   wallpaperUrl,
   radius = 16,

@@ -5065,7 +5065,7 @@ export function GuardianChat({
             maxHeight: mobileShellProfile.chat.composer.shellMaxHeight,
           }}
         >
-          {composerGlass.refractiveWallpaper && (
+          {composerGlass.refractiveWallpaper !== null && (
             <LandingComposerGlass wallpaperUrl={composerGlass.refractiveWallpaper} />
           )}
           <div className="relative flex h-full min-h-0 flex-col">

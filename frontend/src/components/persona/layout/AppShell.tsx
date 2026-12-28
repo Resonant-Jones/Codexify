@@ -1,3 +1,5 @@
+import { AirGlassLayers, AirWallpaper } from "@/components/ui/AirGlass";
+import { airGlass } from "@/theme/glassTreatment";
 import GuardianChatWindow, { type GuardianWindowMode } from "./GuardianChatWindow";
 import { usePrimaryCanvas } from "./usePrimaryCanvas";
 import { allocatePanels, DockedPanelDivider, SIDE_MIN, WORK_MIN, CHAT_MIN, DIVIDER } from "./DockedPanelDivider";
@@ -2061,6 +2063,7 @@ export default function AppShell({
     () => resolveGlassMaterial(glassTreatment, { reducedTransparency }),
     [glassTreatment, reducedTransparency]
   );
+  const optics = airGlass() && glassMaterial.effective === "refractive";
   const setGlassTreatment = useCallback((next: GlassTreatment) => {
     accountPresentation.update({ glass_treatment: next }, accountAppearance.epoch);
   }, [accountAppearance.epoch]);
@@ -3825,7 +3828,9 @@ export default function AppShell({
         }
         data-dock-engaged={dockEngaged ? "true" : "false"}
       >
+      <AirWallpaper.Provider value={optics ? renderableWallpaper ?? "" : null}>
       <div id="cfy-portal-root" />
+      {optics && <AirGlassLayers wallpaperUrl={renderableWallpaper ?? ""} />}
       {phoneSidebarOverlay}
       {/* Global People messaging projection: the state owner lives here
           (above all view-dependent chrome) so the portable floating
@@ -3888,7 +3893,7 @@ export default function AppShell({
             data-glass-overridden={glassMaterial.overriddenForAccessibility}
             style={mobileTopNavDockStyle}
           >
-            {/* glass backdrop */}
+            {!optics && (
             <div className="absolute inset-0 -z-10 overflow-hidden rounded-[inherit] pointer-events-none">
               <RefractiveGlassCard
                 wallpaperUrl={activeWallpaperMedia.src || null}
@@ -3898,7 +3903,7 @@ export default function AppShell({
                 aberration={0.006}
                 treatment={glassMaterial.effective}
               />
-            </div>
+            </div>)}
 
             <div
               className="codexify-dock__rail inline-flex min-w-0 items-center"
@@ -4714,6 +4719,7 @@ export default function AppShell({
           )}
         </div>
       </div>
+      </AirWallpaper.Provider>
       </div>
       </div>
       {startupOverlay && <div className="absolute inset-0 z-[1400]">{startupOverlay}</div>}
