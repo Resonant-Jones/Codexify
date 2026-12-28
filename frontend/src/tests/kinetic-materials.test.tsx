@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { neutral, studio } from "@/dev/kinetic-materials/illumination";
 import { Lab } from "@/dev/kinetic-materials/Lab";
 import { balanced, castShadow, controls, presets, projectLight, tintColor, tints, type Axis, type Tint } from "@/dev/kinetic-materials/material";
 import * as renderer from "@/dev/kinetic-materials/renderer";
 import { scenes } from "@/dev/kinetic-materials/scenes";
 import { opticalProfile, states } from "@/dev/kinetic-materials/surfaces";
 import { centered, decodeWallpaper, imageRect, limits } from "@/dev/kinetic-materials/wallpaper";
+import * as wallpaper from "@/dev/kinetic-materials/wallpaper";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -657,5 +659,115 @@ describe("KM-02C glass tint and readability", () => {
     expect(screen.getByLabelText("Material preset")).toHaveValue("Crystal Clear");
     expect(slider("Tint opacity")).toHaveValue("0");
     expect(slider("Readability backing")).toHaveValue("0");
+  });
+});
+
+describe("KM-04A shared environmental illumination", () => {
+  const recipe = {
+    tint: "Neutral / clear", tintOpacity: 8, backing: 44, bend: 7, shoulder: 34, falloff: 2.9,
+    fringe: 1.3, radius: 48, angle: 292, light: 95, lift: 14, blur: 21, shadow: 100, roll: 0, pitch: 0,
+  };
+
+  function importedScene() {
+    localImages();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 400));
+    vi.spyOn(window, "matchMedia").mockImplementation(query =>
+      Object.assign(new EventTarget(), { matches: query.includes("reduced-motion") }) as MediaQueryList);
+    const pixels = new Uint8ClampedArray(64 * 64 * 4);
+    for (let i = 0; i < 64 * 64; i++) {
+      pixels.set(i % 64 > 39 ? [255, 152, 53, 255] : [0, 0, 0, 255], i * 4);
+    }
+    const sample = vi.spyOn(wallpaper, "sampleWallpaper").mockReturnValue(pixels);
+    const api = fakeRenderer();
+    render(<Lab />);
+    click("Workspace");
+    click("Load operator recipe");
+    pick(png());
+    return { sample, ...api };
+  }
+
+  it("exposes the operator workspace without modifying the preset registry or Reset", () => {
+    const { update } = fakeRenderer();
+    const original = location.href;
+    try {
+      history.replaceState({}, "", "?operator=1");
+      render(<Lab />);
+      expect(screen.getByLabelText("Material preset")).toHaveValue("Custom");
+      expect(screen.getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "Wallpaper" })).toHaveAttribute("aria-pressed", "true");
+      click("Manual");
+      expect(update).toHaveBeenLastCalledWith(recipe);
+      select("Material preset", "Crystal Clear");
+      expect(update).toHaveBeenLastCalledWith(presets["Crystal Clear"]);
+      expect(presets["Crystal Clear"]).not.toEqual(recipe);
+      click("Load operator recipe");
+      expect(update).toHaveBeenLastCalledWith(recipe);
+      click("Reset");
+      expect(update).toHaveBeenLastCalledWith(balanced);
+      expect(screen.getByRole("button", { name: "Manual" })).toHaveAttribute("aria-pressed", "true");
+      expect(Object.keys(presets)).toHaveLength(10);
+    } finally {
+      history.replaceState({}, "", original);
+    }
+  });
+
+  it("shares one crop and preserves manual values, independent color, both endpoints and the draft", async () => {
+    const { update, sample, mount } = importedScene();
+    await screen.findByRole("button", { name: "Custom" });
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Preserve this draft" } });
+    const pane = screen.getByRole("region", { name: "Experimental material" });
+    expect(pane.querySelectorAll('[data-glass="true"]')).toHaveLength(6);
+    expect(update).toHaveBeenLastCalledWith(recipe);
+    const manualShadow = pane.style.getPropertyValue("--shadow");
+    click("Wallpaper");
+    expect(slider("Light angle")).toHaveValue("292");
+    expect(slider("Intensity")).toHaveValue("95");
+    expect(slider("Light angle")).toBeDisabled();
+    fireEvent.change(slider("Environmental color influence"), { target: { value: 0 } });
+    const lit = update.mock.lastCall![0];
+    expect(lit).toMatchObject({ ...recipe, angle: 0, light: expect.any(Number), highlight: neutral });
+    expect(pane.style.getPropertyValue("--shadow")).not.toBe(manualShadow);
+    expect(pane.style.getPropertyValue("--tint")).toBe("transparent");
+    expect(pane.style.getPropertyValue("--backing")).toBe("0.44");
+    click("Blended");
+    fireEvent.change(slider("Wallpaper blend"), { target: { value: 0 } });
+    expect(update).toHaveBeenLastCalledWith(recipe);
+    expect(pane.style.getPropertyValue("--shadow")).toBe(manualShadow);
+    fireEvent.change(slider("Wallpaper blend"), { target: { value: 100 } });
+    expect(update).toHaveBeenLastCalledWith(lit);
+    fireEvent.change(slider("Environmental color influence"), { target: { value: 100 } });
+    const warm = update.mock.lastCall![0];
+    expect(warm.highlight[0]).toBeGreaterThan(warm.highlight[2]);
+    expect({ ...warm, highlight: neutral }).toEqual(lit);
+    click("Light");
+    click("Manual");
+    expect(update).toHaveBeenLastCalledWith(recipe);
+    expect(input).toHaveValue("Preserve this draft");
+    expect(mount).toHaveBeenCalledOnce();
+    expect(sample).toHaveBeenCalledOnce();
+  });
+
+  it("retires a pending crop on replacement and falls back cleanly on denied pixels", async () => {
+    const { sample, update } = importedScene();
+    await screen.findByRole("button", { name: "Custom" });
+    click("Wallpaper");
+    expect(screen.getByText("Directional")).toBeVisible();
+    const horizontal = slider("Horizontal position");
+    sample.mockImplementationOnce(() => { throw new Error("Private details"); });
+    fireEvent.change(horizontal, { target: { value: 100 } });
+    pick(png());
+    await screen.findByText(/Pixels unavailable/);
+    expect(update).toHaveBeenLastCalledWith({ ...recipe, ...studio });
+    expect(screen.queryByText("Private details")).toBeNull();
+    expect(sample.mock.calls[1][0].src).toBe("blob:km-test-2");
+    fireEvent.change(horizontal, { target: { value: 20 } });
+    await screen.findByText("Directional");
+    expect(sample.mock.lastCall![0].src).toBe("blob:km-test-2");
+    expect(sample.mock.lastCall![1].left).toBeCloseTo(-12.8);
+    click("Icon button");
+    click("Original");
+    expect(screen.getByRole("button", { name: "Blended" })).toBeDisabled();
+    expect(slider("Environmental color influence")).toBeDisabled();
   });
 });

@@ -1,17 +1,26 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ChevronDown, Compass, Droplets, Moon,
   RotateCcw, SlidersHorizontal, Sun, Type, Waves, type LucideIcon,
 } from "lucide-react";
-import { examples, Specimen, useReducedTransparency } from "./Specimen";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+
+import { IlluminationControls, initialEnvironment, useAnalysis, useLight } from "./IlluminationControls";
 import {
   balanced, controls, formatValue, presets, tints, type Axis, type Material, type Tint,
   type Polarity, type Posture, type Rendering, type View,
 } from "./material";
 import type { RenderStatus } from "./renderer";
-import { GlassSwitches, SpecimenPicker, StatePicker, type Workshop } from "./Surfaces.tsx";
+import { examples, Specimen, useReducedTransparency } from "./Specimen";
 import { allGlass, includesSurface, type Interaction, type SpecimenKind } from "./surfaces";
+import { GlassSwitches, SpecimenPicker, StatePicker, type Workshop } from "./Surfaces.tsx";
 import { useWallpaper, WallpaperControls } from "./WallpaperControls";
+
+// A reproducible custom starting point, separate from the named lab presets.
+const operator: Material = {
+  tint: "Neutral / clear", tintOpacity: 8, backing: 44,
+  bend: 7, shoulder: 34, falloff: 2.9, fringe: 1.3, radius: 48,
+  angle: 292, light: 95, lift: 14, blur: 21, shadow: 100, roll: 0, pitch: 0,
+};
 
 function Choice<T extends string>({ label, values, value, change }: {
   label: string; values: readonly T[]; value: T; change: (next: T) => void;
@@ -74,13 +83,17 @@ function Mark() {
 export function Lab() {
   useEffect(() => {
     const previous = document.title;
-    document.title = "Kinetic Materials Lab · KM-02C";
+    document.title = "Kinetic Materials Lab · KM-04A";
     return () => { document.title = previous; };
   }, []);
-  const [material, setMaterial] = useState(balanced);
+  const [startWithOperator] = useState(() => new URLSearchParams(window.location.search).get("operator") === "1");
+  const [material, setMaterial] = useState(startWithOperator ? operator : balanced);
+  const [settings, setSettings] = useState(startWithOperator ?
+    { ...initialEnvironment, mode: "Wallpaper" as const } : initialEnvironment);
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const pigment = tints[material.tint];
   const wallpaper = useWallpaper();
-  const [kind, setKind] = useState<SpecimenKind>("composer");
+  const [kind, setKind] = useState<SpecimenKind>(startWithOperator ? "workspace" : "composer");
   const [glass, setGlass] = useState(allGlass);
   const [interaction, setInteraction] = useState<Interaction>("Live");
   const [selected, setSelected] = useState<string[]>([]);
@@ -108,6 +121,7 @@ export function Lab() {
 
   function reset() {
     setMaterial(balanced);
+    setSettings(initialEnvironment);
     wallpaper.reset();
     setKind("composer");
     setGlass(allGlass);
@@ -134,6 +148,11 @@ export function Lab() {
     },
   };
   const { source, placement } = wallpaper;
+  const reading = useAnalysis(stage, view, source, placement);
+  const lamp = useLight(reading, settings, material.angle, material.light, !solid && !readOnly);
+  // One transient set of lighting values feeds the existing shadow projection
+  // and the shared WebGL renderer. The sliders always own the manual recipe.
+  const frame = useMemo(() => lamp ? { ...material, ...lamp } : material, [lamp, material]);
   const workshop: Workshop = {
     kind, glass, interaction, selected,
     toggle(id) {
@@ -150,7 +169,7 @@ export function Lab() {
       <header className="km-header">
         <Mark />
         <h1>Kinetic Materials Lab</h1>
-        <span className="km-id">KM–02C</span>
+        <span className="km-id">KM–04A</span>
         <span className="km-status" role="status"><i />{label}</span>
         <button type="button" className="km-reset" onClick={reset}><RotateCcw size={15} />Reset</button>
       </header>
@@ -165,9 +184,9 @@ export function Lab() {
             {kind !== "composer" && <StatePicker kind={kind} value={interaction} change={setInteraction} />}
             <Choice label="Sample theme" values={["Light", "Dark"]} value={theme} change={setTheme} />
           </div>
-          <div className="km-stage" data-view={view} data-kind={kind} key={resetKey}>
+          <div className="km-stage" data-view={view} data-kind={kind} key={resetKey} ref={setStage}>
             {view !== "Lab" && <Specimen key="original" original {...specimen} />}
-            {view !== "Original" && <Specimen key="lab" original={false} {...specimen} />}
+            {view !== "Original" && <Specimen key="lab" original={false} {...specimen} material={frame} />}
           </div>
           {kind === "workspace" && <GlassSwitches glass={glass} change={setGlass} locked={solid || readOnly} />}
           <div className="km-bar km-posture">
@@ -194,6 +213,8 @@ export function Lab() {
           </div>
         </section>
         <aside className="km-panel" aria-label="Material controls">
+          <IlluminationControls settings={settings} onChange={setSettings} reading={reading}
+            disabled={solid || readOnly} optical={optical} applied={frame} />
           <div className="km-panel-top">
             <h2><SlidersHorizontal size={17} />Material</h2>
             <span className="km-select">
@@ -203,6 +224,13 @@ export function Lab() {
                 {Object.keys(presets).map(name => <option key={name}>{name}</option>)}
               </select><ChevronDown size={15} />
             </span>
+          </div>
+          <div className="km-recipe">
+            <span>Operator recipe · 01</span>
+            <button type="button" aria-label="Load operator recipe" className="km-level"
+              disabled={readOnly || material === operator} onClick={() => setMaterial(operator)}>
+              {material === operator ? "Loaded" : "Load recipe"}
+            </button>
           </div>
           <Section title="Glass tint" icon={Droplets} action={
             <span className="km-select km-pigment">
@@ -228,8 +256,8 @@ export function Lab() {
             {sliders(["radius"])}
           </Section>
           <Section title="Light & depth" icon={Sun}>
-            {sliders(["angle"])}
-            {sliders(["light"], !optical)}
+            {sliders(["angle"], settings.mode === "Wallpaper" && !solid)}
+            {sliders(["light"], !optical || settings.mode === "Wallpaper")}
             {sliders(["lift", "blur", "shadow"])}
           </Section>
           <Section title="Orientation" icon={Compass} action={

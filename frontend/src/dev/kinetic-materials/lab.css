@@ -261,6 +261,66 @@ h1 { font-size: 21px; font-weight: 570; letter-spacing: -.65px; }
   min-height: 2.8em;
 }
 .km-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 0 23px; }
+.km-environment { border-bottom: 1px solid var(--line); padding: 20px 0 14px; }
+.km-environment .km-section-title { margin-bottom: 14px; gap: 4px; }
+.km-environment h2 svg { color: var(--accent); }
+.km-cue { display: flex; align-items: center; gap: 6px; color: var(--quiet); font-size: 12px; }
+.km-cue::before { content: ""; background: currentColor; border-radius: 50%; width: 6px; height: 6px; }
+.km-cue[data-usable="true"] { color: #96dfc1; }
+.km-environment .km-choice { background: var(--base); }
+.km-environment .km-choice button { flex: 1; padding-inline: 4px; }
+.km-environment button:disabled { opacity: .65; }
+.km-meter {
+  display: grid;
+  grid-template-columns: minmax(70px, 32%) 1fr;
+  min-height: 104px;
+  gap: clamp(10px, 1.2vw, 20px);
+  align-items: center;
+  margin-block: 14px 8px;
+}
+.km-meter > svg { display: block; width: 100%; border-radius: 9px; background: #101115; }
+.km-vector { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.km-meter dl { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin: 0; }
+.km-meter dt, .km-unavailable { font-size: 11px; line-height: 1.35; color: var(--quiet); }
+.km-meter dd { margin: 2px 0 0; font: 12px var(--mono); display: flex; align-items: center; gap: 5px; }
+.km-meter i { border-radius: 50%; width: 10px; height: 10px; outline: 1px solid #ffffff60; }
+.km-unavailable { grid-template-columns: 1fr; justify-items: center; }
+.km-source, .km-recipe {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.km-source strong { font: 12px var(--mono); color: #dfd9fc; }
+.km-recipe { margin: -2px 0 16px; }
+.km-recipe button { margin-right: -6px; }
+/* The plate and lettering are one foreground mark. Both follow the ink's
+   alpha and neither inherits the backing, tint or environmental light. */
+.km-dock .km-tab[data-example="Codexify"] { --aid: 1; color: white; }
+.km-dock .km-tab[data-example="Codexify"] .km-glyph { opacity: 1; }
+.km-dock .km-tab[data-example="Codexify"]::after { background: transparent; }
+@supports (color: rgb(from currentColor r g b)) {
+  .km-dock .km-tab[data-example="Codexify"] { background: none; }
+  .km-tab[data-example="Codexify"]:not(:focus-visible) { box-shadow: none; }
+  .km-dock .km-tab[data-example="Codexify"] .km-glyph { position: static; }
+  .km-tab[data-example="Codexify"] .km-glyph::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: 24px;
+    background: linear-gradient(in srgb, rgb(from currentColor 22 22 26), rgb(from currentColor 9 9 11));
+    box-shadow: inset 0 1px rgb(from currentColor 255 255 255 / calc(alpha * .149)),
+                0 3px 7px rgb(from currentColor 0 0 0 / calc(alpha * .2));
+  }
+  /* Keep foreground ink inside the filtered fallback dock. The badge's
+     outer glow can change its parent's rounded blur bounds in Chromium. */
+  :is([data-render="CSS fallback"], [data-render="No WebGL"]) .km-tab[data-example="Codexify"] .km-glyph::before {
+    box-shadow: inset 0 1px rgb(from currentColor 255 255 255 / calc(alpha * .149));
+  }
+}
 .km-panel-top { min-height: 72px; }
 h2 { font-weight: 550; font-size: 17px; letter-spacing: -.3px; }
 h3 { font-size: 14px; font-weight: 550; }
@@ -314,8 +374,21 @@ h3 svg { color: var(--accent); }
   .km-stage { height: clamp(275px, 46svh, 440px); }
   .km-slider, .km-pigment select { min-height: 44px; }
   .km-header { height: 66px; gap: 9px; }
+  .km-meter { grid-template-columns: 104px 1fr; }
+  .km-meter dl { grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .km-environment .km-choice button { min-height: 40px; }
   .km-reset { margin-left: 0; }
   :is(.km-slider, .km-position) input { height: 44px; }
+}
+@media (min-width: 851px) and (min-height: 540px) {
+  .km-panel {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100svh - 124px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #575568 var(--panel);
+  }
 }
 @media (max-width: 850px) and (min-height: 600px) {
   .km-stage:not([data-view="Compare"]) { position: sticky; top: 0; z-index: 2; }
@@ -358,6 +431,9 @@ h3 svg { color: var(--accent); }
   .km-render { flex-wrap: wrap; font-size: 12px; }
   .km-render > span { max-width: 107px; text-align: right; }
   .km-panel { padding-inline: 16px; }
+  .km-meter { grid-template-columns: minmax(70px, 30%) 1fr; }
+  .km-meter dl { grid-template-columns: repeat(2, 1fr); }
+  .km-environment .km-choice button { padding-inline: 4px; }
   .km-slider { gap: 6px; }
 }
 @media (max-width: 370px) {

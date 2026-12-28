@@ -1,5 +1,7 @@
 import type { CSSProperties } from "react";
 
+import { resolution } from "./illumination";
+
 export type Wallpaper = string | HTMLImageElement;
 export type Placement = { fit: "Cover" | "Contain"; x: number; y: number };
 export const centered: Placement = { fit: "Cover", x: 50, y: 50 };
@@ -29,6 +31,36 @@ export function wallpaperStyle(source: Wallpaper, placement: Placement): CSSProp
     backgroundPosition: `${placement.x}% ${placement.y}%`,
     backgroundRepeat: "no-repeat",
   };
+}
+
+// Use the same imageRect as the optical sampler. The frame is dimensionless
+// apart from the fixed sample grid, so resizing at a fixed ratio is free.
+export function analysisFrame(
+  viewport: { width: number; height: number },
+  image: Pick<HTMLImageElement, "naturalWidth" | "naturalHeight">,
+  placement: Placement,
+) {
+  const rect = imageRect(viewport, image, placement);
+  const round = (n: number) => Math.round(n * 10000) / 10000;
+  return {
+    left: round(rect.left * resolution / viewport.width),
+    top: round(rect.top * resolution / viewport.height),
+    width: round(rect.width * resolution / viewport.width),
+    height: round(rect.height * resolution / viewport.height),
+    aspect: round(viewport.width / viewport.height),
+  };
+}
+
+export function sampleWallpaper(image: HTMLImageElement, frame: ReturnType<typeof analysisFrame>) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = resolution;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("Wallpaper sampling unavailable");
+  ctx.fillStyle = "#152032"; // .km-scene's matte, including transparent image pixels
+  ctx.fillRect(0, 0, resolution, resolution);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(image, frame.left, frame.top, frame.width, frame.height);
+  return ctx.getImageData(0, 0, resolution, resolution).data;
 }
 
 export const limits = { bytes: 20 * 1024 ** 2, side: 8192, pixels: 16 * 1024 ** 2 };

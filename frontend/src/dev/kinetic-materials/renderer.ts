@@ -1,9 +1,13 @@
-import { opticalProfile, type Surface } from "./surfaces";
+import { neutral, type Light } from "./illumination";
 import { projectLight, type Material } from "./material";
+import { opticalProfile, type Surface } from "./surfaces";
 import { centered, imageRect, type Placement, type Wallpaper } from "./wallpaper";
 
 export type RenderStatus = "Loading" | "WebGL 2" | "CSS fallback";
 type GL = WebGL2RenderingContext;
+// Specimen projects the same resolved angle into its CSS shadow. Only the
+// shader needs these two extra fields. Manual frames retain their old shape.
+type Frame = Material & Partial<Pick<Light, "highlight" | "ambientEdge">>;
 
 const scalarInputs = ["radius", "bend", "shoulder", "falloff", "fringe", "light"] as const;
 const opticalInputs = [...scalarInputs, "angle", "roll", "pitch"] as const;
@@ -24,6 +28,8 @@ uniform sampler2D wallpaper;
 uniform bool contain;
 uniform vec2 size, cover, sceneOffset, tilt, lightDirection;
 uniform float radius, bend, shoulder, falloff, fringe, light, scale;
+uniform vec3 highlight;
+uniform float ambientEdge;
 
 vec3 sampleScene(vec2 point) {
   vec2 coord = 0.5 + (point + sceneOffset) / cover;
@@ -66,7 +72,7 @@ float illumination(vec2 p, vec2 normal, float depth) {
   float lobe = pow(facing, 1.5) * exp2(-1.6 * tangent * tangent);
   float glint = 1.0 - smoothstep(0.0, max(1.0, 2.8 * scale), depth);
   float glow = 1.0 - smoothstep(0.0, 15.0 * scale, depth);
-  return 0.01 * light * lobe * (0.56 * glint + 0.26 * glow);
+  return 0.01 * light * lobe * (0.56 * glint + 0.26 * glow) + ambientEdge * glow;
 }
 
 void main() {
@@ -91,7 +97,7 @@ void main() {
   // outline here, including the fully circular case radius == half-height.
   float edge = length(max(abs(p) - size * 0.5 + radius, 0.0)) - radius;
   float mask = clamp(0.5 - edge / max(fwidth(edge), 0.001), 0.0, 1.0);
-  color = mask * vec4(rgb * opacity + shine, opacity + shine);
+  color = mask * vec4(rgb * opacity + highlight * shine, opacity + shine);
 }`;
 
 function createWallpaperTexture(gl: GL) {
@@ -174,7 +180,7 @@ export function mountRenderer(
   const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: true, premultipliedAlpha: true });
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
   let resources: ReturnType<typeof pipeline> | undefined;
-  let material: Material;
+  let material: Frame;
   let image: HTMLImageElement | undefined;
   let loaded = false;
   let custom = false;
@@ -251,6 +257,8 @@ export function mountRenderer(
     gl.uniform2f(uniform("lightDirection"), lightX, lightY);
     gl.uniform1f(uniform("falloff"), material.falloff);
     gl.uniform1f(uniform("light"), material.light);
+    gl.uniform3f(uniform("highlight"), ...(material.highlight ?? neutral));
+    gl.uniform1f(uniform("ambientEdge"), material.ambientEdge ?? 0);
     for (const { surface, box, enabled } of panes) {
       if (!enabled) continue;
       const frame = opticalFrame(box, sceneBox, image, density, placement);
@@ -343,9 +351,11 @@ export function mountRenderer(
       placement = next;
       draw();
     },
-    update(next: Material) {
+    update(next: Frame) {
       // Smoke and shadow composite in CSS without invalidating the texture.
-      if (material && opticalInputs.every(key => next[key] === material[key])) return;
+      if (material && opticalInputs.every(key => next[key] === material[key]) &&
+          (next.ambientEdge ?? 0) === (material.ambientEdge ?? 0) &&
+          (next.highlight ?? neutral).every((v, i) => v === (material.highlight ?? neutral)[i])) return;
       material = next;
       draw();
     },

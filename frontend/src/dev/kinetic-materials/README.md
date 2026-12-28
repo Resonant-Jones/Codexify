@@ -1,11 +1,14 @@
-# Kinetic Materials Lab · KM-02C
+# Kinetic Materials Lab · KM-04A
 
-Evaluate one material across multiple surfaces in a single tab on `experiment/km-02-personal-materials`.
+Evaluate one material under changing wallpaper illumination across multiple surfaces
+on `experiment/km-04a-environmental-illumination`.
 Release remains **HOLD**. This isolated fixture has no product route, account,
 saved controls, sensors or inference. It retains KM-01's four calibration scenes,
-with ten material presets, 14 sliders and a tint selector. Read the
-[KM-02C evidence receipt](../../../../docs/experiments/km-02c/README.md) for the
-tested environment, comparison images and limits of the proof.
+with ten material presets, 14 material sliders and a tint selector. See the
+[environmental illumination receipt](../../../../docs/experiments/km-04a/README.md)
+for rendered comparisons, measurement methods and limitations. The
+[KM-02C receipt](../../../../docs/experiments/km-02c/README.md) covers the
+predecessor's tint and backing controls.
 
 ## Run from the repository root
 
@@ -28,9 +31,52 @@ Open [the lab](http://127.0.0.1:4176/) on that computer. The isolated server
 binds to loopback. It does not use the WebUI's proxy, PWA, environment files or
 public assets. Stop it with Ctrl+C. No backend is needed.
 
+## Evaluate the operator material
+
+Open [the operator workspace](http://127.0.0.1:4176/?operator=1) or append
+`?operator=1` to your private preview URL. This starts on **Workspace**,
+**Wallpaper**, **Dusk**, the **Dark** sample theme and **Custom**. The ordinary
+root URL and **Reset** still give the Balanced composer under **Manual** light.
+
+1. Switch between **Manual** and **Wallpaper** on the same scene. Look at
+   which rim catches the light and where the dock and composer cast shadows.
+   **Manual** uses the angle and intensity in **Light & depth**. **Wallpaper**
+   keeps those two values for your return to Manual. It measures only the
+   current visible crop, shared by every active lens.
+2. Compare **Dusk** with **Dawn** or drop in your own image. Pan a bright
+   area across the scene with **Horizontal** or **Vertical**. The diagnostic
+   arrow points toward the estimated source. The readout below the controls
+   gives the applied light before tilt. The raw estimate stays visible even
+   when Manual is in use.
+3. **Blended** mixes the two lights. At 0% the result is Manual, at 100%
+   Wallpaper. **Color mix** starts at 35%. At zero, highlights stay white
+   while direction adapts. Raising it colors the rim, leaving the central
+   glass, pigment, backing, text and badge alone. Try this against warm
+   evening light or a cool sky.
+4. **Load recipe** under Material restores Operator Candidate 01 without
+   changing the current scene, environment settings or draft. It is a
+   custom material separate from the named **Crystal Clear** preset.
+   Choose **Manual** to see it under the reference lamp.
+
+| Operator Candidate 01 | Values |
+| --- | --- |
+| Transmission | Neutral / clear, tint opacity 8%, backing 44% |
+| Geometry | Bend 7 px, shoulder 34 px, falloff 2.9, dispersion 1.3 px, radius 48 px |
+| Reference lamp | 292° at 95%, zero roll and pitch |
+| Shadow | 14 px elevation, 21 px softness, 100% weight |
+
+The 64 × 64 local sample is reduced to a 16 × 16 luminance display.
+Direction is clockwise in screen coordinates, from right at 0° through
+down at 90°. **Studio fallback** means no usable bearing, including on a
+uniform field or if a read fails. Its white lamp is 292° at 76%.
+**Partial studio** blends toward that lamp at lower confidence. A bright
+sky or reflection can outweigh a small sun. The estimate describes visual
+cues and cannot identify a physical light source. No personal image, map
+or measurement is saved.
+
 ## Try clear glass
 
-1. Choose **Workspace**, then **Crystal Clear** in the Material menu.
+1. Choose **Manual**, **Workspace**, then **Crystal Clear** in the Material menu.
    Use **Interference** to see the shoulders bend the stripes. Switch
    between **Light** and **Dark**. With **Content** off, the optical
    material should look identical.
@@ -167,7 +213,7 @@ visible image, labels, layout and hit targets stay upright and stationary.
 
 ## Inspect the optics
 
-Choose **Compare** and **Grid** with **Text** off. On narrow screens, scroll
+Choose **Manual**, **Compare** and **Grid** with **Text** off. On narrow screens, scroll
 between the original above and the experiment below. The original stays fixed.
 Use **Lab** for a larger single specimen. The four presets below start at
 24 px radius, 38 px shoulder, 1.8× falloff and zero tilt, tint and elevation.
@@ -194,7 +240,7 @@ underlying wallpaper visible at its native sampling. Each displaced color
 sample accounts for source transparency over the scene's slate background.
 The last 0.75 CSS px of displacement fades into the unmodified scene.
 
-The white highlight uses a separate directional lobe and two soft depth
+The manual white highlight uses a separate directional lobe and two soft depth
 profiles. Its angle is clockwise from the right edge. A width or falloff
 change does not move it. Texture filtering can soften dense stripes on the
 shoulders, especially at narrow widths and high bend. This model does not
@@ -218,8 +264,9 @@ changes the refraction or lighting calculations.
 **Backing** controls the existing feathered contrast layer behind the
 composer content. Its center opacity tracks the slider. Its color follows
 the ink for contrast, white in Light and RGB (14, 18, 32) in Dark. The same
-control scales the compact washes, label shadows, dock badge and icon halos.
-At zero those aids contribute no color. Hiding content suspends the aids
+control scales the compact washes, label shadows and icon halos.
+At zero those aids contribute no color. The Codexify mark always uses an
+opaque near-black capsule with white lettering. Hiding content suspends the aids
 and retains the chosen value. Focus rings, selection marks and other
 interaction states are still drawn when applicable.
 
@@ -250,8 +297,9 @@ the other settings and draft. **Reset** restores the entire fixture.
 Roll and pitch contribute their sines to the projected light direction. The
 shadow falls opposite that direction. Tilt also biases the coherent bend by
 60% of the tilt vector, preserving zero displacement when Bend and Dispersion
-are zero. The shader runs on changes. There is no animation clock, inertia,
-motion sensor or permission prompt. Reduced motion uses the same static path.
+are zero. A new environment moves along the shortest angular path over
+220 ms, then stops. Reduced motion skips interpolation. Manual controls
+remain direct. There are no sensors, permission prompts or idle loops.
 The CSS fallback retains the level shadow, a fine edge, tint and readability
 aids. The fallback blur follows the aids up to 12 px and disappears when
 the backing is zero or content is hidden. Solid mode suppresses the glass
@@ -260,7 +308,7 @@ layers. The reference retains its original settings.
 ## Checks
 
 ```sh
-pnpm --dir frontend/src test run tests/kinetic-materials.test.tsx
+pnpm --dir frontend/src exec vitest run tests/kinetic-illumination.test.ts tests/kinetic-materials.test.tsx
 pnpm --dir frontend/src exec vite build --config dev/kinetic-materials/vite.config.ts
 pnpm test
 pnpm build
@@ -277,4 +325,7 @@ root. The script serves just the isolated build on a temporary loopback port,
 uses synthetic inputs and leaves the saved screenshots alone. It reuses
 the frozen KM-02A and KM-02B browser helpers read-only. The receipt lists
 the exact browser and fonts environment used for pixel comparisons and
-the command to refresh the KM-02C screenshots.
+the command to refresh the KM-02C screenshots. Run the new environmental
+checks separately with `python3 -Bu docs/experiments/km-04a/qualify.py`.
+The [KM-04A receipt](../../../../docs/experiments/km-04a/README.md) lists the two
+hash-checked sample photos and how to record evidence outside the checkout.
