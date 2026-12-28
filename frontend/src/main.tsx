@@ -4,6 +4,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "./App";
+import { AirUpdateNotice } from "./components/ui/AirUpdateNotice";
 import { configureGC } from "./dcw-services/gc";
 import {
   refreshApiBaseUrl,
@@ -71,6 +72,7 @@ function renderApp(): void {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
       <App />
+      <AirUpdateNotice />
     </React.StrictMode>
   );
 }

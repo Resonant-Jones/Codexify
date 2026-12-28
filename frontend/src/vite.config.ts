@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { defineConfig } from 'vite'
 import type { IncomingMessage } from 'node:http'
 import react from '@vitejs/plugin-react'
@@ -35,6 +36,10 @@ const PRESERVE_PERSONAL_AIR_HOST =
   process.env.VITE_GUARDIAN_AUTH_MODE === 'remote' &&
   process.env.VITE_PRIVATE_PREVIEW === 'true' &&
   ADDITIONAL_ALLOWED_HOSTS.includes('air.codexify.space');
+
+const AIR_BUILD_ID = !IS_DEV && !IS_TAURI_BUILD && process.env.VITE_PRIVATE_PREVIEW === 'true'
+  ? randomUUID()
+  : '';
 
 function personalAirHost(req: IncomingMessage): string | undefined {
   const host = req.headers.host;
@@ -77,7 +82,33 @@ export default defineConfig({
     },
   },
 
+  define: { __AIR_BUILD_ID__: JSON.stringify(AIR_BUILD_ID) },
+
   plugins: [
+    {
+      name: 'air-build-refresh',
+      apply: 'build',
+      generateBundle() {
+        if (AIR_BUILD_ID) this.emitFile({
+          type: 'asset', fileName: 'air-build.json', source: JSON.stringify({ id: AIR_BUILD_ID }),
+        });
+      },
+    },
+    {
+      name: 'air-preview-cache-headers',
+      configurePreviewServer(server) {
+        if (!AIR_BUILD_ID) return;
+        server.middlewares.use((req, res, next) => {
+          const path = req.url?.split('?')[0] ?? '';
+          if (path === '/air-build.json' || path === '/sw.js' ||
+              (req.headers.accept?.includes('text/html') && !/^\/api(?:\/|$)/.test(path)) ||
+              path === '/index.html') {
+            res.setHeader('Cache-Control', 'no-store');
+          }
+          next();
+        });
+      },
+    },
     react(),
     {
       name: 'inject-guardian-key',
@@ -112,17 +143,25 @@ export default defineConfig({
       },
       workbox: {
         mode: 'development',
+        ...(AIR_BUILD_ID ? { navigateFallback: null, globIgnores: ['**/index.html'] } : {}),
+
         runtimeCaching: [
+          ...(AIR_BUILD_ID ? [{
+            urlPattern: ({ request, url, sameOrigin }: { request: Request; url: URL; sameOrigin: boolean }) =>
+              sameOrigin && request.mode === 'navigate' && !/^\/api(?:\/|$)/.test(url.pathname),
+            handler: 'NetworkOnly' as const,
+            options: { fetchOptions: { cache: 'no-store' as const } },
+          }] : []),
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/,
             handler: 'CacheFirst',
             options: { cacheName: 'google-fonts' }
           },
-          {
+          ...(!AIR_BUILD_ID ? [{
             urlPattern: /\.(?:js|css|html|png|svg|jpg|jpeg)$/,
-            handler: 'StaleWhileRevalidate',
+            handler: 'StaleWhileRevalidate' as const,
             options: { cacheName: 'assets' }
-          }
+          }] : [])
         ]
       }
     })
