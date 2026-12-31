@@ -670,3 +670,35 @@
   touch-action: none;
   user-select: none;
 }
+
+
+.codexify-shell :has(> .air-lens) {
+  isolation: isolate;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  box-shadow: var(--air-shadow, -5.245px 12.981px 21px rgb(5 9 19)) !important;
+}
+.codexify-shell :has(> .air-lens):where(:not(.absolute, .fixed, .sticky)) {
+  position: relative;
+}
+.air-lens {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+}
+@layer components {
+  .codexify-shell .codexify-dock:has(> .air-lens) .brand-tab {
+    background: #090b11 !important;
+    color: white !important;
+    opacity: 1;
+  }
+}
+.codexify-shell :is(button, .glass-pill):has(> .air-lens) {
+  border-radius: 999px !important;
+}
+.codexify-shell button:has(> .air-lens):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

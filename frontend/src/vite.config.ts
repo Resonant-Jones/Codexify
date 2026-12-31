@@ -71,6 +71,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
+          'air-glass': [resolve(__dirname, 'components/ui/AirGlass.tsx')],
           'structured-document': [resolve(__dirname, 'features/workspace/components/StructuredDocument.tsx')],
         },
       },

@@ -207,3 +207,50 @@ export function onReducedTransparencyChange(
   legacy.addListener?.(handler as unknown as () => void);
   return () => legacy.removeListener?.(handler as unknown as () => void);
 }
+export const airGlass = () => import.meta.env.VITE_PRIVATE_PREVIEW === "true" && typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("glass") !== "classic";
+
+// Air preview uses the KM-02C units (CSS pixels, degrees and percentages).
+// This recipe is a private-preview rendering of the effective refractive
+// treatment. It is deliberately absent from the preference registry.
+export const crystalClear = {
+  name: "Crystal Clear",
+  revision: "Operator Candidate 02",
+  // Neutral has no pigment at any opacity. Only the backing follows the ink.
+  tint: "Neutral / clear", tintOpacity: 8, backing: 44,
+  bend: 25, shoulder: 40, falloff: 3.6, fringe: 2.1, radius: 48,
+  angle: 292, light: 95, lift: 14, blur: 21, shadow: 100, roll: 0, pitch: 0,
+} as const;
+
+export function crystalClearProfile(width: number, height: number) {
+  const span = Math.min(width, height) / 2;
+  const scale = Math.min(1, span / 76); // 152 px reference composer
+  return {
+    radius: Math.min(span, crystalClear.radius),
+    shoulder: crystalClear.shoulder * scale,
+    bend: crystalClear.bend * scale,
+    fringe: crystalClear.fringe * scale,
+    scale,
+  };
+}
+
+export function crystalClearLighting(angle: number = crystalClear.angle) {
+  const { roll, pitch, lift, blur, shadow } = crystalClear;
+  const radians = Math.PI / 180;
+  const tiltX = Math.sin(roll * radians);
+  const tiltY = Math.sin(pitch * radians);
+  const x = Math.cos(angle * radians) + tiltX;
+  const y = Math.sin(angle * radians) + tiltY;
+  const length = Math.hypot(x, y);
+  const lightX = x / length;
+  const lightY = y / length;
+  return {
+    tiltX, tiltY, lightX, lightY,
+    cast: `${-lightX * lift}px ${-lightY * lift}px ${blur}px rgb(5 9 19 / ${shadow / 100})`,
+  };
+}
+
+export const crystalClearSurface = {
+  backing: "light-dark(rgb(255 255 255), rgb(14 18 32))",
+  fallbackRim: "inset 0 0 0 1px rgb(255 255 255 / .22)",
+} as const;

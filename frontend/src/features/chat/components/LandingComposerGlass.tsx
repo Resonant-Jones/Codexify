@@ -1,3 +1,5 @@
+import { CrystalClearPane } from "@/components/ui/AirGlass";
+import { airGlass, crystalClear, crystalClearLighting } from "@/theme/glassTreatment";
 import { createContext, type CSSProperties } from "react";
 import RefractiveGlassCard from "@/components/ui/RefractiveGlassCard";
 import type { GlassTreatment } from "@/theme/glassTreatment";
@@ -11,6 +13,18 @@ export function resolveLandingComposerGlass(landing: boolean, glass: ComposerGla
   refractiveWallpaper: string | null;
   style?: CSSProperties;
 } {
+  if (airGlass() && glass?.treatment === "refractive") {
+    return {
+      renderer: "refractive",
+      refractiveWallpaper: glass.wallpaperUrl ?? "",
+      style: {
+        borderRadius: crystalClear.radius, overflow: "visible", clipPath: "none",
+        background: "transparent", borderColor: "transparent",
+        backdropFilter: "none", WebkitBackdropFilter: "none",
+        boxShadow: `var(--air-shadow, ${crystalClearLighting().cast})`,
+      },
+    };
+  }
   if (landing && glass?.treatment === "solid") {
     return { renderer: "solid", refractiveWallpaper: null, style: { background: "var(--surface-sheet)" } };
   }
@@ -25,6 +39,13 @@ export function resolveLandingComposerGlass(landing: boolean, glass: ComposerGla
 }
 
 export function LandingComposerGlass({ wallpaperUrl }: { wallpaperUrl: string }) {
+  if (airGlass()) {
+    return (
+      <div aria-hidden="true" data-testid="composer-refraction-layer" className="pointer-events-none absolute inset-0 rounded-[inherit]">
+        <CrystalClearPane wallpaperUrl={wallpaperUrl} />
+      </div>
+    );
+  }
   return (
     <div
       aria-hidden="true"
