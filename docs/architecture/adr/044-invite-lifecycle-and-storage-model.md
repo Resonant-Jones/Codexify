@@ -4,6 +4,8 @@
 
 **Status:** Proposed
 
+> [ADR-115 reconciliation](./115-collaborative-space-participation-and-publication-authority.md#reconciliation-receipt) · For the first workshop, preserve terminal invitation history. Revoke continuing membership and publication rights separately. An accepted invite or permission row alone cannot grant access. All other provisions remain proposed.
+
 ## Context
 
 [Contacts, Circles, and Collaboration Identity](../contacts-circles-and-collaboration-identity.md) defines the social vessel — Contacts, Circles, Invites, Spaces, trust states, discovery paths, and capability grants — as proposal-only architecture semantics.
