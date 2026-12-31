@@ -22,7 +22,7 @@ The current release and support boundary remains [00 Current State](../00-curren
 
 ## Decision
 
-Codexify is the canonical user-facing GUI and durable interaction surface. Execution harnesses are subordinate engines beneath it; neither a harness process nor its native session owns a Codexify Thread. Guardian remains the authority for routing, authorization, policy, context brokering, result return, and durable provenance.
+Codexify is the governed workspace and durable interaction system. Guardian governs application operations, including routing, authorization, policy, context brokering, result return and durable provenance. The browser, Scout, Atlas Wing, terminal-native clients and authorized external interfaces consume governed capabilities. Direct human and delegated agent actions may have different admission procedures while preserving shared domain invariants. Execution harnesses remain subordinate engines; neither a harness process nor its native session owns a Codexify Thread.
 
 Each delegated turn resolves four independent identity dimensions plus an independent execution-placement dimension:
 
@@ -113,6 +113,8 @@ Codexify makes the actual harness, inference route, model when exposed, selectio
 
 The Codexify Thread remains the authoritative conversation identity across harness switches. Guardian retains authority for the thread, tasks, user-visible timeline, authorization, context brokering, result return and acceptance, and durable Codexify provenance. A harness process may be ephemeral, warm, or persistent; its lifetime cannot create, terminate, or determine the lifetime of the Codexify Thread.
 
+A client session or local projection does not own the Thread or redefine its canonical state. Changing clients does not transfer ownership or authority. A client may display an older projection, but must not represent that projection as verified current state without sufficient observation.
+
 Native session identifiers, including Codex thread/session IDs, Claude session IDs, Qwen session IDs, MiniMax session IDs, and other harness-native IDs, are subordinate execution-lineage records. They do not replace, rename, fork, transfer, or take ownership of the Codexify Thread.
 
 A channel adapter may resume its own native session only when that channel is selected again and the native session is compatible with the resolved binding, available, and authorized. Guardian supplies a bounded Codexify context and retrieval packet when needed, including on a switch to a different harness. Opaque native state from the previous harness is not portable and must not be represented as inherited by the new harness.
@@ -141,7 +143,7 @@ This decision preserves current Pi behavior. It does not repair, remove, or chan
 
 ## Authority, failure, and compatibility boundaries
 
-- **Authority owner:** Guardian remains the routing, authorization, policy, context-brokering, result-return, and durable-provenance authority. Channel evidence and provider compatibility do not grant execution authority.
+- **Authority owner:** Guardian governs application operations through the applicable existing service and policy boundaries. Interfaces and execution channels consume bounded authority. This does not require every direct operation to traverse Command Bus, a model or one common wire envelope. Channel evidence, provider compatibility and client identity do not themselves grant execution authority.
 - **Canonical state owner:** Codexify owns the Thread and durable Codexify task/provenance record. Native session history stays owned by its native harness.
 - **Trust boundaries:** the user/device boundary to Guardian; the Guardian-to-channel adapter boundary; the execution-placement boundary; and the channel-to-inference route/provider boundary. Credentials remain in their existing user- or operator-authorized stores.
 - **Threat posture:** channels and providers may be honest but buggy, malicious, or compromised. Network partitions, duplicate delivery, stale capabilities, and interrupted native sessions are normal failure cases. Future dispatch must correlate idempotently to a Codexify turn, enforce bounded authority at the Guardian/adapter boundary, and fail closed when required identity or effective capability cannot be established.
@@ -165,6 +167,10 @@ This decision preserves current Pi behavior. It does not repair, remove, or chan
 - Making external harness availability a Codexify support claim, or redesigning the GUI.
 - Editing 00 Current State or changing release claims.
 
+Interface-independent authority does not implement or qualify any additional client, TUI, external-agent adapter, capability registry or routing layer.
+
 ## Review state
 
 Resonant Jones explicitly authorized these semantics and accepted this architecture decision on 2026-09-29. This acceptance authorizes the architecture contract only. It does not authorize new harness adapters, billing, GUI redesign, hosted execution, automatic cross-harness substitution, or other unrelated runtime expansion. Guardian-to-queue-to-coding-worker-to-Pi invocation-scoped binding remains a separate bounded implementation task with its own validation and authority gates.
+
+**Amendment · 2026-12-24.** Resonant Jones ratified the interface-independent authority and client-projection clarifications in CX-DET-02 (RES-171). See [ADR-119](119-deterministic-execution-and-observational-integrity.md#interface-independent-authority). The original acceptance and execution-channel selection rules remain in force.
