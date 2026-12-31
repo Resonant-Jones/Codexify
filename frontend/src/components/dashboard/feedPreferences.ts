@@ -3,6 +3,7 @@ import api from "@/lib/api";
 import { useAuthState } from "@/lib/authState";
 
 export const FEED_CARDS = [
+  { id: "personalFacts", label: "Personal Facts Review" },
   { id: "threads", label: "Recent Threads" },
   { id: "documents", label: "Recent Documents" },
   { id: "gallery", label: "Gallery" },

@@ -238,6 +238,18 @@ describe("SettingsView", () => {
     ).toBeInTheDocument();
   });
 
+  test("routes the Personal Facts settings shortcut into Library when supported", async () => {
+    const user = userEvent.setup();
+    const onOpenPersonalFacts = vi.fn();
+    render(<SettingsView {...createSettingsViewProps()} onOpenPersonalFacts={onOpenPersonalFacts} />);
+    await user.click(screen.getByRole("tab", { name: "Personal Facts" }));
+
+    expect(screen.getByTestId("personal-facts-library-shortcut")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-persona-settings")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /open personal facts in library/i }));
+    expect(onOpenPersonalFacts).toHaveBeenCalledOnce();
+  });
+
   test("keeps the import surface scoped to the Data tab and isolates the scroll body", async () => {
     const user = userEvent.setup();
     const props = createSettingsViewProps();

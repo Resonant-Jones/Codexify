@@ -57,7 +57,7 @@ export default function FeedLayout({ cards }: { cards: Record<FeedCardId, React.
         )}
         <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
         <div className="feed-cards" data-layout-mode="feed-stack">
-          {visible.map((id) => <article key={id} aria-label={labelFor(id)} data-feed-card={id}>{cards[id]}</article>)}
+          {visible.map((id) => cards[id] == null ? null : <article key={id} aria-label={labelFor(id)} data-feed-card={id}>{cards[id]}</article>)}
           {visible.length === 0 && <div className="feed-empty"><h2 className="text-lg font-semibold">Your Feed is clear</h2><p>Open Customize Feed to show cards again.</p></div>}
         </div>
       </div>

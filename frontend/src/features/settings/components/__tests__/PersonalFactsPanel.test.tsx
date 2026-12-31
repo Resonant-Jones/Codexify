@@ -136,6 +136,7 @@ function renderPanel(overrides: Partial<UsePersonalFactsResult> = {}) {
     approveCandidate: vi.fn(async () => true),
     amendVerified: vi.fn(async () => true),
     busyFactId: null,
+    candidateQueueAvailable: true,
     candidates: [createCandidateView()],
     deleteCandidate: vi.fn(async () => true),
     disputeCandidate: vi.fn(async () => true),
