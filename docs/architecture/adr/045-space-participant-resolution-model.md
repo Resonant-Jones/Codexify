@@ -4,6 +4,8 @@
 
 **Status:** Proposed
 
+> [ADR-115 reconciliation](./115-collaborative-space-participation-and-publication-authority.md#reconciliation-receipt) · For the first workshop, require two independently authenticated accounts. Guest status, role labels and presence cannot substitute for active scoped rights. All other provisions remain proposed.
+
 ## Context
 
 [Contacts, Circles, and Collaboration Identity](../contacts-circles-and-collaboration-identity.md) defines the social vessel — Contacts, Circles, Invites, Spaces, trust states, discovery paths, and capability grants — as proposal-only architecture semantics.
