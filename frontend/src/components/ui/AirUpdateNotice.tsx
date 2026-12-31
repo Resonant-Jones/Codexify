@@ -44,7 +44,12 @@ export function AirUpdateNotice() {
   return (
     <aside className="fixed bottom-4 right-4 z-[3000] flex max-w-[calc(100%-2rem)] items-center gap-3 rounded-xl border border-[var(--panel-border)] bg-[var(--panel-bg)] p-3 text-sm text-[var(--text)] shadow-xl">
       <span role="status">New version available</span>
-      <button type="button" className="rounded-md border px-3 py-1" onClick={() => location.reload()}>
+      <button type="button" className="rounded-md border px-3 py-1" onClick={() => {
+        // Session persistence is not a guarantee that every unsent change is durable.
+        if (window.confirm("Reload to update Codexify? Unsent drafts or other unsaved changes may be lost. Cancel to keep working, or OK to reload.")) {
+          window.location.reload();
+        }
+      }}>
         Reload
       </button>
     </aside>
