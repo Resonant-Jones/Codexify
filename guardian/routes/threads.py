@@ -172,44 +172,40 @@ def _list_thread_rows(
     *,
     requested_user_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    if chatlog_db is None:
-        raise HTTPException(
-            status_code=500, detail="chatlog_db not initialized"
-        )
+    from inspect import signature
 
-    if not request_user_scope.multi_user_enabled:
-        try:
-            items: List[Dict[str, Any]] = chatlog_db.list_threads()  # type: ignore[attr-defined]
-        except Exception as exc:
-            from logging import getLogger
-
-            getLogger(__name__).warning("list_threads failed: %s", exc)
-            return []
-        return [_thread_row_dict(item) for item in items]
-
-    owner_id = _effective_thread_owner(request_user_scope, requested_user_id)
+    owner_id = (
+        _effective_thread_owner(request_user_scope, requested_user_id)
+        if request_user_scope.multi_user_enabled
+        else None
+    )
     try:
-        items = chatlog_db.list_threads(  # type: ignore[attr-defined]
-            user_id=owner_id
-        )
-    except TypeError:
-        try:
-            items = chatlog_db.list_threads()  # type: ignore[attr-defined]
-        except Exception as exc:
-            from logging import getLogger
+        read = chatlog_db.list_threads
+        kwargs = {}
+        if owner_id is not None:
+            # Decide compatibility before the read. A TypeError inside a
+            # scoped query must never trigger a second, unscoped query.
+            params = signature(read)
+            try:
+                params.bind(user_id=owner_id)
+            except TypeError:
+                params.bind()
+            else:
+                kwargs["user_id"] = owner_id
 
-            getLogger(__name__).warning("list_threads failed: %s", exc)
-            return []
-    except Exception as exc:
-        from logging import getLogger
-
-        getLogger(__name__).warning("list_threads failed: %s", exc)
-        return []
-
-    normalized = [_thread_row_dict(item) for item in items]
-    return [
-        item for item in normalized if _thread_row_user_id(item) == owner_id
-    ]
+        items = read(**kwargs)
+        if not isinstance(items, list):
+            raise ValueError("Invalid legacy thread list")
+        normalized = [_thread_row_dict(item) for item in items]
+        if any(_thread_row_id(item) is None for item in normalized):
+            raise ValueError("Invalid legacy thread row")
+        return [
+            item
+            for item in normalized
+            if owner_id is None or _thread_row_user_id(item) == owner_id
+        ]
+    except Exception:
+        raise HTTPException(status_code=503, detail="Threads unavailable") from None
 
 
 def _get_thread_row(thread_id: int) -> Dict[str, Any] | None:

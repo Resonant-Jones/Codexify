@@ -637,3 +637,93 @@ def test_setup_launchability_gate_does_not_enable_other_oauth_entries(
         assert oauth["backend_handler_exists"] is False, entry_id
         assert oauth["launchable"] is False, entry_id
         assert items[entry_id]["setup_state"] == "unavailable", entry_id
+
+
+@pytest.mark.parametrize("missing", ["channel", "oauth", "database"])
+def test_storage_observation_distinguishes_unavailable_from_empty(
+    client, monkeypatch, missing
+):
+    test_client, db = client
+    monkeypatch.setattr(connections, "_oauth_launchable", lambda _: True)
+    url = "/api/connections"
+    empty = _items_by_id(test_client.get(url, headers=_headers()).json())
+    assert empty["minimax_oauth"]["setup_state"] == "needs_setup"
+    assert empty["minimax_oauth"]["oauth"]["launchable"] is True
+    assert "setup_error_kind" not in empty["telegram"]
+    db.add_channel_config(
+        user_id=_SERVER_USER_ID, channel="telegram", config_json={"token": "not-public"}
+    )
+    db.add_oauth_connection(
+        oauth_id=1, user_id=_SERVER_USER_ID, provider="minimax_oauth"
+    )
+    db.add_oauth_connection(
+        oauth_id=2, user_id="foreign", provider="google_drive", scopes=["private-scope"]
+    )
+    configured = _items_by_id(test_client.get(url, headers=_headers()).json())
+    assert configured["telegram"]["setup_state"] == "configured"
+    assert configured["minimax_oauth"]["setup_state"] == "connected"
+    assert configured["google_drive"]["oauth"]["connection"] is None
+
+    if missing == "database":
+        monkeypatch.setattr(connections, "_get_db", lambda: None)
+    elif missing == "channel":
+        db_models.ChannelConfig.__table__.drop(db.engine)
+    else:
+        db_models.OAuthConnection.__table__.drop(db.engine)
+    response = test_client.get(url, headers=_headers())
+    assert response.status_code == 200
+    items = _items_by_id(response.json())
+    for key, store in [("telegram", "channel"), ("minimax_oauth", "oauth")]:
+        item = items[key]
+        detail = test_client.get(f"{url}/{key}", headers=_headers())
+        assert detail.status_code == 200 and detail.json() == item
+        if missing in ("database", store):
+            assert item["setup_state"] == "unavailable"
+            assert item["setup_error_kind"] == "storage_unavailable"
+            assert item["runtime_binding"]["setup_route"] is None
+            if store == "oauth":
+                assert item["oauth"]["node_configured"] is True
+                assert item["oauth"]["launchable"] is False
+                assert item["oauth"]["connection"] is None
+        else:
+            assert item == configured[key]
+    if missing != "database":
+        assert items["notion"]["validation"] == configured["notion"]["validation"]
+    assert items["github_knowledge"]["validation"]["state"] == "storage_unavailable"
+    for secret in ("private-scope", "not-public", "SHOULD_NEVER", "OperationalError", "SELECT"):
+        assert secret not in response.text
+
+
+def test_storage_observation_denied_requests_never_touch_storage(client, monkeypatch):
+    test_client, _ = client
+    calls = []
+    monkeypatch.setattr(connections, "_get_db", lambda: calls.append(True))
+    for suffix in ("", "/telegram", "/minimax_oauth"):
+        response = test_client.get("/api/connections" + suffix, headers={"X-API-Key": ""})
+        assert response.status_code == 401
+        assert "storage" not in response.text and "token" not in response.text
+    assert calls == []
+
+
+def test_storage_observation_projection_error_is_unavailable_and_sanitized(
+    client, monkeypatch, caplog
+):
+    test_client, db = client
+    monkeypatch.setattr(connections, "_oauth_launchable", lambda _: True)
+    db.add_oauth_connection(
+        oauth_id=1, user_id=_SERVER_USER_ID, provider="minimax_oauth"
+    )
+
+    def broken_projection(*_args):
+        raise ValueError("sensitive-oauth-payload")
+
+    monkeypatch.setattr(connections, "_sanitize_oauth_error_kind", broken_projection)
+    for suffix in ("", "/minimax_oauth"):
+        response = test_client.get("/api/connections" + suffix, headers=_headers())
+        assert response.status_code == 200
+        item = response.json() if suffix else _items_by_id(response.json())["minimax_oauth"]
+        assert item["setup_error_kind"] == "storage_unavailable"
+        assert item["oauth"]["launchable"] is False
+        assert item["oauth"]["connection"] is None
+        assert "sensitive-oauth-payload" not in response.text + caplog.text
+        assert "SHOULD_NEVER" not in response.text + caplog.text

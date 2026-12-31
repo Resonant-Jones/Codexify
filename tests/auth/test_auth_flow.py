@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from guardian.core.passwords import hash_password, verify_password
 from guardian.core.user_manager import get_or_create_default_user
 from guardian.db.models import User
+from tests.routes.project_observation import bind_mock_project_reader
 
 
 class _AuthDb:
@@ -41,6 +42,7 @@ class _AuthDb:
 
 def _build_mock_chatlog_db(expected_user_id: str) -> MagicMock:
     mock = MagicMock()
+    bind_mock_project_reader(mock)
     mock.list_projects.return_value = [
         {"id": 1, "name": "Owned", "user_id": expected_user_id},
         {"id": 2, "name": "Other", "user_id": "other-user"},

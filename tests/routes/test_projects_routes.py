@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,6 +11,18 @@ from fastapi.testclient import TestClient
 
 from guardian.core.dependencies import RequestUserScope
 from guardian.routes import projects as projects_routes
+from tests.utils import get_test_user_id
+
+BASE = "2026-12-24T10:00:00.123456+00:00"
+PRECONDITION = {"expected_updated_at": BASE}
+
+
+def _expected_guard():
+    return dict(
+        expected_updated_at=datetime.fromisoformat(BASE),
+        owner_id=get_test_user_id(),
+        archived=None,
+    )
 
 
 @pytest.fixture
@@ -34,51 +47,51 @@ class TestProjectsPatch:
         """Test successful project name update returns 200."""
         payload = {"name": "Updated Project Name"}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
         mock_db.update_project.assert_called_once_with(
-            1, name="Updated Project Name", description=None
+            1, name="Updated Project Name", description=None, **_expected_guard()
         )
 
     def test_patch_project_description_success(self, test_client, mock_db):
         """Test successful project description update returns 200."""
         payload = {"description": "Updated project description"}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
         mock_db.update_project.assert_called_once_with(
-            1, name=None, description="Updated project description"
+            1, name=None, description="Updated project description", **_expected_guard()
         )
 
     def test_patch_project_both_fields(self, test_client, mock_db):
         """Test updating both name and description simultaneously."""
         payload = {"name": "New Name", "description": "New description"}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
         mock_db.update_project.assert_called_once_with(
-            1, name="New Name", description="New description"
+            1, name="New Name", description="New description", **_expected_guard()
         )
 
     def test_patch_project_empty_payload(self, test_client, mock_db):
         """Test patching project with empty payload still succeeds."""
         payload = {}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         # Should call update_project with None values
         mock_db.update_project.assert_called_once_with(
-            1, name=None, description=None
+            1, name=None, description=None, **_expected_guard()
         )
 
     def test_patch_project_db_error(self, test_client, mock_db):
@@ -88,12 +101,13 @@ class TestProjectsPatch:
         )
 
         payload = {"name": "New Name"}
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
-        assert response.status_code == 400
+        assert response.status_code == 503
         data = response.json()
         assert data["ok"] is False
-        assert "error" in data
+        assert data["error"] == "project_update_unconfirmed"
+        assert "Database constraint violation" not in response.text
 
     def test_patch_project_invalid_id(self, test_client, mock_db):
         """Test patching project with invalid ID type."""
@@ -109,23 +123,23 @@ class TestProjectsPatch:
         """Test patching project with null name."""
         payload = {"name": None}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         mock_db.update_project.assert_called_once_with(
-            1, name=None, description=None
+            1, name=None, description=None, **_expected_guard()
         )
 
     def test_patch_project_empty_string_name(self, test_client, mock_db):
         """Test patching project with empty string name."""
         payload = {"name": ""}
 
-        response = test_client.patch("/api/projects/1", json=payload)
+        response = test_client.patch("/api/projects/1", json={**payload, **PRECONDITION})
 
         assert response.status_code == 200
         # Empty string should be passed as-is
         mock_db.update_project.assert_called_once_with(
-            1, name="", description=None
+            1, name="", description=None, **_expected_guard()
         )
 
 
@@ -282,12 +296,12 @@ class TestProjectsIntegration:
         """Test renaming, archiving, then deleting a project in sequence."""
         # First, patch the project
         patch_response = test_client.patch(
-            "/api/projects/2", json={"name": "To Be Deleted"}
+            "/api/projects/2", json={"name": "To Be Deleted", **PRECONDITION}
         )
         assert patch_response.status_code == 200
 
         archive_response = test_client.patch(
-            "/api/projects/2", json={"archived": True}
+            "/api/projects/2", json={"archived": True, "expected_updated_at": "2026-12-24T10:00:01Z"}
         )
         assert archive_response.status_code == 200
         mock_db.list_projects.return_value = [
@@ -304,7 +318,12 @@ class TestProjectsIntegration:
 
         # Verify all lifecycle operations were called.
         mock_db.update_project.assert_called()
-        mock_db.archive_project.assert_called_once_with(2, True)
+        mock_db.update_project.assert_called_with(
+            2, name=None, description=None, archived=True,
+            owner_id=get_test_user_id(),
+            expected_updated_at=datetime.fromisoformat("2026-12-24T10:00:01+00:00"),
+        )
+        mock_db.archive_project.assert_not_called()
         mock_db.delete_project.assert_called()
 
     def test_multiple_project_operations(self, test_client, mock_db):
@@ -316,7 +335,7 @@ class TestProjectsIntegration:
         for project_id in [1, 2, 3]:
             response = test_client.patch(
                 f"/api/projects/{project_id}",
-                json={"name": f"Project {project_id}"},
+                json={"name": f"Project {project_id}", **PRECONDITION},
             )
             assert response.status_code == 200
 

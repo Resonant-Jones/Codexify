@@ -262,7 +262,27 @@ function deriveLlmHealthySignal(
   httpStatus: number | null
 ): boolean | null {
   const provider = readPayloadString(payload, ["details", "provider"]) ?? readPayloadString(payload, ["provider"]);
-  if (provider == null) return false;
+  if (provider == null || (httpStatus != null && httpStatus >= 400)) return false;
+  const details = readPayloadValue(payload, ["details"]);
+  const observation = details && typeof details === "object" ? details : payload;
+  const ready = readPayloadValue(observation, ["observed_ready"]);
+  const inventory = readPayloadString(observation, ["inventory_state"]);
+  if (readPayloadString(observation, ["cache"]) === "stale"
+    || (inventory != null && inventory !== "current")
+    || readPayloadBoolean(observation, ["provider_truth", "authorized"]) === false
+    || ["down", "stale", "unknown", "misconfigured"].includes(readParsedStatus(payload) ?? "")
+    || ["offline", "stale", "unknown", "misconfigured"].includes(readPayloadString(observation, ["status"]) ?? "")
+    || readPayloadBoolean(observation, ["probe_denied"]) === true
+    || readPayloadBoolean(observation, ["inventory_observed"]) === false
+    || readPayloadBoolean(observation, ["models_available"]) === false
+    || readPayloadBoolean(observation, ["configured_model_available"]) === false
+    || (ready !== undefined && (ready !== true
+      || !readPayloadString(observation, ["model"])
+      || readPayloadBoolean(observation, ["inventory_observed"]) !== true))) return false;
+
+  // Legacy local observations carried both explicit availability fields.
+  // Legacy cloud status could mean only that a credential was configured.
+  if (provider !== "local" && ready !== true) return false;
   if (provider === "local") {
     const configuredModelAvailable = readPayloadBoolean(payload, ["details", "configured_model_available"]) ?? readPayloadBoolean(payload, ["configured_model_available"]);
     const modelsAvailable = readPayloadBoolean(payload, ["details", "models_available"]) ?? readPayloadBoolean(payload, ["models_available"]);
@@ -301,8 +321,7 @@ function deriveLlmHealthySignal(
   if (positiveSignals) {
     return true;
   }
-  if (httpStatus == null) return null;
-  return httpStatus >= 200 && httpStatus < 300;
+  return false;
 }
 
 function summarizeHealthResult(
@@ -330,8 +349,8 @@ function summarizeHealthResult(
       parsedOk: readParsedOk(payload),
       detailsStatus: readPayloadString(payload, ["details", "status"]),
       detailsOk: readPayloadBoolean(payload, ["details", "ok"]),
-      provider: isLlmEndpoint ? readPayloadString(payload, ["provider"]) : null,
-      model: isLlmEndpoint ? readPayloadString(payload, ["model"]) : null,
+      provider: isLlmEndpoint ? readPayloadString(payload, ["details", "provider"]) ?? readPayloadString(payload, ["provider"]) : null,
+      model: isLlmEndpoint ? readPayloadString(payload, ["details", "model"]) ?? readPayloadString(payload, ["model"]) : null,
       providerRuntimeAvailable: isLlmEndpoint
         ? readPayloadBoolean(payload, ["details", "provider_runtime", "available"]) ??
           readPayloadBoolean(payload, ["provider_runtime", "available"])
@@ -374,8 +393,8 @@ function summarizeHealthResult(
     parsedOk: readParsedOk(payload),
     detailsStatus: readPayloadString(payload, ["details", "status"]),
     detailsOk: readPayloadBoolean(payload, ["details", "ok"]),
-    provider: isLlmEndpoint ? readPayloadString(payload, ["provider"]) : null,
-    model: isLlmEndpoint ? readPayloadString(payload, ["model"]) : null,
+    provider: isLlmEndpoint ? readPayloadString(payload, ["details", "provider"]) ?? readPayloadString(payload, ["provider"]) : null,
+    model: isLlmEndpoint ? readPayloadString(payload, ["details", "model"]) ?? readPayloadString(payload, ["model"]) : null,
     providerRuntimeAvailable: isLlmEndpoint
       ? readPayloadBoolean(payload, ["details", "provider_runtime", "available"]) ??
         readPayloadBoolean(payload, ["provider_runtime", "available"])
@@ -395,17 +414,19 @@ function deriveLlmFailureReason(payload: unknown): string | null {
   const detailsStatus = readPayloadString(payload, ["details", "status"]);
   const detailsOk = readPayloadBoolean(payload, ["details", "ok"]);
   const detailsError = readPayloadString(payload, ["details", "error"]);
-  const provider = readPayloadString(payload, ["provider"]);
+  const observed = readPayloadValue(payload, ["details"]) ?? payload;
+  const inventory = readPayloadString(observed, ["inventory_state"]);
+  if (readPayloadString(observed, ["cache"]) === "stale" || inventory === "stale") return "Model health is out of date";
+  if (inventory === "partial") return "Model inventory is incomplete";
+  if (readPayloadBoolean(observed, ["probe_denied"])) return "Model probe access denied";
+  if (readPayloadValue(observed, ["observed_ready"]) === null) return "Model readiness is unknown";
+  if (readPayloadBoolean(observed, ["observed_ready"]) === false) return "Selected model unavailable";
   const providerRuntimeAvailable =
     readPayloadBoolean(payload, ["details", "provider_runtime", "available"]) ??
     readPayloadBoolean(payload, ["provider_runtime", "available"]);
   const endpointResolutionState =
     readPayloadString(payload, ["details", "endpoint_resolution", "state"]) ??
     readPayloadString(payload, ["endpoint_resolution", "state"]);
-
-  if (provider && provider.trim().toLowerCase() !== "local") {
-    return `provider=${provider}`;
-  }
 
   // Surface the actual transport-level error when available.
   const detailError = detailsError

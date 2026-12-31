@@ -124,6 +124,29 @@ describe("GuardianChat offline provider reroute", () => {
     });
   });
 
+  it.each([
+    [{ observed_ready: true, cache: "stale" }, "Model health is out of date"],
+    [{ observed_ready: null, inventory_state: "stale" }, "Model health is out of date"],
+    [{ observed_ready: null, inventory_state: "partial" }, "Model inventory is incomplete"],
+    [{ observed_ready: null }, "Model readiness is unknown"],
+    [{ observed_ready: false, probe_denied: true }, "Model probe access denied"],
+    [{ observed_ready: false, models_available: false }, "Selected model unavailable"],
+  ] as const)("renders nested health evidence for the selected target %#", async (observation, label) => {
+    (api.get as any).mockImplementation(async (path: string) => ({
+      data: path === "/health/llm"
+        ? { status: "degraded", details: {
+            provider: "groq", model: "selected", error: "private diagnostic", ...observation,
+          } }
+        : {},
+    }));
+    render(<GuardianChat guardianName="Guardian" userName="tester"
+      activeThread={{ id: "draft", title: "Draft" } as any}
+      onSendMessage={vi.fn()} onNewChat={vi.fn()} />);
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(screen.queryByText(/No AI models|private diagnostic/i)).toBeNull();
+    expect(screen.getByText(/Provider: groq.*Model: selected/)).toBeInTheDocument();
+  });
+
   it("renders Switch provider in offline banner and triggers provider selector open signal", async () => {
     render(
       <GuardianChat

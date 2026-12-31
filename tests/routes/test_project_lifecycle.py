@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from datetime import datetime
+from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi import FastAPI
@@ -8,8 +9,11 @@ from fastapi.testclient import TestClient
 
 from guardian.core.dependencies import RequestUserScope
 from guardian.routes import projects as projects_routes
+from tests.routes.project_observation import bind_mock_project_reader
 
 
+BASE = "2026-12-24T10:00:00+00:00"
+NEXT = "2026-12-24T10:00:01+00:00"
 PROJECTS = [
     {
         "id": 1,
@@ -45,6 +49,7 @@ PROJECTS = [
 @pytest.fixture
 def lifecycle_client(monkeypatch):
     database = MagicMock()
+    bind_mock_project_reader(database)
     database.list_projects.return_value = PROJECTS
     database.delete_project.return_value = True
     monkeypatch.setattr(projects_routes, "chatlog_db", database)
@@ -72,15 +77,17 @@ def test_project_list_exposes_durable_lifecycle_fields(lifecycle_client) -> None
 def test_patch_archives_and_restores_ordinary_project(lifecycle_client) -> None:
     client, database = lifecycle_client
 
-    archived = client.patch("/api/projects/3", json={"archived": True})
-    restored = client.patch("/api/projects/3", json={"archived": False})
+    archived = client.patch("/api/projects/3", json={"archived": True, "expected_updated_at": BASE})
+    restored = client.patch("/api/projects/3", json={"archived": False, "expected_updated_at": NEXT})
 
     assert archived.status_code == 200
     assert restored.status_code == 200
-    assert database.archive_project.call_args_list == [
-        ((3, True), {}),
-        ((3, False), {}),
+    assert database.update_project.call_args_list == [
+        call(3, name=None, description=None, owner_id="local", archived=value,
+             expected_updated_at=datetime.fromisoformat(revision))
+        for value, revision in [(True, BASE), (False, NEXT)]
     ]
+    database.archive_project.assert_not_called()
 
 
 @pytest.mark.parametrize("project_id", [1, 2])
@@ -90,12 +97,12 @@ def test_built_in_projects_can_rename_but_cannot_archive(
     client, database = lifecycle_client
 
     renamed = client.patch(
-        f"/api/projects/{project_id}", json={"name": "Renamed container"}
+        f"/api/projects/{project_id}", json={"name": "Renamed container", "expected_updated_at": BASE}
     )
     assert renamed.status_code == 200
     for archived in (True, False):
         rejected = client.patch(
-            f"/api/projects/{project_id}", json={"archived": archived}
+            f"/api/projects/{project_id}", json={"archived": archived, "expected_updated_at": NEXT}
         )
         assert rejected.status_code == 409
         assert rejected.json()["error"] == "project_system_container_immutable"

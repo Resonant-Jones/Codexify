@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import requests
@@ -27,6 +28,7 @@ from guardian.core.dependencies import (
 )
 from guardian.core.health_service import (
     build_health_response,
+    health_timestamp,
     normalize_health_status,
 )
 from guardian.core.llm_catalog import build_llm_catalog
@@ -170,6 +172,7 @@ def _probe_local_llm(settings, timeout_seconds: float) -> dict:
     endpoints = _resolve_llm_health_endpoints()
     attempted_base_urls: list[str] = []
     last_error = "unreachable"
+    denied = False
     failure_kind: str | None = None
 
     for candidate in _resolve_local_endpoint_candidates(settings):
@@ -196,23 +199,25 @@ def _probe_local_llm(settings, timeout_seconds: float) -> dict:
                             state="available",
                         ),
                     }
+                denied |= resp.status_code in (401, 403)
                 last_error = f"HTTP {resp.status_code} from {endpoint}"
                 failure_kind = "provider_http_error"
             except requests.exceptions.RequestException as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
+                last_error = f"{type(exc).__name__} during local health probe"
                 failure_kind = (
                     GuardianProviderFailureKind.PROVIDER_TIMEOUT.value
                     if isinstance(exc, requests.exceptions.Timeout)
                     else GuardianProviderFailureKind.TRANSPORT_ERROR.value
                 )
             except Exception as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
+                last_error = f"{type(exc).__name__} during local health probe"
                 failure_kind = GuardianProviderFailureKind.REQUEST_ERROR.value
 
     return {
         "ok": False,
         "status": "offline",
         "checked_endpoints": endpoints,
+        "probe_denied": denied,
         "error": last_error,
         "endpoint_resolution": describe_local_endpoint_resolution(
             settings,
@@ -222,6 +227,49 @@ def _probe_local_llm(settings, timeout_seconds: float) -> dict:
             reason=last_error,
         ),
     }
+
+
+def _inventory_observation(
+    status: int, body: object, *, local: bool = False
+) -> tuple[str, list[str] | None]:
+    """Only a complete, current inventory can prove presence or absence."""
+    if status == 206:
+        return "partial", None
+    if status != 200 or not isinstance(body, dict):
+        return "invalid", None
+    reported = str(body.get("status", "ok")).strip().lower()
+    if body.get("stale") or reported == "stale":
+        return "stale", None
+    if reported == "partial" or body.get("complete", True) is not True or any(
+        body.get(key) for key in ("partial", "has_more", "next_cursor", "truncated")
+    ):
+        return "partial", None
+    if (
+        reported not in ("ok", "success", "online", "available", "ready", "healthy", "complete")
+        or body.get("ok", True) is not True
+        or body.get("error")
+    ):
+        return "invalid", None
+    if ("models" in body) == ("data" in body):
+        return "invalid", None
+    rows = body.get("data", body.get("models") if local else None)
+    if not isinstance(rows, list):
+        return "invalid", None
+    if "total" in body and body["total"] != len(rows):
+        return "partial", None
+    names = []
+    for item in rows:
+        if isinstance(item, dict):
+            name = item.get("id")
+            if local:
+                # Match the resolver's supported aliases and order.
+                name = item.get("name") or item.get("model") or name
+        else:
+            name = item if local else None
+        if not isinstance(name, str) or not name.strip():
+            return "invalid", None
+        names.append(name.strip())
+    return ("current" if names else "empty"), names
 
 
 def _probe_cloud_llm(provider: str, settings, timeout_seconds: float) -> dict:
@@ -261,6 +309,7 @@ def _probe_cloud_llm(provider: str, settings, timeout_seconds: float) -> dict:
         assert_egress_allowed(provider, settings=settings)
     except EgressDeniedError as exc:
         return {
+            "probe_denied": True,
             "ok": False,
             "status": "misconfigured",
             "mode": "runtime_probe",
@@ -280,7 +329,7 @@ def _probe_cloud_llm(provider: str, settings, timeout_seconds: float) -> dict:
             "status": "offline",
             "mode": "runtime_probe",
             "checked_endpoint": "/v1/models",
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": f"{type(exc).__name__} during model discovery",
         }
 
     if not 200 <= response.status_code < 300:
@@ -293,17 +342,12 @@ def _probe_cloud_llm(provider: str, settings, timeout_seconds: float) -> dict:
             "error": f"HTTP {response.status_code} from /v1/models",
         }
 
-    advertised_models = None
     try:
-        response_payload = response.json()
-        if isinstance(response_payload, dict) and isinstance(response_payload.get("data"), list):
-            advertised_models = [
-                str(item.get("id"))
-                for item in response_payload["data"]
-                if isinstance(item, dict) and item.get("id")
-            ]
-    except (TypeError, ValueError):
-        pass
+        inventory_state, advertised_models = _inventory_observation(
+            response.status_code, response.json()
+        )
+    except (AttributeError, TypeError, ValueError):
+        inventory_state, advertised_models = "invalid", None
 
     result = {
         "ok": True,
@@ -312,7 +356,10 @@ def _probe_cloud_llm(provider: str, settings, timeout_seconds: float) -> dict:
         "checked_endpoint": "/v1/models",
         "http_status": response.status_code,
     }
-    if advertised_models is not None:
+    result.update(inventory_state=inventory_state, endpoint_reachable=True)
+    if advertised_models is None:
+        result.update(ok=False, status="unknown", error="Incomplete model inventory")
+    else:
         result["advertised_models"] = advertised_models
     return result
 
@@ -326,7 +373,7 @@ def _llm_health_cache_ttl_seconds() -> float:
     return max(0.0, ttl)
 
 
-def _get_cached_probe(ttl_seconds: float) -> dict | None:
+def _get_cached_probe(ttl_seconds: float, scope: tuple[str, str]) -> dict | None:
     now = time.monotonic()
     with _LLM_HEALTH_CACHE_LOCK:
         if _LLM_HEALTH_PROBE_CACHE is None:
@@ -336,20 +383,15 @@ def _get_cached_probe(ttl_seconds: float) -> dict | None:
         age = now - _LLM_HEALTH_PROBE_TS
         if age > ttl_seconds:
             return None
-        return dict(_LLM_HEALTH_PROBE_CACHE)
+        cached = dict(_LLM_HEALTH_PROBE_CACHE)
+        return cached if cached.pop("_scope", None) == scope else None
 
 
-def _get_latest_probe() -> dict | None:
-    with _LLM_HEALTH_CACHE_LOCK:
-        if _LLM_HEALTH_PROBE_CACHE is None:
-            return None
-        return dict(_LLM_HEALTH_PROBE_CACHE)
-
-
-def _store_probe(probe_payload: dict) -> None:
+def _store_probe(probe_payload: dict, scope: tuple[str, str]) -> None:
     global _LLM_HEALTH_PROBE_CACHE, _LLM_HEALTH_PROBE_TS
+    probe_payload["probe_observed_at"] = health_timestamp()
     with _LLM_HEALTH_CACHE_LOCK:
-        _LLM_HEALTH_PROBE_CACHE = dict(probe_payload)
+        _LLM_HEALTH_PROBE_CACHE = dict(probe_payload, _scope=scope)
         _LLM_HEALTH_PROBE_TS = time.monotonic()
 
 
@@ -685,7 +727,8 @@ def health_llm():
     Report active LLM provider reachability for UI preflight checks.
 
     Returns:
-    - status=online when provider appears reachable/configured
+    - observed_ready describes the selected model probe, never a completed generation
+    - status=online describes endpoint reachability
     - status=offline when local provider endpoint is unreachable
     - status=misconfigured when required provider config is invalid
     """
@@ -717,18 +760,63 @@ def health_llm():
         os.getenv("HEALTH_LLM_REQUEST_TIMEOUT_SECONDS", "3.0")
     )
 
+    local_inventory = None
     if provider == "local":
+        states: set[str] = set()
+
+        def observe_inventory(*args, **kwargs):
+            # The resolver includes exception text in public diagnostics.
+            # Only pass it validated inventories or bounded error messages.
+            try:
+                response = requests.get(*args, **kwargs)
+            except Exception as exc:
+                states.add("unavailable")
+                raise requests.RequestException("Model inventory unavailable") from exc
+            code = response.status_code
+            if code in (401, 403):
+                states.add("denied")
+            elif 200 <= code < 300:
+                try:
+                    body = response.json()
+                except AttributeError:
+                    states.add("unavailable")
+                    raise ValueError("Model inventory not supported") from None
+                except Exception as exc:
+                    states.add("invalid")
+                    raise ValueError("Unreadable model inventory") from exc
+                state, names = _inventory_observation(code, body, local=True)
+                states.add(state)
+                if names is None:
+                    raise ValueError("Incomplete model inventory")
+                return SimpleNamespace(status_code=code, json=lambda: body)
+            elif code not in (404, 405):
+                # An unsupported alternate API does not extend coverage.
+                # Rate limits, timeouts and other failures leave a gap.
+                states.add("unavailable")
+            return response
+
         local_model_resolution = resolve_local_execution_model(
             settings=settings,
             requested_model=model,
             validate_availability=True,
             timeout_seconds=_health_probe_timeout,
-            request_get=requests.get,
+            request_get=observe_inventory,
         )
         if local_model_resolution.model:
             model = local_model_resolution.model
             provider_runtime["default_model"] = model
-        if local_model_resolution.failure_kind:
+        # A positive match on one supported inventory is sufficient. A
+        # non-match alongside an inconclusive source is not proof of absence.
+        if "current" in states and not local_model_resolution.failure_kind:
+            local_inventory = "current"
+        else:
+            priority = (
+                "denied", "stale", "partial", "invalid", "unavailable", "current", "empty"
+            )
+            local_inventory = next((s for s in priority if s in states), None)
+            if local_inventory == "unavailable" and states.intersection({"current", "empty"}):
+                local_inventory = "partial"
+        if local_model_resolution.failure_kind and local_inventory in (None, "current"):
             provider_runtime["enabled"] = False
             provider_runtime["disabled_reason"] = local_model_resolution.message
 
@@ -759,9 +847,15 @@ def health_llm():
     }
     if local_model_resolution is not None:
         model_resolution = local_model_resolution.as_dict()
+        payload["inventory_state"] = local_inventory
+        if local_inventory not in (None, "current") and local_model_resolution.failure_kind:
+            model_resolution = {
+                "model": local_model_resolution.model,
+                "source": local_model_resolution.source,
+                "strict": local_model_resolution.strict,
+            }
         payload["model_resolution"] = model_resolution
         payload["configured_model"] = local_model_resolution.model
-        payload["configured_model_available"] = local_model_resolution.ok
         if model_resolution.get("availability_reason"):
             payload["availability_reason"] = model_resolution[
                 "availability_reason"
@@ -775,20 +869,58 @@ def health_llm():
     if provider == "local" and model:
         payload["runtime"] = describe_local_runtime(model, settings=settings)
 
-    # ── models_available: true when ANY usable model path exists ──
-    # Local path: endpoint reachable AND a model was resolved successfully.
-    # Cloud path: any cloud provider has API credentials configured.
-    # False only when both paths are dead — the exact condition for a
-    # "no AI models available" banner.
-    _local_ok = (
-        provider == "local"
-        and local_model_resolution is not None
-        and local_model_resolution.ok
-    )
-    _cloud_configured = cloud_capable_configuration_present(settings)
-    payload["models_available"] = _local_ok or _cloud_configured
-
     def _wrap(status: str, *, http_status: int | None = None):
+        # Configuration, live inventory, and a successful target probe are
+        # independent observations. A catalog fallback is never a live check.
+        stale = payload.get("cache") == "stale" or payload.get("inventory_state") == "stale"
+        denied = payload.get("http_status") in (401, 403) or bool(payload.get("probe_denied"))
+        if local_model_resolution is not None:
+            observed = local_inventory in ("current", "empty")
+            available = None
+            if observed:
+                available = (
+                    local_inventory == "current"
+                    and bool(model)
+                    and not local_model_resolution.failure_kind
+                )
+        else:
+            advertised = payload.get("advertised_models")
+            observed = isinstance(advertised, list)
+            available = model in advertised if observed and model else None
+            payload["configured_model"] = model
+
+        ready = None
+        if not stale:
+            if denied or status in ("down", "offline", "misconfigured") or available is False:
+                ready = False
+            elif available is True and payload.get("ok") is True and status == "online":
+                ready = provider_runtime.get("enabled") is True
+        payload.update(
+            inventory_observed=observed,
+            configured_model_available=available,
+            observed_ready=ready,
+            models_available=ready,
+            probe_denied=denied,
+        )
+        if observed and local_model_resolution is not None:
+            payload.setdefault("probe_observed_at", health_timestamp())
+        payload.setdefault("probe_observed_at", None)
+        if stale:
+            status = "degraded"
+            payload.update(ok=False, status="stale")
+            if payload.get("inventory_state") == "stale":
+                payload["probe_observed_at"] = None
+        elif payload.get("cache") == "hit" and ready is None:
+            status = "degraded"
+            payload.update(ok=False, status="unknown")
+        elif ready is False and status == "online":
+            status = "degraded"
+        if "provider_truth" in payload:
+            payload["provider_truth"]["discovered_inventory"] = observed
+            # Catalog selectability is a policy property, separate from the
+            # live probe. Do not offer a retained local observation as current.
+            if stale:
+                payload["provider_truth"]["selectable"] = False
         envelope = build_health_response(
             "llm", normalize_health_status(status), payload
         )
@@ -811,6 +943,21 @@ def health_llm():
             selectable=False,
         )
         return _wrap("down")
+
+    # Do not substitute a cached success or a generic ping for an inventory.
+    if local_inventory in ("denied", "stale", "partial", "invalid", "empty"):
+        denied = local_inventory == "denied"
+        payload.update(
+            ok=False, status="unknown", endpoint_reachable=True,
+            probe_denied=denied, probe_observed_at=health_timestamp(),
+        )
+        if local_inventory == "empty":
+            payload["advertised_models"] = []
+        payload["provider_truth"] = build_provider_truth(
+            provider, settings, capability=provider_runtime,
+            discoverable=local_inventory == "empty", selectable=False,
+        )
+        return _wrap("down" if denied else "degraded")
 
     if (
         local_model_resolution is not None
@@ -855,19 +1002,7 @@ def health_llm():
     if provider == "local":
         timeout = _health_probe_timeout
         cache_ttl = _llm_health_cache_ttl_seconds()
-        cached = _get_cached_probe(cache_ttl)
-        if cached is not None:
-            payload.update(cached)
-            payload["cache"] = "hit"
-            payload["provider_truth"] = build_provider_truth(
-                provider,
-                settings,
-                capability=provider_runtime,
-                discoverable=bool(payload.get("ok")),
-                selectable=bool(payload.get("ok")),
-            )
-            return _wrap(cached.get("status"))
-
+        scope = (str(payload["local_base_url"] or ""), model)
         # ── When model discovery already proved endpoint reachability, ──
         # skip the redundant /api/tags probe entirely.  The health probe
         # result is derived from the discovery call we already paid for.
@@ -891,7 +1026,7 @@ def health_llm():
                 "checked_endpoint": "<model-discovery>",
                 "http_status": 200,
             }
-            _store_probe(probe_payload)
+            _store_probe(probe_payload, scope)
             payload.update(probe_payload)
             payload["cache"] = "discovery_reused"
             payload["provider_truth"] = build_provider_truth(
@@ -903,8 +1038,18 @@ def health_llm():
             )
             return _wrap("online")
 
+        cached = _get_cached_probe(cache_ttl, scope)
+        if cached is not None:
+            payload.update(cached)
+            payload["cache"] = "hit"
+            payload["provider_truth"] = build_provider_truth(
+                provider, settings, capability=provider_runtime,
+                discoverable=False, selectable=False,
+            )
+            return _wrap(cached.get("status"))
+
         if not _LLM_HEALTH_PROBE_INFLIGHT_LOCK.acquire(blocking=False):
-            stale = _get_latest_probe()
+            stale = _get_cached_probe(float("inf"), scope)
             if stale is not None:
                 payload.update(stale)
                 payload["cache"] = "stale"
@@ -936,7 +1081,7 @@ def health_llm():
             return _wrap("down")
         try:
             probe_payload = _probe_local_llm(settings, timeout)
-            _store_probe(probe_payload)
+            _store_probe(probe_payload, scope)
             payload.update(probe_payload)
             payload["cache"] = "miss"
         finally:
@@ -972,6 +1117,7 @@ def health_llm():
         return _wrap("down")
 
     payload.update(_probe_cloud_llm(provider, settings, _health_probe_timeout))
+    payload["probe_observed_at"] = health_timestamp()
     payload["provider_truth"] = build_provider_truth(
         provider,
         settings,

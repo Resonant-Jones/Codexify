@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from guardian.core.auth import ACCOUNT_SESSION_PURPOSE, issue_session_token
 from guardian.core.session_store import get_session_store
+from tests.routes.project_observation import bind_mock_project_reader
 
 
 def _session_headers(email: str) -> dict[str, str]:
@@ -52,6 +53,7 @@ def test_private_preview_projects_are_filtered_to_authenticated_email(monkeypatc
     from guardian.routes import projects
 
     db = MagicMock()
+    bind_mock_project_reader(db)
     db.list_projects.return_value = [
         {"id": 1, "name": "Guest", "user_id": "guest@example.com"},
         {"id": 2, "name": "Admin", "user_id": "admin@example.com"},
